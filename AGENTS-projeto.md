@@ -11,7 +11,7 @@ Este arquivo complementa o `~/.codex/AGENTS.md` global.
 
 ## Monorepo e tecnologias
 
-- `backend/`: Java 21, Spring Boot, Maven Wrapper, PostgreSQL e OpenAPI.
+- `backend/`: Java 25, Spring Boot, Maven Wrapper, PostgreSQL e OpenAPI.
 - `frontend/`: Next.js com PWA para o cidadão e painel web com controle de acesso por perfil para central, equipes e hospital.
 - `infra/`: Docker Compose e configurações locais.
 - `docs/`: decisões arquiteturais e contratos.
