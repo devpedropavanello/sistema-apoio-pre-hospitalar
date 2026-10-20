@@ -19,6 +19,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -73,6 +74,8 @@ class OcorrenciaSchemaIntegrationTest {
     private static final String CHECK_VIOLATION = "23514";
     private static final String UNIQUE_VIOLATION = "23505";
     private static final String STRING_TOO_LONG = "22001";
+    private static final String INVALID_BYTE_SEQUENCE = "22021";
+    private static final String NUL = Character.toString(0);
 
     @Autowired
     private DataSource dataSource;
@@ -290,6 +293,65 @@ class OcorrenciaSchemaIntegrationTest {
         assertNotNull(erro, cenario);
         assertEquals(sqlState, erro.getSQLState(), erro.getMessage());
         assertTrue(erro.getMessage().contains(trecho), erro.getMessage());
+    }
+
+    @Test
+    void postgresqlRejeitaNulNaDescricaoSemConfirmarRegistro() throws Exception {
+        assertNulRejeitadoPeloPostgresql("descricao", "Texto antes" + NUL + "texto depois");
+    }
+
+    @Test
+    void postgresqlRejeitaNulNoEnderecoInformadoSemConfirmarRegistro() throws Exception {
+        assertNulRejeitadoPeloPostgresql("endereco_informado", "Rua" + NUL + "Sintética, 100");
+    }
+
+    private void assertNulRejeitadoPeloPostgresql(String coluna, String valorComNul) throws SQLException {
+        verificarBancoDescartavel();
+        Map<String, Object> rejeitada = linha(coluna, valorComNul);
+        UUID idRejeitado = UUID.fromString((String) rejeitada.get("id"));
+        assertTrue(valorComNul.indexOf('\0') >= 0);
+
+        SQLException erro = null;
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                executarInsert(connection, rejeitada);
+            } catch (SQLException falha) {
+                erro = falha;
+            } finally {
+                connection.rollback();
+            }
+        }
+
+        assertNotNull(erro, coluna);
+        assertEquals(INVALID_BYTE_SEQUENCE, erro.getSQLState(), erro.getMessage());
+        assertTrue(erro.getMessage().contains("0x00"), erro.getMessage());
+        assertFalse(erro.getMessage().contains("ck_ocorrencias"), erro.getMessage());
+        assertEquals(0, contarPorIdEmConexaoIndependente(idRejeitado));
+        assertEquals(List.of(), consultarPorId("SELECT id::text FROM ocorrencias WHERE id = ?", idRejeitado));
+
+        Map<String, Object> valida = linha();
+        UUID idValido = inserir(valida);
+        assertNotEquals(idRejeitado, idValido);
+        assertEquals(1, contarPorIdEmConexaoIndependente(idValido));
+        assertEquals(0, contarPorIdEmConexaoIndependente(idRejeitado));
+        assertTrue(idsConfirmados.contains(idValido));
+        assertFalse(idsConfirmados.contains(idRejeitado));
+    }
+
+    private int contarPorIdEmConexaoIndependente(UUID id) throws SQLException {
+        try (Connection connection = DriverManager.getConnection(
+                container.getJdbcUrl(), container.getUsername(), container.getPassword())) {
+            TestcontainersConfiguration.verificarConexao(container, connection);
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT COUNT(*) FROM ocorrencias WHERE id = ?")) {
+                statement.setObject(1, id);
+                try (ResultSet resultado = statement.executeQuery()) {
+                    assertTrue(resultado.next());
+                    return resultado.getInt(1);
+                }
+            }
+        }
     }
 
     @Test

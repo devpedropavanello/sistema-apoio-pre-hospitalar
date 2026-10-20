@@ -3,13 +3,16 @@ package br.com.pavanello.prehospitalar.ocorrencia.domain.model;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Modifier;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -17,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class LocalizacaoTest {
 
     private static final String PONTO_SUPLEMENTAR = Character.toString(0x1F600);
+    private static final String NUL = Character.toString(0);
 
     private static void assertInvalida(String campo, String codigo, Double lat, Double lon, String endereco) {
         OcorrenciaInvalidaException e = assertThrows(OcorrenciaInvalidaException.class,
@@ -149,6 +153,71 @@ class LocalizacaoTest {
         String excedido = "a".repeat(500) + PONTO_SUPLEMENTAR;
         assertEquals(Optional.of(aceito), Localizacao.create(null, null, aceito).enderecoInformado());
         assertInvalida("enderecoInformado", "TAMANHO_EXCEDIDO", null, null, excedido);
+    }
+
+    static Stream<String> enderecosComNul() {
+        return Stream.of(
+                NUL,
+                NUL + "Rua A, 1",
+                "Rua A," + NUL + " 1",
+                "Rua A, 1" + NUL,
+                " \t\n" + NUL + "\n\t ",
+                "  Rua A," + NUL + " 1  ",
+                PONTO_SUPLEMENTAR + NUL + PONTO_SUPLEMENTAR);
+    }
+
+    @ParameterizedTest(name = "caso {index}")
+    @MethodSource("enderecosComNul")
+    void rejeitaEnderecoComCaractereNulSemCoordenadas(String endereco) {
+        assertInvalida("enderecoInformado", "FORMATO_INVALIDO", null, null, endereco);
+    }
+
+    @ParameterizedTest(name = "caso {index}")
+    @MethodSource("enderecosComNul")
+    void rejeitaEnderecoComCaractereNulMesmoComCoordenadasValidas(String endereco) {
+        assertInvalida("enderecoInformado", "FORMATO_INVALIDO", -23.55, -46.63, endereco);
+        assertInvalida("enderecoInformado", "FORMATO_INVALIDO", 0.0, 0.0, endereco);
+    }
+
+    @Test
+    void mensagemDeEnderecoComNulNaoContemValorRejeitado() {
+        OcorrenciaInvalidaException e = assertThrows(OcorrenciaInvalidaException.class,
+                () -> Localizacao.create(null, null, "endereco-sensivel" + NUL + "restante"));
+        assertAll(
+                () -> assertEquals("Campo 'enderecoInformado' inválido: FORMATO_INVALIDO", e.getMessage()),
+                () -> assertFalse(e.getMessage().contains("endereco-sensivel")),
+                () -> assertFalse(e.getMessage().contains(NUL)));
+    }
+
+    @Test
+    void enderecoAusenteOuEmBrancoContinuaValidoComCoordenadas() {
+        assertAll(
+                () -> assertEquals(Optional.empty(), Localizacao.create(1.0, 2.0, null).enderecoInformado()),
+                () -> assertEquals(Optional.empty(), Localizacao.create(1.0, 2.0, " \t ").enderecoInformado()));
+    }
+
+    @Test
+    void errosDeCoordenadasTemPrecedenciaSobreEnderecoComNul() {
+        assertInvalida("localizacao", "COORDENADAS_INCOMPLETAS", 10.0, null, "Rua" + NUL);
+        assertInvalida("localizacao", "COORDENADAS_INCOMPLETAS", null, 10.0, "Rua" + NUL);
+        assertInvalida("latitude", "FORA_DO_INTERVALO", 91.0, 0.0, "Rua" + NUL);
+        assertInvalida("longitude", "FORA_DO_INTERVALO", 0.0, 181.0, "Rua" + NUL);
+    }
+
+    @Test
+    void limiteDeTamanhoDoEnderecoTemPrecedenciaSobreCaractereNul() {
+        assertInvalida("enderecoInformado", "TAMANHO_EXCEDIDO", null, null, NUL + "a".repeat(500));
+        assertInvalida("enderecoInformado", "TAMANHO_EXCEDIDO", 1.0, 2.0, NUL + "a".repeat(500));
+    }
+
+    @Test
+    void aceitaEnderecoComSequenciaLiteralDeEscapeUnicodeSemModificar() {
+        String literal = "Rua \\u0000 A";
+        String armazenado = Localizacao.create(null, null, literal).enderecoInformado().orElseThrow();
+        assertAll(
+                () -> assertEquals(6, "\\u0000".length()),
+                () -> assertEquals(literal, armazenado),
+                () -> assertEquals(-1, armazenado.indexOf('\0')));
     }
 
     @Test

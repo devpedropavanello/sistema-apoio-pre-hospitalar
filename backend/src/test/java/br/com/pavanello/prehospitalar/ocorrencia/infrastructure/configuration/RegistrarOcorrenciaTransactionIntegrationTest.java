@@ -14,7 +14,6 @@ import br.com.pavanello.prehospitalar.ocorrencia.domain.model.StatusOcorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.repository.SpringDataOcorrenciaRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
-import org.hibernate.exception.DataException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -74,6 +73,7 @@ class RegistrarOcorrenciaTransactionIntegrationTest {
     private static final String DESCRICAO = "Descrição sintética da ocorrência";
     private static final String TELEFONE = "+5511999990000";
     private static final String ENDERECO = "Rua Sintética, 100";
+    private static final String NUL = Character.toString(0);
 
     private static final String SELECT_POR_ID = """
             SELECT id, descricao, telefone_contato, latitude, longitude, endereco_informado, status,
@@ -221,18 +221,20 @@ class RegistrarOcorrenciaTransactionIntegrationTest {
     }
 
     @Test
-    void cenarioC_propagaFalhaRealDoPostgresqlComNulInternoSemConfirmarRegistro() throws Exception {
+    void cenarioC_rejeitaDescricaoComNulNoDominioDentroDaTransacaoPropriaSemGravar() throws Exception {
+        assertTrue(AopUtils.isAopProxy(useCase));
         long totalAntes = contarTodas();
         RegistrarOcorrenciaCommand comando = comando(
-                "Texto antes\u0000texto depois", TELEFONE, new LocalizacaoInput(null, null, ENDERECO));
+                "Texto antes" + NUL + "texto depois", TELEFONE, new LocalizacaoInput(null, null, ENDERECO));
+        RegistrarOcorrenciaResult[] retorno = new RegistrarOcorrenciaResult[1];
 
-        DataIntegrityViolationException erro = assertThrows(
-                DataIntegrityViolationException.class, () -> useCase.registrar(comando));
+        OcorrenciaInvalidaException erro = assertThrows(
+                OcorrenciaInvalidaException.class, () -> retorno[0] = useCase.registrar(comando));
 
-        assertInstanceOf(DataException.class, erro.getCause());
-        SQLException causaSql = assertInstanceOf(SQLException.class, erro.getMostSpecificCause());
-        assertEquals("22021", causaSql.getSQLState());
-        assertTrue(causaSql.getMessage().contains("0x00"), causaSql.getMessage());
+        assertNull(retorno[0]);
+        assertEquals(Ocorrencia.CAMPO_DESCRICAO, erro.getCampo());
+        assertEquals(Ocorrencia.FORMATO_INVALIDO, erro.getCodigo());
+        assertEquals("Campo 'descricao' inválido: FORMATO_INVALIDO", erro.getMessage());
 
         assertEquals(1, RELOGIO.observacoes().size());
         Observacao observacao = RELOGIO.observacoes().getFirst();
@@ -241,8 +243,7 @@ class RegistrarOcorrenciaTransactionIntegrationTest {
         assertEquals(NOME_TRANSACAO_DO_SERVICO, observacao.nomeTransacao());
         assertEquals(Boolean.TRUE, observacao.transacaoNova());
 
-        assertEquals(List.of("beforeCommit", "afterCompletion:" + TransactionSynchronization.STATUS_ROLLED_BACK),
-                nomesDosEventos());
+        assertEquals(List.of("afterCompletion:" + TransactionSynchronization.STATUS_ROLLED_BACK), nomesDosEventos());
         assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
         assertTrue(TransactionSynchronizationManager.getResourceMap().isEmpty());
         assertEquals(totalAntes, contarTodas());
@@ -329,6 +330,34 @@ class RegistrarOcorrenciaTransactionIntegrationTest {
         assertEquals(List.of("afterCompletion:" + TransactionSynchronization.STATUS_ROLLED_BACK), nomesDosEventos());
         assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
         assertEquals(totalAntes, contarTodas());
+    }
+
+    @Test
+    void cenarioH_rejeitaEnderecoComNulNoDominioAntesDeConsultarORelogioSemGravar() throws Exception {
+        assertTrue(AopUtils.isAopProxy(useCase));
+        long totalAntes = contarTodas();
+        RegistrarOcorrenciaCommand comando = comando(
+                DESCRICAO, TELEFONE, new LocalizacaoInput(-23.55052, -46.633308, "Rua" + NUL + "Sintética, 100"));
+        RegistrarOcorrenciaResult[] retorno = new RegistrarOcorrenciaResult[1];
+
+        OcorrenciaInvalidaException erro = assertThrows(
+                OcorrenciaInvalidaException.class, () -> retorno[0] = useCase.registrar(comando));
+
+        assertNull(retorno[0]);
+        assertEquals(Localizacao.CAMPO_ENDERECO, erro.getCampo());
+        assertEquals(Localizacao.FORMATO_INVALIDO, erro.getCodigo());
+        assertEquals("Campo 'enderecoInformado' inválido: FORMATO_INVALIDO", erro.getMessage());
+
+        assertTrue(RELOGIO.observacoes().isEmpty());
+        assertTrue(RELOGIO.eventos().isEmpty());
+        assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+        assertTrue(TransactionSynchronizationManager.getResourceMap().isEmpty());
+        assertEquals(totalAntes, contarTodas());
+
+        RegistrarOcorrenciaResult posterior = registrarRastreando(
+                comando(DESCRICAO, TELEFONE, new LocalizacaoInput(null, null, ENDERECO)));
+        assertNotNull(lerLinha(posterior.id().value()));
+        assertEquals(totalAntes + 1, contarTodas());
     }
 
     @Test

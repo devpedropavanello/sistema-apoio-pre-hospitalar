@@ -85,6 +85,9 @@ public final class Ocorrencia {
         if (descricao.codePointCount(0, descricao.length()) > TAMANHO_MAXIMO_DESCRICAO) {
             throw new OcorrenciaInvalidaException(CAMPO_DESCRICAO, TAMANHO_EXCEDIDO);
         }
+        if (descricao.indexOf('\0') >= 0) {
+            throw new OcorrenciaInvalidaException(CAMPO_DESCRICAO, FORMATO_INVALIDO);
+        }
         return descricao;
     }
 

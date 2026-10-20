@@ -15,6 +15,7 @@ public final class Localizacao {
     public static final String COORDENADAS_INCOMPLETAS = "COORDENADAS_INCOMPLETAS";
     public static final String FORA_DO_INTERVALO = "FORA_DO_INTERVALO";
     public static final String TAMANHO_EXCEDIDO = "TAMANHO_EXCEDIDO";
+    public static final String FORMATO_INVALIDO = "FORMATO_INVALIDO";
     public static final String LOCALIZACAO_INSUFICIENTE = "LOCALIZACAO_INSUFICIENTE";
 
     private final Double latitude;
@@ -33,6 +34,9 @@ public final class Localizacao {
         }
         if (enderecoNormalizado != null && tamanho(enderecoNormalizado) > TAMANHO_MAXIMO_ENDERECO) {
             throw new OcorrenciaInvalidaException(CAMPO_ENDERECO, TAMANHO_EXCEDIDO);
+        }
+        if (enderecoNormalizado != null && enderecoNormalizado.indexOf('\0') >= 0) {
+            throw new OcorrenciaInvalidaException(CAMPO_ENDERECO, FORMATO_INVALIDO);
         }
         if (latitude == null && enderecoNormalizado == null) {
             throw new OcorrenciaInvalidaException(CAMPO, LOCALIZACAO_INSUFICIENTE);

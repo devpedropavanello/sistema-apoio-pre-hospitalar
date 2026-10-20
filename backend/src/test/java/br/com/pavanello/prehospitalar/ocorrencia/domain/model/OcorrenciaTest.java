@@ -4,9 +4,11 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Modifier;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -23,6 +25,7 @@ class OcorrenciaTest {
     private static final Localizacao LOCALIZACAO = Localizacao.create(-23.55, -46.63, null);
     private static final String TELEFONE = "+5511999999999";
     private static final String PONTO_SUPLEMENTAR = Character.toString(0x1F600);
+    private static final String NUL = Character.toString(0);
 
     private static Ocorrencia criar(String descricao, String telefone) {
         return Ocorrencia.create(ID, descricao, telefone, LOCALIZACAO, INSTANTE);
@@ -183,6 +186,62 @@ class OcorrenciaTest {
         assertEquals("+" + "1".repeat(15), criar("x", "+" + "1".repeat(15)).telefoneContato());
         assertInvalida("telefoneContato", "FORMATO_INVALIDO", () -> criar("x", "+1"));
         assertInvalida("telefoneContato", "FORMATO_INVALIDO", () -> criar("x", "+" + "1".repeat(16)));
+    }
+
+    static Stream<String> descricoesComNul() {
+        return Stream.of(
+                NUL,
+                NUL + "Queda de moto",
+                "Queda" + NUL + "de moto",
+                "Queda de moto" + NUL,
+                " \t\n" + NUL + "\n\t ",
+                "  Queda" + NUL + "de moto  ",
+                PONTO_SUPLEMENTAR + NUL + PONTO_SUPLEMENTAR);
+    }
+
+    @ParameterizedTest(name = "caso {index}")
+    @MethodSource("descricoesComNul")
+    void rejeitaDescricaoComCaractereNul(String descricao) {
+        assertInvalida("descricao", "FORMATO_INVALIDO", () -> criar(descricao, TELEFONE));
+    }
+
+    @Test
+    void mensagemDeDescricaoComNulNaoContemValorRejeitado() {
+        OcorrenciaInvalidaException e = assertThrows(OcorrenciaInvalidaException.class,
+                () -> criar("descricao-sensivel" + NUL + "restante", TELEFONE));
+        assertAll(
+                () -> assertEquals("Campo 'descricao' inválido: FORMATO_INVALIDO", e.getMessage()),
+                () -> assertFalse(e.getMessage().contains("descricao-sensivel")),
+                () -> assertFalse(e.getMessage().contains(NUL)));
+    }
+
+    @Test
+    void aceitaDescricaoComSequenciaLiteralDeEscapeUnicodeSemModificar() {
+        String literal = "Queda \\u0000 de moto";
+        Ocorrencia o = criar(literal, TELEFONE);
+        assertAll(
+                () -> assertEquals(6, "\\u0000".length()),
+                () -> assertEquals(literal, o.descricao()),
+                () -> assertEquals(-1, o.descricao().indexOf('\0')));
+    }
+
+    @Test
+    void limiteDeTamanhoDaDescricaoTemPrecedenciaSobreCaractereNul() {
+        assertInvalida("descricao", "TAMANHO_EXCEDIDO", () -> criar(NUL + "a".repeat(4000), TELEFONE));
+    }
+
+    @ParameterizedTest(name = "caso {index}")
+    @MethodSource("telefonesComNul")
+    void rejeitaTelefoneComCaractereNul(String telefone) {
+        assertInvalida("telefoneContato", "FORMATO_INVALIDO", () -> criar("x", telefone));
+    }
+
+    static Stream<String> telefonesComNul() {
+        return Stream.of(
+                NUL,
+                NUL + TELEFONE,
+                "+5511" + NUL + "999999999",
+                TELEFONE + NUL);
     }
 
     @Test

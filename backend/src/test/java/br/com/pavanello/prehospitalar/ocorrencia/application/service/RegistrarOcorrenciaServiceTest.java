@@ -23,6 +23,7 @@ import br.com.pavanello.prehospitalar.ocorrencia.domain.model.StatusOcorrencia;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -37,6 +38,7 @@ class RegistrarOcorrenciaServiceTest {
     private static final Instant INSTANTE = Instant.parse("2026-01-01T12:00:00Z");
     private static final String TELEFONE = "+5511999999999";
     private static final String PONTO_SUPLEMENTAR = Character.toString(0x1F600);
+    private static final String NUL = Character.toString(0);
 
     @Mock
     private OcorrenciaRepository ocorrenciaRepository;
@@ -275,6 +277,51 @@ class RegistrarOcorrenciaServiceTest {
         assertInvalido(Localizacao.CAMPO_ENDERECO, Localizacao.TAMANHO_EXCEDIDO,
                 comando("x", TELEFONE,
                         new LocalizacaoInput(null, null, PONTO_SUPLEMENTAR.repeat(Localizacao.TAMANHO_MAXIMO_ENDERECO + 1))));
+    }
+
+    @Test
+    void rejeitaDescricaoComCaractereNulSemPersistir() {
+        assertInvalido(Ocorrencia.CAMPO_DESCRICAO, Ocorrencia.FORMATO_INVALIDO,
+                comando("Queda" + NUL + "de moto", TELEFONE, coordenadas()));
+    }
+
+    @Test
+    void rejeitaEnderecoComCaractereNulSemPersistir() {
+        assertInvalido(Localizacao.CAMPO_ENDERECO, Localizacao.FORMATO_INVALIDO,
+                comando("x", TELEFONE, new LocalizacaoInput(null, null, "Rua A," + NUL + " 10")));
+    }
+
+    @Test
+    void rejeitaEnderecoComCaractereNulMesmoComCoordenadasValidasSemPersistir() {
+        assertInvalido(Localizacao.CAMPO_ENDERECO, Localizacao.FORMATO_INVALIDO,
+                comando("x", TELEFONE, new LocalizacaoInput(-23.55, -46.63, NUL)));
+    }
+
+    @Test
+    void propagaErroDeNulSemRetornarResultadoDeSucesso() {
+        RegistrarOcorrenciaResult[] resultado = new RegistrarOcorrenciaResult[1];
+
+        assertThrows(OcorrenciaInvalidaException.class,
+                () -> resultado[0] = service.registrar(comando(NUL, TELEFONE, coordenadas())));
+
+        assertAll(
+                () -> assertNull(resultado[0]),
+                () -> verifyNoInteractions(ocorrenciaRepository));
+    }
+
+    @Test
+    void comandosValidosContinuamSendoRegistradosAposRejeicaoPorNul() {
+        assertInvalido(Ocorrencia.CAMPO_DESCRICAO, Ocorrencia.FORMATO_INVALIDO,
+                comando(NUL, TELEFONE, coordenadas()));
+
+        RegistrarOcorrenciaResult result = service.registrar(
+                comando("Queda \\u0000 de moto", TELEFONE, new LocalizacaoInput(null, null, "Rua \\u0000 A")));
+
+        Ocorrencia ocorrencia = salva();
+        assertAll(
+                () -> assertNotNull(result),
+                () -> assertEquals("Queda \\u0000 de moto", ocorrencia.descricao()),
+                () -> assertEquals("Rua \\u0000 A", ocorrencia.localizacao().enderecoInformado().orElseThrow()));
     }
 
     @Test
