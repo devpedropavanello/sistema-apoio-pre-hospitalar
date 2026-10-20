@@ -91,9 +91,9 @@ Atualmente nada fora dos testes invoca `RegistrarOcorrenciaUseCase`.
 
 | Elemento | Responsabilidade |
 | --- | --- |
-| `Ocorrencia` | Agregado. Valida e normaliza descrição e telefone, exige localização e define o status inicial `RECEBIDA`. |
+| `Ocorrencia` | Agregado. Valida e normaliza descrição (que não pode conter `U+0000`) e telefone, exige localização e define o status inicial `RECEBIDA`. |
 | `OcorrenciaId` | Identificador tipado, que encapsula um `UUID`. `generate()` cria um novo valor. |
-| `Localizacao` | Objeto de valor. Aceita coordenadas, endereço informado ou ambos; coordenadas devem vir em par e dentro dos intervalos válidos. |
+| `Localizacao` | Objeto de valor. Aceita coordenadas, endereço informado (que não pode conter `U+0000`) ou ambos; coordenadas devem vir em par e dentro dos intervalos válidos. |
 | `StatusOcorrencia` | Enumeração do estado da ocorrência. Só existe `RECEBIDA`. |
 | `RegistrarOcorrenciaCommand` | Contrato interno de entrada do caso de uso: descrição, telefone de contato e localização. |
 | `LocalizacaoInput` | Contrato interno com latitude, longitude e endereço informado, usado pelo comando. |
@@ -102,6 +102,22 @@ Atualmente nada fora dos testes invoca `RegistrarOcorrenciaUseCase`.
 | `OcorrenciaRepository` | Porta de saída. Declara apenas `save(Ocorrencia)`. |
 
 `RegistrarOcorrenciaCommand`, `LocalizacaoInput` e `RegistrarOcorrenciaResult` são contratos **internos** da aplicação, não DTOs HTTP. Ainda não existe contrato HTTP.
+
+### Validações textuais do domínio
+
+O domínio normaliza e valida os textos com `OcorrenciaInvalidaException`, que informa o campo e um código de erro. A mensagem da exceção nunca inclui o valor rejeitado.
+
+| Campo | Normalização e regras | Ordem das verificações |
+| --- | --- | --- |
+| `descricao` | `strip()`; obrigatória; até 4000 pontos de código; sem `U+0000`. | Obrigatoriedade (`OBRIGATORIO`), tamanho (`TAMANHO_EXCEDIDO`) e `U+0000` (`FORMATO_INVALIDO`). |
+| `enderecoInformado` | Opcional; `strip()`, e texto vazio ou em branco equivale a ausente; até 500 pontos de código; sem `U+0000`. | Coordenadas (par e intervalos), tamanho (`TAMANHO_EXCEDIDO`), `U+0000` (`FORMATO_INVALIDO`) e suficiência da localização. |
+| `telefoneContato` | `strip()`; formato `^\+[1-9][0-9]{1,14}$`. | A expressão regular já rejeita `U+0000` (`FORMATO_INVALIDO`). |
+
+Sobre `U+0000`:
+
+- O domínio rejeita o caractere nulo real (`U+0000`) na descrição e no endereço informado, com o código `FORMATO_INVALIDO`, **antes** de `OcorrenciaRepository.save` ser chamado. O endereço é rejeitado mesmo quando há coordenadas válidas. O conteúdo não é removido, substituído nem truncado em silêncio.
+- O PostgreSQL continua recusando `U+0000` em colunas de texto (`SQLSTATE 22021`, `invalid byte sequence for encoding "UTF8": 0x00`). Essa recusa não vem de uma constraint `CHECK`, e sim da representação textual do banco. A validação do domínio evita que a entrada chegue a ele.
+- O texto formado pelos seis caracteres literais `\u0000` (barra invertida, `u`, `0`, `0`, `0`, `0`) não é `U+0000` e é aceito sem modificação. Pontos de código suplementares (como emojis) também continuam aceitos.
 
 ### Composição Spring
 
@@ -175,12 +191,21 @@ Termos usados abaixo:
 O que os testes de integração demonstram:
 
 - **Transação própria do serviço:** quando não há transação externa, o serviço abre a transação e o commit ocorre antes de o resultado voltar ao chamador. O registro é então visível em outra conexão.
-- **Falha de persistência:** a exceção é propagada ao chamador e a transação é revertida, sem registro gravado. O cenário testado é uma descrição com U+0000 (veja [Limitações conhecidas](#limitações-conhecidas)).
-- **Erro de domínio:** a exceção é propagada, a transação é revertida e nada é gravado.
+- **Erro de domínio:** a exceção é propagada, a transação própria é revertida e nada é gravado. Isso vale para telefone inválido e para `U+0000` na descrição, em que o proxy já abriu a transação e o relógio observa transação própria ativa antes de a exceção ocorrer.
+- **`U+0000` no endereço:** `Localizacao` é construída antes de o relógio ser consultado, portanto a rejeição acontece sem nenhuma consulta ao relógio. A ausência dessa observação não significa ausência de transação: o proxy a abre antes de executar o corpo do serviço. O teste verifica a exceção de domínio, a ausência de registro e que o banco continua utilizável.
 - **Transação externa:** se já existe uma transação, o serviço **participa dela**. O retorno do caso de uso pode ocorrer **antes** do commit, e o registro só fica visível a outras conexões depois do commit externo. Se o chamador externo reverter, o registro é revertido, mesmo que o `INSERT` já tenha sido enviado ao banco.
 - **Atomicidade:** se uma segunda inserção da mesma transação violar a chave primária, a primeira também é revertida.
 
-Portanto, o retorno do caso de uso **não garante**, por si só, que o commit já aconteceu: isso vale apenas quando o serviço controla a própria transação. Os testes também não cobrem falha de comunicação com o banco durante o commit, cujo resultado o chamador não poderia determinar. Não há teste de resposta HTTP, pois não existe endpoint HTTP de registro de ocorrências.
+Portanto, o retorno do caso de uso **não garante**, por si só, que o commit já aconteceu: isso vale apenas quando o serviço controla a própria transação. Os testes também não cobrem falha de comunicação com o banco durante o commit, cujo resultado o chamador não poderia determinar.
+
+**Falha tardia de persistência na transação própria do serviço:** o cenário transacional C exercitava esse caso usando uma descrição com `U+0000`, que fazia o PostgreSQL falhar durante a conclusão da transação. Como o domínio agora rejeita `U+0000` antes de `save`, o cenário C passou a verificar a rejeição de domínio e **deixou de exercitar uma falha tardia de persistência**. Essa cobertura específica não foi preservada, e nenhum outro teste a substitui:
+
+- os testes de domínio não envolvem transação nem banco;
+- a rejeição JDBC direta de `U+0000` (teste de schema) não passa pela transação controlada pelo serviço;
+- o rollback pelo chamador externo (cenário E) é outra situação, em que a transação não é a do serviço;
+- a atomicidade da infraestrutura (cenário G) usa uma transação criada pelo teste, e não a controlada pelo serviço.
+
+Os cenários A, B, D, E, F e G foram mantidos, e o cenário H foi adicionado para `U+0000` no endereço. Não há teste de resposta HTTP, pois não existe endpoint HTTP de registro de ocorrências.
 
 ## Ambientes
 
@@ -294,17 +319,17 @@ O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a va
 
 **Testes unitários**, sem Spring e sem banco:
 
-- Domínio: `Ocorrencia`, `OcorrenciaId` e `Localizacao`.
-- Aplicação: `RegistrarOcorrenciaService`, com dependências simuladas.
+- Domínio: `Ocorrencia`, `OcorrenciaId` e `Localizacao`, incluindo a rejeição de `U+0000` na descrição e no endereço.
+- Aplicação: `RegistrarOcorrenciaService`, com dependências simuladas, incluindo a propagação da rejeição de `U+0000` sem chamada ao repositório.
 - Mapper JPA: `OcorrenciaJpaMapper`.
 
 **Testes de integração**, com Spring e PostgreSQL real e descartável:
 
 - Conexão e validação do Flyway no contexto da aplicação.
-- Schema: colunas, tipos, nulabilidade, constraints, aplicação da V1 e validação do mapeamento pelo Hibernate.
+- Schema: colunas, tipos, nulabilidade, constraints, aplicação da V1 e validação do mapeamento pelo Hibernate. Também caracteriza a recusa de `U+0000` diretamente pelo PostgreSQL, separadamente para `descricao` e `endereco_informado` (`SQLSTATE 22021`, rollback e ausência do registro em conexão independente).
 - Adapter JPA: gravação, preservação dos campos, UUID duplicado, participação em transação externa e erros de persistência.
 - Composição Spring: beans, proxy transacional com propagação `REQUIRED` e vínculo com o adapter real.
-- Registro completo pelo caso de uso: commit, rollback, transação externa e erros de domínio e de persistência.
+- Registro completo pelo caso de uso: commit, rollback, transação externa e erros de domínio, incluindo `U+0000` na descrição e no endereço. A falha tardia de persistência na transação própria do serviço deixou de ser exercitada (veja [Transações](#transações)).
 - Segurança da inicialização: a estratégia do Flyway rejeita um banco que não seja o container descartável antes de qualquer migration.
 
 Os testes de integração escrevem no PostgreSQL descartável e removem apenas os registros que criaram, identificados por UUIDs gerados nos próprios testes, que usam dados sintéticos.
@@ -327,10 +352,8 @@ backend/target/pre-hospitalar-api-0.0.1-SNAPSHOT.jar
 - Não há atualização de ocorrências.
 - `RECEBIDA` é o único status implementado.
 - A propagação `REQUIRED` implica que, em uma transação externa, o caso de uso não controla o commit (veja [Transações](#transações)).
-- **Descrição com U+0000:** o domínio não rejeita U+0000 (caractere nulo) na descrição, mas o PostgreSQL o recusa (`SQLSTATE 22021`). Os testes existentes caracterizam essa falha de persistência: hoje ela chega ao chamador como `DataIntegrityViolationException`, e não como `OcorrenciaInvalidaException`. A inconsistência **não está corrigida**.
-- **Endereço informado:** o campo `enderecoInformado` merece análise semelhante, mas os testes atuais não reproduzem o problema com ele.
-
-Recomenda-se tratar a questão do U+0000, e analisar o endereço, em demanda separada, antes de expor o registro publicamente.
+- **`U+0000`:** o domínio rejeita `U+0000` na descrição e no endereço informado (`FORMATO_INVALIDO`), mas o PostgreSQL continua não suportando esse caractere (`SQLSTATE 22021`). A análise e a correção se limitam a `U+0000`; outras entradas que o PostgreSQL possa não representar não foram investigadas.
+- **Cobertura transacional:** o teste de falha tardia de persistência na transação própria do serviço deixou de existir, porque o domínio rejeita a entrada que a provocava (veja [Transações](#transações)). Nenhum outro teste cobre esse caso específico.
 
 ## Segurança e dados pessoais
 
@@ -338,7 +361,7 @@ A aplicação poderá processar telefone, localização e descrições de emerg�
 
 Proteções existentes:
 
-- Validações de entrada no domínio e restrições de integridade no PostgreSQL, incluindo constraints `CHECK`. Essas verificações não são equivalentes: por exemplo, a descrição com `U+0000` é aceita pelo domínio atual, mas rejeitada pelo PostgreSQL.
+- Validações de entrada no domínio e restrições de integridade no PostgreSQL, incluindo constraints `CHECK`. Essas verificações não são equivalentes: o domínio rejeita `U+0000` na descrição e no endereço antes da persistência, e o PostgreSQL também o recusa, por incompatibilidade da representação textual, e não por uma constraint `CHECK`.
 - Banco de desenvolvimento publicado somente em `127.0.0.1`.
 - Credenciais fora do código: `infra/.env` é ignorado pelo Git e `infra/.env.example` contém apenas nomes de variáveis.
 - Testes de integração isolados em um banco descartável, com verificações de identidade antes do Flyway.
