@@ -430,7 +430,7 @@ Com o banco saudável, execute este bloco em Bash, a partir da raiz:
     export DB_PASSWORD
 
     cd backend || exit
-    ./mvnw spring-boot:run -Dspring-boot.run.arguments=--server.address=127.0.0.1
+    ./mvnw spring-boot:run
 )
 ```
 
@@ -438,7 +438,7 @@ Informe a mesma senha configurada em `infra/.env`. Caso tenha alterado o nome do
 
 Na inicialização, o Flyway aplica ao banco as migrations pendentes (atualmente, a `V1`).
 
-A aplicação inicia em `http://127.0.0.1:8080`. O argumento `--server.address=127.0.0.1` restringe o servidor ao loopback. Sem ele, a configuração padrão do servidor pode escutar em outras interfaces de rede, e a API **não** terá o isolamento de rede previsto para este protótipo. A configuração em `application.yaml` não define esse endereço.
+A aplicação inicia em `http://127.0.0.1:8080`.
 
 Com a API em execução, exemplo de registro com dados sintéticos:
 
@@ -451,6 +451,17 @@ curl -i -X POST http://127.0.0.1:8080/api/v1/ocorrencias \
 Não use dados pessoais reais.
 
 Encerre com `Ctrl + C`. As variáveis definidas no bloco são descartadas ao seu término.
+
+### Endereço de escuta HTTP
+
+Por padrão, a API escuta somente em `127.0.0.1` (loopback). O padrão vem de `server.address` em `application.yaml` (`${SERVER_ADDRESS:127.0.0.1}`) e vale também para a execução pela IDE e pelo Maven, desde que não exista um override explícito. Não é necessário passar nenhum argumento para obter o loopback.
+
+O endereço pode ser substituído explicitamente:
+
+- variável de ambiente `SERVER_ADDRESS`, por exemplo `SERVER_ADDRESS=127.0.0.2`;
+- argumento de linha de comando `--server.address=<endereço>`, que tem precedência sobre o padrão do `application.yaml`.
+
+Atenção: escolher uma interface externa (por exemplo, `0.0.0.0` ou o IP da rede local) expõe a API a outras máquinas da rede. Este protótipo não tem autenticação, autorização nem TLS, e o loopback **não** substitui essas proteções: ele apenas limita o acesso à máquina local.
 
 ## Testes e build
 
@@ -497,7 +508,7 @@ backend/target/pre-hospitalar-api-0.0.1-SNAPSHOT.jar
 - O único endpoint é `POST /api/v1/ocorrencias`; não há contrato OpenAPI.
 - Não há idempotência: repetir o `POST` cria outra ocorrência.
 - Não há rate limiting, CORS configurado nem HTTPS.
-- A execução local sem `--server.address=127.0.0.1` pode não assegurar o isolamento de rede.
+- O isolamento de rede depende de o endereço de escuta continuar em loopback: um override explícito de `SERVER_ADDRESS` ou `--server.address` para uma interface externa expõe a API (veja [Endereço de escuta HTTP](#endereço-de-escuta-http)).
 - Não há autenticação, autorização nem controle de acesso por perfil (RBAC).
 - Não há Row-Level Security (RLS) no PostgreSQL.
 - Não há integrações externas (SAMU, Bombeiros, hospitais).

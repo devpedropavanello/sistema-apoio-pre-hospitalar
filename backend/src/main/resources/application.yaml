@@ -1,3 +1,6 @@
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+
 spring:
   application:
     name: pre-hospitalar-api
