@@ -20,15 +20,22 @@ Desenvolver um sistema web para apoiar o registro estruturado das informações 
 
 Projeto em desenvolvimento como artefato computacional de Trabalho de Conclusão de Curso.
 
-Implementado até o momento:
+**Implementado:** o registro de ocorrência com persistência em PostgreSQL, exposto pelo primeiro endpoint HTTP de negócio (`POST /api/v1/ocorrencias`) e invocado por meio do caso de uso `RegistrarOcorrenciaUseCase`.
 
-- Estrutura inicial do backend com Spring Boot e Java 25.
-- PostgreSQL local com Docker Compose.
-- Configuração de conexão por variáveis de ambiente.
-- Integração com Spring Data JPA e Flyway.
-- Teste de integração com PostgreSQL descartável via Testcontainers.
+- Modelo de domínio de ocorrência: `Ocorrencia`, `OcorrenciaId`, `Localizacao` e `StatusOcorrencia`.
+- Caso de uso de registro, com portas hexagonais de entrada e de saída.
+- Implementação do serviço de registro (`RegistrarOcorrenciaService`).
+- Persistência PostgreSQL: migration Flyway `V1`, entidade e adapter JPA.
+- Composição Spring das dependências.
+- Adapter HTTP de entrada: `OcorrenciaController`, DTOs de requisição e resposta, leitura estrita de JSON e erros no formato `ProblemDetail` (veja [API HTTP](#api-http)).
+- Testes unitários, testes MVC do adapter HTTP e testes de integração (transacionais e HTTP real) com PostgreSQL descartável.
+- Infraestrutura local: PostgreSQL com Docker Compose e configuração de conexão por variáveis de ambiente.
 
-Ainda não existem endpoints de negócio nem migrations de tabelas do domínio.
+**Protótipo local:** a API é um protótipo acadêmico, destinado à execução local em loopback (`127.0.0.1`). Não é um serviço de emergência, não é publicada e não substitui os números 192 (SAMU) e 193 (Bombeiros). O status `RECEBIDA` indica apenas o registro técnico da ocorrência neste sistema, e não atendimento confirmado.
+
+**Não implementado:** consulta, listagem, atualização e exclusão de ocorrências. O único endpoint de negócio é o `POST`. Não existe interface web nem PWA concluída.
+
+Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticação ou autorização. Veja [Limitações conhecidas](#limitações-conhecidas).
 
 ## Estrutura atual
 
@@ -46,13 +53,314 @@ Ainda não existem endpoints de negócio nem migrations de tabelas do domínio.
 - PostgreSQL 17.
 - Flyway.
 - Testcontainers.
+- JUnit Jupiter.
+
+## Arquitetura
+
+O backend é uma aplicação única, organizada segundo DDD pragmático e arquitetura hexagonal. O código do contexto de ocorrência fica em `backend/src/main/java/br/com/pavanello/prehospitalar/ocorrencia/`, dividido em três camadas:
+
+| Camada | Responsabilidade |
+| --- | --- |
+| `domain` | Regras e modelos do negócio. Não depende de Spring nem de JPA. |
+| `application` | Casos de uso, comandos, resultados e portas de entrada e de saída. |
+| `infrastructure` | Adapter HTTP, persistência, adapters e composição Spring. |
+
+A camada `application` não é totalmente livre de framework: `RegistrarOcorrenciaService` usa a anotação `@Transactional` do Spring.
+
+### Fluxo implementado
+
+```text
+Cliente HTTP local
+    |
+    v
+OcorrenciaController
+    |
+    v
+RegistrarOcorrenciaUseCase
+    |
+    v
+RegistrarOcorrenciaService
+    |
+    v
+OcorrenciaRepository
+    |
+    v
+OcorrenciaRepositoryJpaAdapter
+    |
+    v
+SpringDataOcorrenciaRepository
+    |
+    v
+PostgreSQL 17
+```
+
+Em produção, `OcorrenciaController` é o único chamador de `RegistrarOcorrenciaUseCase`. Ele não acessa JPA, não inicia transação, não gera identificador nem relógio.
+
+### Responsabilidades
+
+| Elemento | Responsabilidade |
+| --- | --- |
+| `Ocorrencia` | Agregado. Valida e normaliza descrição (que não pode conter `U+0000`) e telefone, exige localização e define o status inicial `RECEBIDA`. |
+| `OcorrenciaId` | Identificador tipado, que encapsula um `UUID`. `generate()` cria um novo valor. |
+| `Localizacao` | Objeto de valor. Aceita coordenadas, endereço informado (que não pode conter `U+0000`) ou ambos; coordenadas devem vir em par e dentro dos intervalos válidos. |
+| `StatusOcorrencia` | Enumeração do estado da ocorrência. Só existe `RECEBIDA`. |
+| `RegistrarOcorrenciaCommand` | Contrato interno de entrada do caso de uso: descrição, telefone de contato e localização. |
+| `LocalizacaoInput` | Contrato interno com latitude, longitude e endereço informado, usado pelo comando. |
+| `RegistrarOcorrenciaResult` | Contrato interno de saída: identificador, status e instante de registro. |
+| `RegistrarOcorrenciaService` | Implementa o caso de uso: monta a localização, gera o identificador, obtém e trunca o instante, cria o agregado, chama a porta de saída e devolve o resultado. |
+| `OcorrenciaRepository` | Porta de saída. Declara apenas `save(Ocorrencia)`. |
+| `OcorrenciaController` | Adapter HTTP de entrada. Recebe o JSON, converte em `RegistrarOcorrenciaCommand`, chama o caso de uso e responde `201 Created` com `RegistrarOcorrenciaResponse`. |
+| `RegistrarOcorrenciaRequest` e `LocalizacaoRequest` | DTOs HTTP de entrada, separados dos contratos internos. Convertem-se por `toCommand()`, sem normalizar textos nem validar regras de domínio. |
+| `RegistrarOcorrenciaResponse` | DTO HTTP de saída com `id`, `status` e `registradaEm`, montado a partir de `RegistrarOcorrenciaResult`. |
+| `OcorrenciaHttpExceptionHandler` | `@RestControllerAdvice` que estende `ResponseEntityExceptionHandler` e traduz erros em `ProblemDetail`. |
+
+`RegistrarOcorrenciaCommand`, `LocalizacaoInput` e `RegistrarOcorrenciaResult` são contratos **internos** da aplicação, não DTOs HTTP. O contrato HTTP é definido pelos DTOs de `infrastructure/web/dto` e descrito em [API HTTP](#api-http).
+
+### Validações textuais do domínio
+
+O domínio normaliza e valida os textos com `OcorrenciaInvalidaException`, que informa o campo e um código de erro. A mensagem da exceção nunca inclui o valor rejeitado.
+
+| Campo | Normalização e regras | Ordem das verificações |
+| --- | --- | --- |
+| `descricao` | `strip()`; obrigatória; até 4000 pontos de código; sem `U+0000`. | Obrigatoriedade (`OBRIGATORIO`), tamanho (`TAMANHO_EXCEDIDO`) e `U+0000` (`FORMATO_INVALIDO`). |
+| `enderecoInformado` | Opcional; `strip()`, e texto vazio ou em branco equivale a ausente; até 500 pontos de código; sem `U+0000`. | Coordenadas (par e intervalos), tamanho (`TAMANHO_EXCEDIDO`), `U+0000` (`FORMATO_INVALIDO`) e suficiência da localização. |
+| `telefoneContato` | `strip()`; formato `^\+[1-9][0-9]{1,14}$`. | A expressão regular já rejeita `U+0000` (`FORMATO_INVALIDO`). |
+
+Sobre `U+0000`:
+
+- O domínio rejeita o caractere nulo real (`U+0000`) na descrição e no endereço informado, com o código `FORMATO_INVALIDO`, **antes** de `OcorrenciaRepository.save` ser chamado. O endereço é rejeitado mesmo quando há coordenadas válidas. O conteúdo não é removido, substituído nem truncado em silêncio.
+- O PostgreSQL continua recusando `U+0000` em colunas de texto (`SQLSTATE 22021`, `invalid byte sequence for encoding "UTF8": 0x00`). Essa recusa não vem de uma constraint `CHECK`, e sim da representação textual do banco. A validação do domínio evita que a entrada chegue a ele.
+- O texto formado pelos seis caracteres literais `\u0000` (barra invertida, `u`, `0`, `0`, `0`, `0`) não é `U+0000` e é aceito sem modificação. Pontos de código suplementares (como emojis) também continuam aceitos.
+
+### Composição Spring
+
+`RegistrarOcorrenciaService` não possui `@Service`. Ele é construído por configuração explícita, e o Spring o envolve em um proxy transacional. Quem o utiliza recebe o bean gerenciado, referenciado pela interface `RegistrarOcorrenciaUseCase`.
+
+| Elemento | Papel |
+| --- | --- |
+| `OcorrenciaApplicationConfiguration` | Fornece `Clock.systemUTC()` (bean `ocorrenciaClock`). |
+| `OcorrenciaUseCaseConfiguration` | Registra `RegistrarOcorrenciaUseCase`, construindo `RegistrarOcorrenciaService` com o repositório e o `Clock` reais. |
+| `OcorrenciaPersistenceConfiguration` | Registra o mapper (`OcorrenciaJpaMapper`) e a porta de saída (`OcorrenciaRepository`, implementada por `OcorrenciaRepositoryJpaAdapter`). |
+| `SpringDataOcorrenciaRepository` | Interface Spring Data JPA, implementada pelo Spring, que dá acesso à tabela `ocorrencias`. |
+| `OcorrenciaHttpConfiguration` | Configura a leitura estrita de JSON exclusivamente para `RegistrarOcorrenciaRequest`, sem alterar o `JsonMapper` global. |
+
+As configurações ficam em `infrastructure/configuration/`, `infrastructure/persistence/jpa/` e `infrastructure/web/configuration/`.
+
+## API HTTP
+
+Esta API é um protótipo acadêmico de execução local. O único endpoint de negócio registra uma ocorrência. Não há consulta, listagem, atualização nem exclusão.
+
+### `POST /api/v1/ocorrencias`
+
+Cabeçalho obrigatório: `Content-Type: application/json`.
+
+Requisição (dados sintéticos):
+
+```json
+{
+  "descricao": "Ocorrência sintética para teste.",
+  "telefoneContato": "+5500000000000",
+  "localizacao": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "enderecoInformado": "Local fictício"
+  }
+}
+```
+
+| Campo | Regra no contrato HTTP |
+| --- | --- |
+| `descricao` | Texto. Obrigatório. |
+| `telefoneContato` | Texto. Obrigatório. |
+| `localizacao` | Objeto. Obrigatório. |
+| `localizacao.latitude` e `localizacao.longitude` | Números JSON (inteiros ou decimais, inclusive zero). Devem ser informados em par. |
+| `localizacao.enderecoInformado` | Texto. Opcional. |
+
+A localização aceita endereço, coordenadas completas ou ambos. A coordenada isolada não é aceita. Essa suficiência, os formatos, os tamanhos e o `U+0000` continuam sendo verificados **somente pelo domínio**; a camada HTTP não duplica essas regras e não normaliza textos (por exemplo, não remove espaços das bordas).
+
+Resposta de sucesso, `HTTP 201 Created`:
+
+```json
+{
+  "id": "9c634733-8067-4ad6-9ddc-a792a1b95b0f",
+  "status": "RECEBIDA",
+  "registradaEm": "2026-10-20T15:00:00.123456Z"
+}
+```
+
+- `id`, `status` e `registradaEm` vêm do resultado do caso de uso. O controller não gera UUID, não define o status nem consulta o relógio.
+- `registradaEm` é um instante em UTC com precisão de até microssegundos. Zeros finais podem ser omitidos na representação textual (por exemplo, `.12Z`).
+- A resposta não repete descrição, telefone, coordenadas nem endereço.
+- A resposta traz `Cache-Control: no-store` e **não** traz `Location`, pois não existe consulta individual.
+
+### Leitura estrita do JSON
+
+A requisição é lida de forma estrita **somente** para `RegistrarOcorrenciaRequest`, por meio de um mapper dedicado registrado no conversor JSON do Spring MVC para esse tipo (tipos de mídia `application/json` e `application/*+json`). O `JsonMapper` global e a leitura de outros tipos não são alterados. Resultam em `400`:
+
+- corpo ausente, vazio, `null` ou malformado, e raiz que não seja um objeto;
+- propriedades desconhecidas na raiz ou em `localizacao` (inclusive `id`, `status` e `registradaEm` enviados pelo cliente);
+- número ou booleano em campo textual;
+- string, booleano, array ou objeto em `latitude` ou `longitude`, inclusive `"NaN"` e `"Infinity"` entre aspas;
+- `NaN` ou `Infinity` sem aspas;
+- caractere de controle `U+0000` cru dentro do JSON.
+
+`null` e campos ausentes são preservados e entregues ao domínio, que responde `422`. Zero é preservado.
+
+Sobre `U+0000` nas requisições:
+
+| Entrada | Resultado |
+| --- | --- |
+| Escape JSON que decodifica para `U+0000` (barra invertida, `u`, `0000`) em descrição ou endereço | O domínio rejeita com `422` (`FORMATO_INVALIDO`). |
+| `U+0000` cru dentro do JSON | Rejeitado na leitura, com `400`. |
+| Texto literal de seis caracteres `\u0000` (barra invertida, `u`, `0`, `0`, `0`, `0`) | Válido; não é `U+0000`. |
+
+### Erros
+
+Os erros usam `ProblemDetail` (`application/problem+json`) e `Cache-Control: no-store`. Quando o tipo é `about:blank`, o Spring omite o campo `type`, que o RFC 9457 trata como equivalente.
+
+| Status | Situação |
+| --- | --- |
+| `400` | JSON ausente, inválido ou incompatível com o contrato. A mensagem é fixa; o conteúdo recebido e as mensagens do Jackson não são devolvidos. O caso de uso não é chamado. |
+| `422` | `OcorrenciaInvalidaException`, com o campo e o código do **primeiro** erro produzido pelo domínio. O valor rejeitado não é devolvido. |
+| `500` | Falha inesperada, com mensagem genérica e `codigo` `ERRO_INTERNO`. Falhas de SQL ou JPA não são tratadas como `422`. |
+| `405`, `406`, `415` | Tratados pelo Spring MVC, preservando status e cabeçalhos (por exemplo, `Allow: POST` no `405`). |
+
+Exemplo de `422`:
+
+```json
+{
+  "detail": "Revise o campo informado.",
+  "instance": "/api/v1/ocorrencias",
+  "status": 422,
+  "title": "Dados da ocorrência inválidos",
+  "campo": "telefoneContato",
+  "codigo": "FORMATO_INVALIDO"
+}
+```
+
+Exemplo de `400`:
+
+```json
+{
+  "detail": "O corpo da requisição está ausente, malformado ou incompatível com o contrato.",
+  "instance": "/api/v1/ocorrencias",
+  "status": 400,
+  "title": "Requisição inválida",
+  "codigo": "CORPO_INVALIDO"
+}
+```
+
+Exemplo de `500`:
+
+```json
+{
+  "detail": "Não foi possível processar a requisição.",
+  "instance": "/api/v1/ocorrencias",
+  "status": 500,
+  "title": "Erro interno",
+  "codigo": "ERRO_INTERNO"
+}
+```
+
+O corpo da requisição não é registrado em log. Na falha inesperada, o log registra apenas a classe da exceção e a da causa raiz, e não as mensagens, que podem conter dados pessoais.
+
+### Confirmação transacional e duplicidade
+
+O `201` só é devolvido depois que o caso de uso retorna normalmente pelo proxy do Spring. O controller não é transacional. Como a propagação é `REQUIRED` e não há transação externa no fluxo HTTP, a transação do serviço é confirmada antes do retorno. Falhas durante o `commit` não são cobertas por teste, e uma queda de conexão nesse momento pode deixar o resultado indeterminado para o cliente.
+
+Não há idempotência: repetir a mesma requisição cria outra ocorrência, com outro `id`.
+
+## Persistência e Flyway
+
+O Flyway é responsável pelas alterações versionadas do schema. O Hibernate está configurado com `ddl-auto: validate`: ele apenas valida o mapeamento contra o schema existente e **não cria nem atualiza tabelas**.
+
+A migration atual é `backend/src/main/resources/db/migration/V1__create_ocorrencias.sql`, que cria a tabela `ocorrencias`. O Flyway guarda o histórico na tabela `flyway_schema_history`: cada migration é aplicada uma única vez por banco, e as já aplicadas são validadas a cada inicialização. O Flyway está habilitado na aplicação, portanto a V1 é aplicada ao banco quando a API inicia sobre um banco que ainda não a tem.
+
+### Tabela `ocorrencias`
+
+| Coluna | Tipo SQL | Nulo |
+| --- | --- | --- |
+| `id` | `UUID` | Não |
+| `descricao` | `TEXT` | Não |
+| `telefone_contato` | `VARCHAR(16)` | Não |
+| `latitude` | `DOUBLE PRECISION` | Sim |
+| `longitude` | `DOUBLE PRECISION` | Sim |
+| `endereco_informado` | `TEXT` | Sim |
+| `status` | `VARCHAR(20)` | Não |
+| `registrada_em` | `TIMESTAMPTZ(6)` | Não |
+
+Constraints definidas na V1:
+
+| Constraint | Regra |
+| --- | --- |
+| `pk_ocorrencias` | Chave primária em `id`. |
+| `ck_ocorrencias_descricao` | De 1 a 4000 caracteres e diferente de vazio após `BTRIM`. |
+| `ck_ocorrencias_telefone_contato` | Formato `^[+][1-9][0-9]{1,14}$`. |
+| `ck_ocorrencias_status` | Somente `RECEBIDA`. |
+| `ck_ocorrencias_coordenadas_em_par` | Latitude e longitude são ambas nulas ou ambas preenchidas. |
+| `ck_ocorrencias_latitude` | Nula ou entre -90 e 90. |
+| `ck_ocorrencias_longitude` | Nula ou entre -180 e 180. |
+| `ck_ocorrencias_endereco_informado` | Nulo ou de 1 a 500 caracteres e diferente de vazio após `BTRIM`. |
+| `ck_ocorrencias_localizacao_obrigatoria` | Exige coordenadas ou endereço informado. |
+| `ck_ocorrencias_registrada_em_finita` | `registrada_em` deve ser um instante finito. |
+
+A migration não cria índices além do que decorre da chave primária.
+
+### Comportamento da persistência
+
+- **Identificador:** o `UUID` é atribuído pela aplicação (`OcorrenciaId.generate()`), não pelo banco.
+- **`Persistable<UUID>`:** como o identificador já vem preenchido, `OcorrenciaJpaEntity` implementa `Persistable<UUID>` e se considera nova até ser persistida ou carregada. Assim, o Spring Data não faz consulta prévia para decidir entre inserir e atualizar.
+- **Mapeamento:** `OcorrenciaJpaMapper.toNewEntity` converte o agregado em uma entidade nova. Não existe o mapeamento inverso, pois ainda não há consulta.
+- **Semântica de INSERT:** cada registro gera um `INSERT`. Os testes verificam um insert, nenhum update e nenhuma carga prévia.
+- **UUID duplicado:** a tentativa de gravar um identificador já existente falha com `DataIntegrityViolationException` (violação de `pk_ocorrencias`, SQLSTATE `23505`) e o registro anterior permanece inalterado.
+- **Campos opcionais:** coordenadas e endereço são opcionais, desde que ao menos um dos dois exista. Coordenadas iguais a zero são preservadas, sem conversão para nulo.
+- **Precisão de microssegundos:** o serviço trunca o `Instant` para microssegundos e a coluna é `TIMESTAMPTZ(6)`. O truncamento não é feito pelo mapper.
+
+## Transações
+
+`RegistrarOcorrenciaService.registrar` é anotado com `@Transactional`, com propagação padrão `REQUIRED` e sem `readOnly`. A transação só vale porque o serviço é acessado pelo bean gerenciado pelo Spring (proxy). `OcorrenciaRepositoryJpaAdapter` não declara transação própria: participa da transação ativa e, se chamado sem transação, usa a do `save` do Spring Data.
+
+Termos usados abaixo:
+
+- **`persist`:** torna a entidade gerenciada pela sessão JPA.
+- **`flush`:** sincroniza as alterações pendentes com o banco, dentro da transação.
+- **`commit`:** confirma a transação e torna as alterações visíveis a outras conexões.
+
+O que os testes de integração demonstram:
+
+- **Transação própria do serviço:** quando não há transação externa, o serviço abre a transação e o commit ocorre antes de o resultado voltar ao chamador. O registro é então visível em outra conexão.
+- **Erro de domínio:** a exceção é propagada, a transação própria é revertida e nada é gravado. Isso vale para telefone inválido e para `U+0000` na descrição, em que o proxy já abriu a transação e o relógio observa transação própria ativa antes de a exceção ocorrer.
+- **`U+0000` no endereço:** `Localizacao` é construída antes de o relógio ser consultado, portanto a rejeição acontece sem nenhuma consulta ao relógio. A ausência dessa observação não significa ausência de transação: o proxy a abre antes de executar o corpo do serviço. O teste verifica a exceção de domínio, a ausência de registro e que o banco continua utilizável.
+- **Transação externa:** se já existe uma transação, o serviço **participa dela**. O retorno do caso de uso pode ocorrer **antes** do commit, e o registro só fica visível a outras conexões depois do commit externo. Se o chamador externo reverter, o registro é revertido, mesmo que o `INSERT` já tenha sido enviado ao banco.
+- **Atomicidade:** se uma segunda inserção da mesma transação violar a chave primária, a primeira também é revertida.
+
+Portanto, o retorno do caso de uso **não garante**, por si só, que o commit já aconteceu: isso vale apenas quando o serviço controla a própria transação. Os testes também não cobrem falha de comunicação com o banco durante o commit, cujo resultado o chamador não poderia determinar.
+
+**Falha tardia de persistência na transação própria do serviço:** o cenário transacional C exercitava esse caso usando uma descrição com `U+0000`, que fazia o PostgreSQL falhar durante a conclusão da transação. Como o domínio agora rejeita `U+0000` antes de `save`, o cenário C passou a verificar a rejeição de domínio e **deixou de exercitar uma falha tardia de persistência**. Essa cobertura específica não foi preservada, e nenhum outro teste a substitui:
+
+- os testes de domínio não envolvem transação nem banco;
+- a rejeição JDBC direta de `U+0000` (teste de schema) não passa pela transação controlada pelo serviço;
+- o rollback pelo chamador externo (cenário E) é outra situação, em que a transação não é a do serviço;
+- a atomicidade da infraestrutura (cenário G) usa uma transação criada pelo teste, e não a controlada pelo serviço.
+
+Os cenários A, B, D, E, F e G foram mantidos, e o cenário H foi adicionado para `U+0000` no endereço. O teste HTTP real (veja [Testes e build](#testes-e-build)) exercita o fluxo completo pelo endpoint, mas não restaura a cobertura da falha tardia de persistência na transação própria do serviço.
+
+## Ambientes
+
+| Ambiente | Banco | Observações |
+| --- | --- | --- |
+| Desenvolvimento local | PostgreSQL 17 no Docker Compose, com volume persistente, acessível em `127.0.0.1:5433` | Flyway habilitado na aplicação. Credenciais por variáveis de ambiente. |
+| Testes | PostgreSQL 17 descartável criado pelo Testcontainers | Sem reutilização, porta dinâmica em `127.0.0.1`. Não usa o Compose nem o banco de desenvolvimento. |
+| Produção | — | Não documentada nem validada no escopo do projeto. O projeto não afirma disponibilidade, homologação ou prontidão para produção. |
+
+Os testes nunca devem apontar para o banco persistente do Compose. A `TestcontainersConfiguration` impede isso: antes de o Flyway executar qualquer migration, ela confere a imagem, a ausência de reutilização, a porta dinâmica (rejeitando 5432 e 5433), o binding em `127.0.0.1` e a identidade do servidor (database, usuário, hostname igual ao do container e PostgreSQL 17). Se alguma verificação falhar, a inicialização é interrompida.
 
 ## Requisitos locais
 
 - JDK 25, com `JAVA_HOME` e `PATH` configurados.
 - Docker ativo e acessível ao usuário.
 - Docker Compose.
-- Porta `5433` disponível para PostgreSQL.
+- Porta `5433` disponível para o PostgreSQL de desenvolvimento.
 - Porta `8080` disponível para a API.
 
 Não é necessário instalar Maven globalmente: utilize o Wrapper do projeto.
@@ -74,9 +382,11 @@ cp -i infra/.env.example infra/.env
 chmod 600 infra/.env
 ```
 
+O arquivo `infra/.env` é ignorado pelo Git. O `infra/.env.example` é versionado e contém os nomes das variáveis e valores locais de exemplo para `POSTGRES_DB` (`pre_hospitalar`) e `POSTGRES_USER` (`pre_hospitalar`). `POSTGRES_PASSWORD` permanece vazia no exemplo.
+
 Edite `infra/.env` e preencha `POSTGRES_PASSWORD` com uma senha local. Preserve os valores de banco e usuário caso utilize os comandos de execução deste README.
 
-O arquivo `.env` não deve ser versionado.
+Nenhuma credencial real deve ser versionada.
 
 Valide e inicie o banco:
 
@@ -128,22 +438,73 @@ Com o banco saudável, execute este bloco em Bash, a partir da raiz:
 
 Informe a mesma senha configurada em `infra/.env`. Caso tenha alterado o nome do banco ou o usuário, ajuste as variáveis correspondentes.
 
-A aplicação inicia em `http://localhost:8080`. Como ainda não existem endpoints de negócio, acessar a raiz pode retornar HTTP 404.
+Na inicialização, o Flyway aplica ao banco as migrations pendentes (atualmente, a `V1`).
+
+A aplicação inicia em `http://127.0.0.1:8080`.
+
+Com a API em execução, exemplo de registro com dados sintéticos:
+
+```bash
+curl -i -X POST http://127.0.0.1:8080/api/v1/ocorrencias \
+  -H 'Content-Type: application/json' \
+  -d '{"descricao":"Ocorrência sintética para teste.","telefoneContato":"+5500000000000","localizacao":{"enderecoInformado":"Local fictício"}}'
+```
+
+Não use dados pessoais reais.
 
 Encerre com `Ctrl + C`. As variáveis definidas no bloco são descartadas ao seu término.
 
+### Endereço de escuta HTTP
+
+Por padrão, a API escuta somente em `127.0.0.1` (loopback). O padrão vem de `server.address` em `application.yaml` (`${SERVER_ADDRESS:127.0.0.1}`) e vale também para a execução pela IDE e pelo Maven, desde que não exista um override explícito. Não é necessário passar nenhum argumento para obter o loopback.
+
+O endereço pode ser substituído explicitamente:
+
+- variável de ambiente `SERVER_ADDRESS`, por exemplo `SERVER_ADDRESS=127.0.0.2`;
+- argumento de linha de comando `--server.address=<endereço>`, que tem precedência sobre o padrão do `application.yaml`.
+
+Atenção: escolher uma interface externa (por exemplo, `0.0.0.0` ou o IP da rede local) expõe a API a outras máquinas da rede. Este protótipo não tem autenticação, autorização nem TLS, e o loopback **não** substitui essas proteções: ele apenas limita o acesso à máquina local.
+
 ## Testes e build
 
-Com o JDK 25 e o Docker disponíveis, execute:
+Com o JDK 25 e o Docker disponíveis, execute a partir da raiz do repositório:
 
 ```bash
-cd backend
-./mvnw verify
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk \
+./backend/mvnw -f backend/pom.xml clean verify
 ```
 
-O teste de integração inicia um PostgreSQL descartável com Testcontainers e verifica a conexão e a validação do Flyway.
+O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a variável já aponta para o JDK 25, o prefixo é dispensável. O Docker é pré-requisito, porque os testes de integração usam Testcontainers. Não é necessário iniciar o Compose nem fornecer as credenciais do banco de desenvolvimento. A primeira execução pode baixar imagens Docker.
 
-Não é necessário iniciar o Compose nem fornecer as credenciais do banco de desenvolvimento para executar esse teste. A primeira execução pode baixar imagens Docker.
+### Tipos de teste
+
+**Testes unitários puros**, sem contexto Spring e sem banco de dados:
+
+- Domínio: `Ocorrencia`, `OcorrenciaId` e `Localizacao`, incluindo a rejeição de `U+0000` na descrição e no endereço.
+- Aplicação: `RegistrarOcorrenciaService`, com dependências simuladas, incluindo a propagação da rejeição de `U+0000` sem chamada ao repositório.
+- Mapper JPA: `OcorrenciaJpaMapper`, testado isoladamente.
+
+**Testes de slice MVC**, com contexto Spring limitado à camada web, sem servidor HTTP real e sem persistência PostgreSQL real:
+
+- Adapter HTTP (`OcorrenciaControllerTest`): `@WebMvcTest` com MockMvc e caso de uso simulado, sem JPA nem PostgreSQL. Cobre o sucesso, a leitura estrita, a tradução dos erros (`400`, `422`, `500`, `405`, `406`, `415`), a ausência de vazamento de dados e a preservação do mapper global.
+
+**Testes de integração com Spring e PostgreSQL descartável**, com contexto completo da aplicação (`@SpringBootTest`) e banco real criado pelo Testcontainers:
+
+- Conexão e validação do Flyway no contexto da aplicação.
+- Schema: colunas, tipos, nulabilidade, constraints, aplicação da V1 e validação do mapeamento pelo Hibernate. Também caracteriza a recusa de `U+0000` diretamente pelo PostgreSQL, separadamente para `descricao` e `endereco_informado` (`SQLSTATE 22021`, rollback e ausência do registro em conexão independente).
+- Adapter JPA: gravação, preservação dos campos, UUID duplicado, participação em transação externa e erros de persistência.
+- Composição Spring: beans, proxy transacional com propagação `REQUIRED` e vínculo com o adapter real.
+- Registro completo pelo caso de uso: commit, rollback, transação externa e erros de domínio, incluindo `U+0000` na descrição e no endereço. A falha tardia de persistência na transação própria do serviço deixou de ser exercitada (veja [Transações](#transações)).
+- Segurança da inicialização: a estratégia do Flyway rejeita um banco que não seja o container descartável antes de qualquer migration.
+
+**Testes HTTP reais** (`RegistrarOcorrenciaHttpIntegrationTest`), com `@SpringBootTest` em `RANDOM_PORT`, PostgreSQL 17 descartável via Testcontainers e cliente `java.net.http.HttpClient`:
+
+- `201`, `422` e `400` pelo fluxo completo, e conferência da persistência em conexão JDBC independente. O banco e o servidor são comprovados antes de qualquer `POST`.
+- Isolamento HTTP em loopback: o teste verifica que o endereço de escuta configurado é `127.0.0.1` (valor vindo do `application.yaml`) e que o servidor recusa conexões nos endereços IPv4 não loopback da máquina. Se a máquina não tiver endereço IPv4 não loopback, essa verificação é ignorada.
+
+Os testes de integração escrevem no PostgreSQL descartável e removem apenas os registros que criaram, identificados por UUIDs gerados nos próprios testes, que usam dados sintéticos.
+
+Esses testes **não** comprovam disponibilidade em produção, desempenho, escalabilidade, segurança de uma API pública, integrações externas nem conformidade com a LGPD.
 
 O build gera o JAR executável em:
 
@@ -151,10 +512,34 @@ O build gera o JAR executável em:
 backend/target/pre-hospitalar-api-0.0.1-SNAPSHOT.jar
 ```
 
-## Schema e migrations
+## Limitações conhecidas
 
-O Flyway é responsável pelas alterações versionadas no schema.
+- O único endpoint é `POST /api/v1/ocorrencias`; não há contrato OpenAPI.
+- Não há idempotência: repetir o `POST` cria outra ocorrência.
+- Não há rate limiting, CORS configurado nem HTTPS.
+- O isolamento de rede depende de o endereço de escuta continuar em loopback: um override explícito de `SERVER_ADDRESS` ou `--server.address` para uma interface externa expõe a API (veja [Endereço de escuta HTTP](#endereço-de-escuta-http)).
+- Não há autenticação, autorização nem controle de acesso por perfil (RBAC).
+- Não há Row-Level Security (RLS) no PostgreSQL.
+- Não há integrações externas (SAMU, Bombeiros, hospitais).
+- Não há consulta nem listagem de ocorrências.
+- Não há atualização de ocorrências.
+- `RECEBIDA` é o único status implementado.
+- A propagação `REQUIRED` implica que, em uma transação externa, o caso de uso não controla o commit (veja [Transações](#transações)).
+- **`U+0000`:** o domínio rejeita `U+0000` na descrição e no endereço informado (`FORMATO_INVALIDO`), mas o PostgreSQL continua não suportando esse caractere (`SQLSTATE 22021`). A análise e a correção se limitam a `U+0000`; outras entradas que o PostgreSQL possa não representar não foram investigadas.
+- **Cobertura transacional:** o teste de falha tardia de persistência na transação própria do serviço deixou de existir, porque o domínio rejeita a entrada que a provocava (veja [Transações](#transações)). Nenhum outro teste cobre esse caso específico.
 
-O Hibernate está configurado com `ddl-auto: validate`, sem criação ou atualização automática de tabelas.
+## Segurança e dados pessoais
 
-Ainda não existem migrations de domínio. Por isso, o aviso `No migrations found` é esperado nesta etapa. O Flyway cria sua tabela de controle `flyway_schema_history` ao inicializar.
+A aplicação poderá processar telefone, localização e descrições de emergências, que podem conter dados pessoais sensíveis.
+
+Proteções existentes:
+
+- Validações de entrada no domínio e restrições de integridade no PostgreSQL, incluindo constraints `CHECK`. Essas verificações não são equivalentes: o domínio rejeita `U+0000` na descrição e no endereço antes da persistência, e o PostgreSQL também o recusa, por incompatibilidade da representação textual, e não por uma constraint `CHECK`.
+- Banco de desenvolvimento publicado somente em `127.0.0.1`.
+- Endpoint com leitura estrita de JSON, erros sem eco do conteúdo recebido, `Cache-Control: no-store` e sem registro do corpo da requisição em log.
+- Credenciais fora do código: `infra/.env` é ignorado pelo Git, e `infra/.env.example` contém apenas nomes de variáveis e valores locais de exemplo, com `POSTGRES_PASSWORD` vazia.
+- Testes de integração isolados em um banco descartável, com verificações de identidade antes do Flyway.
+
+O que **não** existe: autenticação, autorização, RLS, rate limiting, CORS, HTTPS e controle de acesso aos dados. O endpoint de registro existe sem nenhuma dessas proteções e deve ser usado apenas localmente, em loopback.
+
+Esta versão não está pronta para processar informações reais de forma pública e não afirma conformidade integral com a LGPD. Use somente dados fictícios ou anonimizados, e não versione segredos nem dados de pacientes.

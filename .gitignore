@@ -9,6 +9,7 @@
 # Java e Maven
 **/target/
 **/out/
+!**/application/port/out/
 *.class
 *.hprof
 hs_err_pid*
