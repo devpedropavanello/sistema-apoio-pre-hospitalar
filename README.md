@@ -382,9 +382,11 @@ cp -i infra/.env.example infra/.env
 chmod 600 infra/.env
 ```
 
+O arquivo `infra/.env` é ignorado pelo Git. O `infra/.env.example` é versionado e contém os nomes das variáveis e valores locais de exemplo para `POSTGRES_DB` (`pre_hospitalar`) e `POSTGRES_USER` (`pre_hospitalar`). `POSTGRES_PASSWORD` permanece vazia no exemplo.
+
 Edite `infra/.env` e preencha `POSTGRES_PASSWORD` com uma senha local. Preserve os valores de banco e usuário caso utilize os comandos de execução deste README.
 
-O arquivo `.env` não deve ser versionado.
+Nenhuma credencial real deve ser versionada.
 
 Valide e inicie o banco:
 
@@ -476,14 +478,17 @@ O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a va
 
 ### Tipos de teste
 
-**Testes unitários**, sem Spring e sem banco:
+**Testes unitários puros**, sem contexto Spring e sem banco de dados:
 
 - Domínio: `Ocorrencia`, `OcorrenciaId` e `Localizacao`, incluindo a rejeição de `U+0000` na descrição e no endereço.
 - Aplicação: `RegistrarOcorrenciaService`, com dependências simuladas, incluindo a propagação da rejeição de `U+0000` sem chamada ao repositório.
-- Mapper JPA: `OcorrenciaJpaMapper`.
+- Mapper JPA: `OcorrenciaJpaMapper`, testado isoladamente.
+
+**Testes de slice MVC**, com contexto Spring limitado à camada web, sem servidor HTTP real e sem persistência PostgreSQL real:
+
 - Adapter HTTP (`OcorrenciaControllerTest`): `@WebMvcTest` com MockMvc e caso de uso simulado, sem JPA nem PostgreSQL. Cobre o sucesso, a leitura estrita, a tradução dos erros (`400`, `422`, `500`, `405`, `406`, `415`), a ausência de vazamento de dados e a preservação do mapper global.
 
-**Testes de integração**, com Spring e PostgreSQL real e descartável:
+**Testes de integração com Spring e PostgreSQL descartável**, com contexto completo da aplicação (`@SpringBootTest`) e banco real criado pelo Testcontainers:
 
 - Conexão e validação do Flyway no contexto da aplicação.
 - Schema: colunas, tipos, nulabilidade, constraints, aplicação da V1 e validação do mapeamento pelo Hibernate. Também caracteriza a recusa de `U+0000` diretamente pelo PostgreSQL, separadamente para `descricao` e `endereco_informado` (`SQLSTATE 22021`, rollback e ausência do registro em conexão independente).
@@ -491,7 +496,11 @@ O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a va
 - Composição Spring: beans, proxy transacional com propagação `REQUIRED` e vínculo com o adapter real.
 - Registro completo pelo caso de uso: commit, rollback, transação externa e erros de domínio, incluindo `U+0000` na descrição e no endereço. A falha tardia de persistência na transação própria do serviço deixou de ser exercitada (veja [Transações](#transações)).
 - Segurança da inicialização: a estratégia do Flyway rejeita um banco que não seja o container descartável antes de qualquer migration.
-- HTTP real (`RegistrarOcorrenciaHttpIntegrationTest`): servidor em porta aleatória e em `127.0.0.1`, cliente `java.net.http.HttpClient`, `201`, `422` e `400` pelo fluxo completo, e conferência da persistência em conexão JDBC independente. O banco e o servidor são comprovados antes de qualquer `POST`.
+
+**Testes HTTP reais** (`RegistrarOcorrenciaHttpIntegrationTest`), com `@SpringBootTest` em `RANDOM_PORT`, PostgreSQL 17 descartável via Testcontainers e cliente `java.net.http.HttpClient`:
+
+- `201`, `422` e `400` pelo fluxo completo, e conferência da persistência em conexão JDBC independente. O banco e o servidor são comprovados antes de qualquer `POST`.
+- Isolamento HTTP em loopback: o teste verifica que o endereço de escuta configurado é `127.0.0.1` (valor vindo do `application.yaml`) e que o servidor recusa conexões nos endereços IPv4 não loopback da máquina. Se a máquina não tiver endereço IPv4 não loopback, essa verificação é ignorada.
 
 Os testes de integração escrevem no PostgreSQL descartável e removem apenas os registros que criaram, identificados por UUIDs gerados nos próprios testes, que usam dados sintéticos.
 
@@ -528,7 +537,7 @@ Proteções existentes:
 - Validações de entrada no domínio e restrições de integridade no PostgreSQL, incluindo constraints `CHECK`. Essas verificações não são equivalentes: o domínio rejeita `U+0000` na descrição e no endereço antes da persistência, e o PostgreSQL também o recusa, por incompatibilidade da representação textual, e não por uma constraint `CHECK`.
 - Banco de desenvolvimento publicado somente em `127.0.0.1`.
 - Endpoint com leitura estrita de JSON, erros sem eco do conteúdo recebido, `Cache-Control: no-store` e sem registro do corpo da requisição em log.
-- Credenciais fora do código: `infra/.env` é ignorado pelo Git e `infra/.env.example` contém apenas nomes de variáveis.
+- Credenciais fora do código: `infra/.env` é ignorado pelo Git, e `infra/.env.example` contém apenas nomes de variáveis e valores locais de exemplo, com `POSTGRES_PASSWORD` vazia.
 - Testes de integração isolados em um banco descartável, com verificações de identidade antes do Flyway.
 
 O que **não** existe: autenticação, autorização, RLS, rate limiting, CORS, HTTPS e controle de acesso aos dados. O endpoint de registro existe sem nenhuma dessas proteções e deve ser usado apenas localmente, em loopback.
