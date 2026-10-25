@@ -31,9 +31,11 @@ Projeto em desenvolvimento como artefato computacional de Trabalho de Conclusão
 - Testes unitários, testes MVC do adapter HTTP e testes de integração (transacionais e HTTP real) com PostgreSQL descartável.
 - Infraestrutura local: PostgreSQL com Docker Compose e configuração de conexão por variáveis de ambiente.
 
+**Também implementado, como contrato interno:** o relato estruturado (objetos de valor, envelope de aplicação e mapper JSON V1), descrito em [Relato estruturado](#relato-estruturado). Ele não possui endpoint HTTP nem persistência, e não é produzido por nenhum caso de uso.
+
 **Protótipo local:** a API é um protótipo acadêmico, destinado à execução local em loopback (`127.0.0.1`). Não é um serviço de emergência, não é publicada e não substitui os números 192 (SAMU) e 193 (Bombeiros). O status `RECEBIDA` indica apenas o registro técnico da ocorrência neste sistema, e não atendimento confirmado.
 
-**Não implementado:** consulta, listagem, atualização e exclusão de ocorrências. O único endpoint de negócio é o `POST`. Não existe interface web nem PWA concluída.
+**Não implementado:** consulta, listagem, atualização e exclusão de ocorrências. O único endpoint de negócio é o `POST`. Não existe interface web nem PWA concluída. Também não existem endpoint nem persistência para o relato estruturado.
 
 Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticação ou autorização. Veja [Limitações conhecidas](#limitações-conhecidas).
 
@@ -41,6 +43,7 @@ Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticaç�
 
 - `backend/`: API Java/Spring Boot e testes.
 - `infra/`: Docker Compose e exemplo de configuração do PostgreSQL.
+- `docs/`: contratos e documentação técnica (atualmente, o [contrato JSON V1 do relato estruturado](docs/contratos/relato-estruturado-v1.md)).
 - `AGENTS-projeto.md`: instruções específicas para agentes de desenvolvimento.
 
 ## Tecnologias
@@ -345,6 +348,68 @@ Portanto, o retorno do caso de uso **não garante**, por si só, que o commit j�
 
 Os cenários A, B, D, E, F e G foram mantidos, e o cenário H foi adicionado para `U+0000` no endereço. O teste HTTP real (veja [Testes e build](#testes-e-build)) exercita o fluxo completo pelo endpoint, mas não restaura a cobertura da falha tardia de persistência na transação própria do serviço.
 
+## Relato estruturado
+
+O relato estruturado é um **contrato interno** que organiza, em um documento JSON versionado, informações relatadas sobre uma ocorrência já registrada. A versão atual (V1) contém somente a `queixaPrincipal`. Esse único campo, isoladamente, não permite determinar gravidade clínica, e o sistema não atribui classificação de risco, incluindo Manchester, a esse documento.
+
+Documentação detalhada, com regras, códigos de erro, exemplos e limitações: [`docs/contratos/relato-estruturado-v1.md`](docs/contratos/relato-estruturado-v1.md).
+
+### Elementos disponíveis
+
+| Camada | Elemento | Papel |
+| --- | --- | --- |
+| `domain` | `EstadoInformacao` | `INFORMADO`, `NAO_INFORMADO` ou `DESCONHECIDO`. |
+| `domain` | `OrigemInformacao` | Proveniência da informação. Só existe `ESTRUTURACAO_MANUAL`. |
+| `domain` | `InformacaoRelatada` | Objeto de valor imutável: estado, valor opcional e origem opcional, com a combinação validada por estado. |
+| `domain` | `RelatoEstruturado` | Objeto de valor imutável que agrupa as informações (hoje, `queixaPrincipal`, obrigatória). |
+| `application` | `OrigemRelato` | Origem do relato como um todo. Só existe `DESCRICAO_OCORRENCIA`. |
+| `application` | `RelatoEstruturadoResult` | Envelope: `ocorrenciaId`, `origemRelato`, `processadoEm` e `informacoes`. |
+| `infrastructure` | `RelatoEstruturadoJsonMapper` | Serializa e desserializa o contrato JSON V1 com Jackson 3. |
+
+### Estados de informação
+
+| Estado | `valor` | `origem` | Significado |
+| --- | --- | --- | --- |
+| `INFORMADO` | Obrigatório | Obrigatória | Há um texto relatado e sua origem. |
+| `NAO_INFORMADO` | Proibido | Proibida | Ausência de informação. **Não** é uma resposta negativa. |
+| `DESCONHECIDO` | Proibido | Obrigatória | Desconhecimento explícito, com proveniência. |
+
+### Contrato JSON V1
+
+Exemplo sintético (dados fictícios):
+
+```json
+{
+  "versaoContrato": 1,
+  "ocorrenciaId": "11111111-2222-4333-8444-555555555555",
+  "origemRelato": "DESCRICAO_OCORRENCIA",
+  "processadoEm": "2026-10-25T12:00:00.123456Z",
+  "informacoes": {
+    "queixaPrincipal": {
+      "estado": "INFORMADO",
+      "valor": "Relato sintético de exemplo.",
+      "origem": "ESTRUTURACAO_MANUAL"
+    }
+  }
+}
+```
+
+### Validação e serialização
+
+- A leitura é estrita: rejeita JSON malformado, conteúdo após o documento, chaves duplicadas, propriedades desconhecidas e tipos incorretos (sem coerção, por exemplo `"1"` ou `1.0` em `versaoContrato`).
+- `versaoContrato` deve ser o inteiro `1`.
+- `valor` passa por `strip()`, não pode ficar vazio, tem no máximo 4000 pontos de código e não pode conter `U+0000`.
+- O documento tem no máximo 64 KiB em UTF-8, na leitura e na escrita.
+- `processadoEm` é um instante UTC (sufixo `Z`) com precisão de até microssegundos. Instantes com precisão superior são **rejeitados**, sem truncamento nem arredondamento.
+- Os erros usam `OcorrenciaInvalidaException`, com o campo (por exemplo, `informacoes.queixaPrincipal.valor`) e um código. A mensagem não inclui o conteúdo rejeitado.
+
+### Limites desta funcionalidade
+
+- Não existe endpoint HTTP específico para o relato estruturado, nem persistência desse documento.
+- Nenhum caso de uso produz o relato: não há transcrição de áudio, IA, classificação Manchester, decisão clínica automatizada nem despacho de ambulâncias. A ocorrência mínima continua sendo registrada pelo fluxo de `POST /api/v1/ocorrencias`.
+- O JSON não comprova a identidade nem a proveniência declaradas, e não representa autorização de acesso aos dados. A aplicação futura deverá definir por conta própria os metadados confiáveis e validar o acesso a dados sensíveis.
+- O mapper não é um bean Spring e não é usado pelo código de produção.
+
 ## Ambientes
 
 | Ambiente | Banco | Observações |
@@ -483,6 +548,7 @@ O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a va
 - Domínio: `Ocorrencia`, `OcorrenciaId` e `Localizacao`, incluindo a rejeição de `U+0000` na descrição e no endereço.
 - Aplicação: `RegistrarOcorrenciaService`, com dependências simuladas, incluindo a propagação da rejeição de `U+0000` sem chamada ao repositório.
 - Mapper JPA: `OcorrenciaJpaMapper`, testado isoladamente.
+- Relato estruturado: `InformacaoRelatadaTest`, `RelatoEstruturadoTest`, `RelatoEstruturadoResultTest` e `RelatoEstruturadoJsonMapperTest`. Cobrem os estados e suas combinações, a normalização, os limites, a precisão de microssegundos, o contrato JSON V1 (serialização, desserialização e _round trip_) e a ausência do conteúdo rejeitado nas mensagens de erro. Não usam Spring, Docker nem banco.
 
 **Testes de slice MVC**, com contexto Spring limitado à camada web, sem servidor HTTP real e sem persistência PostgreSQL real:
 
@@ -524,6 +590,7 @@ backend/target/pre-hospitalar-api-0.0.1-SNAPSHOT.jar
 - Não há consulta nem listagem de ocorrências.
 - Não há atualização de ocorrências.
 - `RECEBIDA` é o único status implementado.
+- **Relato estruturado:** contrato interno V1, sem endpoint HTTP, sem persistência e sem caso de uso que o produza. Contém apenas `queixaPrincipal`, só aceita as origens `DESCRICAO_OCORRENCIA` (relato) e `ESTRUTURACAO_MANUAL` (informação) e não representa resposta negativa. Não há IA, transcrição de áudio, classificação Manchester nem decisão clínica automatizada. O JSON não autentica identidade ou proveniência nem autoriza acesso (veja [Relato estruturado](#relato-estruturado)).
 - A propagação `REQUIRED` implica que, em uma transação externa, o caso de uso não controla o commit (veja [Transações](#transações)).
 - **`U+0000`:** o domínio rejeita `U+0000` na descrição e no endereço informado (`FORMATO_INVALIDO`), mas o PostgreSQL continua não suportando esse caractere (`SQLSTATE 22021`). A análise e a correção se limitam a `U+0000`; outras entradas que o PostgreSQL possa não representar não foram investigadas.
 - **Cobertura transacional:** o teste de falha tardia de persistência na transação própria do serviço deixou de existir, porque o domínio rejeita a entrada que a provocava (veja [Transações](#transações)). Nenhum outro teste cobre esse caso específico.
