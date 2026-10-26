@@ -43,7 +43,8 @@ Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticaç�
 
 - `backend/`: API Java/Spring Boot e testes.
 - `infra/`: Docker Compose e exemplo de configuração do PostgreSQL.
-- `docs/`: contratos e documentação técnica (atualmente, o [contrato JSON V1 do relato estruturado](docs/contratos/relato-estruturado-v1.md)).
+- `docs/`: contratos e documentação técnica.
+- `MotorPreAvaliacao` (`backend/.../ocorrencia/domain/service/`): motor técnico e determinístico de pré-avaliação, descrito no [contrato interno](docs/contratos/pre-avaliacao-interna.md). Ainda não realiza classificação clínica, sua indicação é sempre `INDETERMINADA` e não está integrado ao endpoint HTTP.
 - `AGENTS-projeto.md`: instruções específicas para agentes de desenvolvimento.
 
 ## Tecnologias
