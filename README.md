@@ -33,9 +33,11 @@ Projeto em desenvolvimento como artefato computacional de Trabalho de Conclusão
 
 **Também implementado, como contrato interno:** o relato estruturado (objetos de valor, envelope de aplicação e mapper JSON V1), descrito em [Relato estruturado](#relato-estruturado). Ele não possui endpoint HTTP nem persistência, e não é produzido por nenhum caso de uso.
 
+**Também implementado, como contrato interno:** consulta individual e listagem paginada de ocorrências com persistência JPA (`ConsultarOcorrenciaUseCase` e `ListarOcorrenciasUseCase`), descritas em [Consultas internas de ocorrências](#consultas-internas-de-ocorrências) e no [contrato interno](docs/contratos/consulta-ocorrencias-interna.md). Elas são internas à aplicação: **não há endpoint HTTP `GET`**, nem autenticação, autorização ou isolamento por instituição.
+
 **Protótipo local:** a API é um protótipo acadêmico, destinado à execução local em loopback (`127.0.0.1`). Não é um serviço de emergência, não é publicada e não substitui os números 192 (SAMU) e 193 (Bombeiros). O status `RECEBIDA` indica apenas o registro técnico da ocorrência neste sistema, e não atendimento confirmado.
 
-**Não implementado:** consulta, listagem, atualização e exclusão de ocorrências. O único endpoint de negócio é o `POST`. Não existe interface web nem PWA concluída. Também não existem endpoint nem persistência para o relato estruturado.
+**Não implementado:** endpoints HTTP de consulta e de listagem de ocorrências, atualização e exclusão de ocorrências, autenticação, autorização e frontend. O único endpoint de negócio é o `POST`. Não existe interface web nem PWA concluída. Também não existem endpoint nem persistência para o relato estruturado.
 
 Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticação ou autorização. Veja [Limitações conhecidas](#limitações-conhecidas).
 
@@ -43,8 +45,8 @@ Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticaç�
 
 - `backend/`: API Java/Spring Boot e testes.
 - `infra/`: Docker Compose e exemplo de configuração do PostgreSQL.
-- `docs/`: contratos e documentação técnica.
-- `MotorPreAvaliacao` (`backend/.../ocorrencia/domain/service/`): motor técnico e determinístico de pré-avaliação, descrito no [contrato interno](docs/contratos/pre-avaliacao-interna.md). Ainda não realiza classificação clínica, sua indicação é sempre `INDETERMINADA` e não está integrado ao endpoint HTTP.
+- `docs/`: contratos e documentação técnica, incluindo o [contrato interno de consulta de ocorrências](docs/contratos/consulta-ocorrencias-interna.md).
+- `MotorPreAvaliacao` (`backend/.../ocorrencia/domain/service/`): motor técnico e determinístico de pré-avaliação, descrito no [contrato interno](docs/contratos/pre-avaliacao-interna.md). Ainda não realiza classificação clínica, sua indicação é sempre `INDETERMINADA` e não está integrado ao endpoint HTTP nem às consultas de ocorrências.
 - `AGENTS-projeto.md`: instruções específicas para agentes de desenvolvimento.
 
 ## Tecnologias
@@ -69,7 +71,7 @@ O backend é uma aplicação única, organizada segundo DDD pragmático e arquit
 | `application` | Casos de uso, comandos, resultados e portas de entrada e de saída. |
 | `infrastructure` | Adapter HTTP, persistência, adapters e composição Spring. |
 
-A camada `application` não é totalmente livre de framework: `RegistrarOcorrenciaService` usa a anotação `@Transactional` do Spring.
+A camada `application` não é totalmente livre de framework: `RegistrarOcorrenciaService`, `ConsultarOcorrenciaService` e `ListarOcorrenciasService` usam a anotação `@Transactional` do Spring.
 
 ### Fluxo implementado
 
@@ -143,8 +145,8 @@ Sobre `U+0000`:
 | Elemento | Papel |
 | --- | --- |
 | `OcorrenciaApplicationConfiguration` | Fornece `Clock.systemUTC()` (bean `ocorrenciaClock`). |
-| `OcorrenciaUseCaseConfiguration` | Registra `RegistrarOcorrenciaUseCase`, construindo `RegistrarOcorrenciaService` com o repositório e o `Clock` reais. |
-| `OcorrenciaPersistenceConfiguration` | Registra o mapper (`OcorrenciaJpaMapper`) e a porta de saída (`OcorrenciaRepository`, implementada por `OcorrenciaRepositoryJpaAdapter`). |
+| `OcorrenciaUseCaseConfiguration` | Registra `RegistrarOcorrenciaUseCase`, construindo `RegistrarOcorrenciaService` com o repositório e o `Clock` reais, e os casos de uso de consulta `ConsultarOcorrenciaUseCase` e `ListarOcorrenciasUseCase`. |
+| `OcorrenciaPersistenceConfiguration` | Registra o mapper (`OcorrenciaJpaMapper`) e as portas de saída: `OcorrenciaRepository` (escrita, `OcorrenciaRepositoryJpaAdapter`) e `OcorrenciaConsultaRepository` (leitura, `OcorrenciaConsultaRepositoryJpaAdapter`). |
 | `SpringDataOcorrenciaRepository` | Interface Spring Data JPA, implementada pelo Spring, que dá acesso à tabela `ocorrencias`. |
 | `OcorrenciaHttpConfiguration` | Configura a leitura estrita de JSON exclusivamente para `RegistrarOcorrenciaRequest`, sem alterar o `JsonMapper` global. |
 
@@ -152,7 +154,7 @@ As configurações ficam em `infrastructure/configuration/`, `infrastructure/per
 
 ## API HTTP
 
-Esta API é um protótipo acadêmico de execução local. O único endpoint de negócio registra uma ocorrência. Não há consulta, listagem, atualização nem exclusão.
+Esta API é um protótipo acadêmico de execução local. O único endpoint de negócio registra uma ocorrência. Não há endpoint HTTP de consulta, listagem, atualização nem exclusão (as consultas existem apenas como [contrato interno](#consultas-internas-de-ocorrências)).
 
 ### `POST /api/v1/ocorrencias`
 
@@ -195,7 +197,7 @@ Resposta de sucesso, `HTTP 201 Created`:
 - `id`, `status` e `registradaEm` vêm do resultado do caso de uso. O controller não gera UUID, não define o status nem consulta o relógio.
 - `registradaEm` é um instante em UTC com precisão de até microssegundos. Zeros finais podem ser omitidos na representação textual (por exemplo, `.12Z`).
 - A resposta não repete descrição, telefone, coordenadas nem endereço.
-- A resposta traz `Cache-Control: no-store` e **não** traz `Location`, pois não existe consulta individual.
+- A resposta traz `Cache-Control: no-store` e **não** traz `Location`, pois não existe endpoint HTTP de consulta individual.
 
 ### Leitura estrita do JSON
 
@@ -314,7 +316,7 @@ A migration não cria índices além do que decorre da chave primária.
 
 - **Identificador:** o `UUID` é atribuído pela aplicação (`OcorrenciaId.generate()`), não pelo banco.
 - **`Persistable<UUID>`:** como o identificador já vem preenchido, `OcorrenciaJpaEntity` implementa `Persistable<UUID>` e se considera nova até ser persistida ou carregada. Assim, o Spring Data não faz consulta prévia para decidir entre inserir e atualizar.
-- **Mapeamento:** `OcorrenciaJpaMapper.toNewEntity` converte o agregado em uma entidade nova. Não existe o mapeamento inverso, pois ainda não há consulta.
+- **Mapeamento:** `OcorrenciaJpaMapper.toNewEntity` converte o agregado em uma entidade nova. A leitura usa mapeamentos próprios, `toDetalhe` e `toResumo`, que produzem tipos de resultado da aplicação sem reconstruir o agregado `Ocorrencia` (veja [Consultas internas de ocorrências](#consultas-internas-de-ocorrências)).
 - **Semântica de INSERT:** cada registro gera um `INSERT`. Os testes verificam um insert, nenhum update e nenhuma carga prévia.
 - **UUID duplicado:** a tentativa de gravar um identificador já existente falha com `DataIntegrityViolationException` (violação de `pk_ocorrencias`, SQLSTATE `23505`) e o registro anterior permanece inalterado.
 - **Campos opcionais:** coordenadas e endereço são opcionais, desde que ao menos um dos dois exista. Coordenadas iguais a zero são preservadas, sem conversão para nulo.
@@ -322,7 +324,7 @@ A migration não cria índices além do que decorre da chave primária.
 
 ## Transações
 
-`RegistrarOcorrenciaService.registrar` é anotado com `@Transactional`, com propagação padrão `REQUIRED` e sem `readOnly`. A transação só vale porque o serviço é acessado pelo bean gerenciado pelo Spring (proxy). `OcorrenciaRepositoryJpaAdapter` não declara transação própria: participa da transação ativa e, se chamado sem transação, usa a do `save` do Spring Data.
+`RegistrarOcorrenciaService.registrar` é anotado com `@Transactional`, com propagação padrão `REQUIRED` e sem `readOnly`. A transação só vale porque o serviço é acessado pelo bean gerenciado pelo Spring (proxy). `OcorrenciaRepositoryJpaAdapter` não declara transação própria: participa da transação ativa e, se chamado sem transação, usa a do `save` do Spring Data. Os casos de uso de consulta, por sua vez, são `@Transactional(readOnly = true)` (veja [Consultas internas de ocorrências](#consultas-internas-de-ocorrências)).
 
 Termos usados abaixo:
 
@@ -410,6 +412,28 @@ Exemplo sintético (dados fictícios):
 - Nenhum caso de uso produz o relato: não há transcrição de áudio, IA, classificação Manchester, decisão clínica automatizada nem despacho de ambulâncias. A ocorrência mínima continua sendo registrada pelo fluxo de `POST /api/v1/ocorrencias`.
 - O JSON não comprova a identidade nem a proveniência declaradas, e não representa autorização de acesso aos dados. A aplicação futura deverá definir por conta própria os metadados confiáveis e validar o acesso a dados sensíveis.
 - O mapper não é um bean Spring e não é usado pelo código de produção.
+
+## Consultas internas de ocorrências
+
+**Implementado:** consulta individual e listagem paginada de ocorrências com persistência JPA, como **contrato interno** da aplicação. **Não implementado:** endpoints HTTP de consulta, autenticação, autorização e frontend.
+
+Documentação detalhada, com contratos exatos, validações, exceções, SQL, transações e testes: [`docs/contratos/consulta-ocorrencias-interna.md`](docs/contratos/consulta-ocorrencias-interna.md).
+
+| Elemento | Papel |
+| --- | --- |
+| `ConsultarOcorrenciaUseCase` | `consultar(OcorrenciaId)`: devolve `OcorrenciaDetalheResult` ou lança `OcorrenciaNaoEncontradaException`. |
+| `ListarOcorrenciasUseCase` | `listar(PaginacaoOcorrencias)`: devolve `PaginaOcorrenciasResult` com `OcorrenciaResumoResult` (identificador, status e instante de registro). |
+| `OcorrenciaConsultaRepository` | Porta de saída de leitura, separada de `OcorrenciaRepository`. Implementada por `OcorrenciaConsultaRepositoryJpaAdapter`. |
+
+Regras da listagem:
+
+- `page >= 0` e `size` de 1 a 50. Valores inválidos são rejeitados com `ParametrosConsultaInvalidosException`, sem ajuste silencioso.
+- O offset (`page * size`) é calculado em `long` e limitado a `Integer.MAX_VALUE`.
+- Ordenação fixa por `registradaEm` decrescente e, em empate, por `id` decrescente. Paginação e ordenação são executadas no PostgreSQL, com projeção mínima (`id`, `status` e `registrada_em`).
+- Uma página além do último elemento não é erro: devolve `itens` vazia e preserva `totalElementos`.
+- Sob escritas concorrentes, o conteúdo da página e o total podem divergir (veja o contrato interno).
+
+Os dois casos de uso são `@Transactional(readOnly = true)`. Foram verificados por testes de integração com PostgreSQL 17 descartável (Testcontainers). Não há endpoint HTTP, autenticação, autorização, RBAC nem isolamento por instituição: veja [Segurança e dados pessoais](#segurança-e-dados-pessoais). O relato estruturado, o `MotorPreAvaliacao`, a IA e a transcrição de áudio **não participam** dessas consultas, e não existe decisão médica automatizada.
 
 ## Ambientes
 
@@ -562,6 +586,7 @@ O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a va
 - Adapter JPA: gravação, preservação dos campos, UUID duplicado, participação em transação externa e erros de persistência.
 - Composição Spring: beans, proxy transacional com propagação `REQUIRED` e vínculo com o adapter real.
 - Registro completo pelo caso de uso: commit, rollback, transação externa e erros de domínio, incluindo `U+0000` na descrição e no endereço. A falha tardia de persistência na transação própria do serviço deixou de ser exercitada (veja [Transações](#transações)).
+- Consultas internas: adapter JPA de consulta (ordenação, desempate por `id`, paginação, projeção mínima e SQL enviado ao banco), composição Spring dos casos de uso de consulta e transações somente leitura efetivas no PostgreSQL. Veja o [contrato interno](docs/contratos/consulta-ocorrencias-interna.md).
 - Segurança da inicialização: a estratégia do Flyway rejeita um banco que não seja o container descartável antes de qualquer migration.
 
 **Testes HTTP reais** (`RegistrarOcorrenciaHttpIntegrationTest`), com `@SpringBootTest` em `RANDOM_PORT`, PostgreSQL 17 descartável via Testcontainers e cliente `java.net.http.HttpClient`:
@@ -581,14 +606,16 @@ backend/target/pre-hospitalar-api-0.0.1-SNAPSHOT.jar
 
 ## Limitações conhecidas
 
-- O único endpoint é `POST /api/v1/ocorrencias`; não há contrato OpenAPI.
+- O único endpoint é `POST /api/v1/ocorrencias`; não há contrato OpenAPI. Não existe nenhum endpoint `GET`.
 - Não há idempotência: repetir o `POST` cria outra ocorrência.
 - Não há rate limiting, CORS configurado nem HTTPS.
 - O isolamento de rede depende de o endereço de escuta continuar em loopback: um override explícito de `SERVER_ADDRESS` ou `--server.address` para uma interface externa expõe a API (veja [Endereço de escuta HTTP](#endereço-de-escuta-http)).
 - Não há autenticação, autorização nem controle de acesso por perfil (RBAC).
 - Não há Row-Level Security (RLS) no PostgreSQL.
 - Não há integrações externas (SAMU, Bombeiros, hospitais).
-- Não há consulta nem listagem de ocorrências.
+- Não há endpoint HTTP de consulta nem de listagem de ocorrências. A consulta individual e a listagem paginada existem apenas como contrato interno da aplicação, sem chamador de produção (veja [Consultas internas de ocorrências](#consultas-internas-de-ocorrências)).
+- Não há isolamento por instituição: a listagem interna retorna ocorrências de todas as origens.
+- A listagem paginada usa `OFFSET`; sob escritas concorrentes, conteúdo e total podem divergir, e não há paginação por cursor nem índice para a ordenação por `registrada_em`.
 - Não há atualização de ocorrências.
 - `RECEBIDA` é o único status implementado.
 - **Relato estruturado:** contrato interno V1, sem endpoint HTTP, sem persistência e sem caso de uso que o produza. Contém apenas `queixaPrincipal`, só aceita as origens `DESCRICAO_OCORRENCIA` (relato) e `ESTRUTURACAO_MANUAL` (informação) e não representa resposta negativa. Não há IA, transcrição de áudio, classificação Manchester nem decisão clínica automatizada. O JSON não autentica identidade ou proveniência nem autoriza acesso (veja [Relato estruturado](#relato-estruturado)).
@@ -609,5 +636,7 @@ Proteções existentes:
 - Testes de integração isolados em um banco descartável, com verificações de identidade antes do Flyway.
 
 O que **não** existe: autenticação, autorização, RLS, rate limiting, CORS, HTTPS e controle de acesso aos dados. O endpoint de registro existe sem nenhuma dessas proteções e deve ser usado apenas localmente, em loopback.
+
+Sobre as consultas internas: elas **não** são expostas por HTTP e não há autorização nem isolamento por instituição. Nenhum dado de saúde deve ser exposto publicamente pela futura API. Keycloak, OIDC, JWT e RBAC serão implementados em outra feature, e o futuro frontend utilizará Next.js como BFF com cookies seguros; **nada disso existe hoje**.
 
 Esta versão não está pronta para processar informações reais de forma pública e não afirma conformidade integral com a LGPD. Use somente dados fictícios ou anonimizados, e não versione segredos nem dados de pacientes.
