@@ -228,12 +228,12 @@ class ConsultarOcorrenciaServiceTest {
     }
 
     @Test
-    void portaDeConsultaExpoeSomenteBuscaPorId() {
+    void portaDeConsultaExpoeSomenteBuscaPorIdEListagem() {
         Set<String> operacoes = Arrays.stream(OcorrenciaConsultaRepository.class.getDeclaredMethods())
                 .map(Method::getName)
                 .collect(Collectors.toSet());
 
-        assertEquals(Set.of("buscarPorId"), operacoes);
+        assertEquals(Set.of("buscarPorId", "listar"), operacoes);
     }
 
     @Test
