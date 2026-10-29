@@ -69,8 +69,6 @@ class ResultadoPreAvaliacaoTest {
         return new ResultadoPreAvaliacao(List.of(), TODAS_AS_VERIFICACOES, DADOS_SO_AFIRMADO);
     }
 
-    // --- catálogos ---
-
     @Test
     void indicacaoPreliminarPrevaOsQuatroValoresNaOrdemEsperada() {
         assertEquals(List.of("ALTA", "MODERADA", "BAIXA", "INDETERMINADA"),
@@ -98,8 +96,6 @@ class ResultadoPreAvaliacaoTest {
                         "COEXISTENCIA_AFIRMACAO_NEGACAO"),
                 Arrays.stream(CodigoVerificacaoTecnica.values()).map(Enum::name).toList());
     }
-
-    // --- construção válida e metadados fixos ---
 
     @Test
     void construcaoValidaPreservaOsComponentes() {
@@ -171,8 +167,6 @@ class ResultadoPreAvaliacaoTest {
                 metodosPublicos);
     }
 
-    // --- imutabilidade e coleções ---
-
     @Test
     void colecoesExpostasNaoPodemSerModificadas() {
         ResultadoPreAvaliacao resultado = resultadoVazio();
@@ -222,8 +216,6 @@ class ResultadoPreAvaliacaoTest {
         }
     }
 
-    // --- nulos ---
-
     @Test
     void rejeitaListasNulas() {
         assertAll(
@@ -254,8 +246,6 @@ class ResultadoPreAvaliacaoTest {
                                 DADOS_VAZIOS)));
     }
 
-    // --- duplicidade ---
-
     @Test
     void rejeitaCodigosDuplicados() {
         assertAll(
@@ -268,8 +258,6 @@ class ResultadoPreAvaliacaoTest {
                                 List.of(SEM_ACHADOS_ESTRUTURADOS),
                                 List.of(PRESENCA_ACHADOS, PRESENCA_ACHADOS), DADOS_VAZIOS)));
     }
-
-    // --- estados contraditórios ---
 
     @Test
     void rejeitaSemAchadosEstruturadosQuandoHaAchados() {
@@ -389,8 +377,6 @@ class ResultadoPreAvaliacaoTest {
                                         List.of()))));
     }
 
-    // --- sequência completa de verificações técnicas ---
-
     @Test
     void aceitaSomenteASequenciaCompletaDeVerificacoesNaOrdemExecutada() {
         assertAll(
@@ -430,8 +416,6 @@ class ResultadoPreAvaliacaoTest {
 
     @Test
     void rejeitaOmissaoDeVerificacaoNaoRelacionadaAIncertezaPresente() {
-        // A incerteza SEM_ACHADOS_ESTRUTURADOS só depende de PRESENCA_ACHADOS,
-        // mas as demais verificações também são obrigatórias.
         assertAll(
                 () -> assertInvalida("verificacoesTecnicasExecutadas", "COMBINACAO_INVALIDA",
                         () -> new ResultadoPreAvaliacao(
@@ -482,8 +466,6 @@ class ResultadoPreAvaliacaoTest {
                                         COEXISTENCIA_AFIRMACAO_NEGACAO),
                                 DADOS_VAZIOS)));
     }
-
-    // --- snapshot, igualdade ---
 
     @Test
     void dadosConsideradosSaoOSnapshotRecebido() {

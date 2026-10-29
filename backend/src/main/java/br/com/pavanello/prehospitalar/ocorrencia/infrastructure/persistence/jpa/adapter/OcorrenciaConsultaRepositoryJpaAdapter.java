@@ -51,10 +51,6 @@ public final class OcorrenciaConsultaRepositoryJpaAdapter
                 .map(mapper::toDetalhe);
     }
 
-    /**
-     * A ordenação é fixa e determinística: o desempate por identificador evita que ocorrências com o mesmo
-     * instante troquem de página entre consultas. O limite e o deslocamento são aplicados pelo banco.
-     */
     @Override
     public PaginaOcorrenciasResult listar(PaginacaoOcorrencias paginacao) {
         PaginacaoOcorrencias paginacaoValidada = Objects.requireNonNull(

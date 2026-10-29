@@ -13,11 +13,6 @@ import java.util.Objects;
 
 public final class OcorrenciaJpaMapper {
 
-    /**
-     * Converte a linha persistida em resultado de leitura sem aplicar as regras de criação do agregado:
-     * descrição e telefone são repassados como gravados. Falha, em vez de normalizar, quando a localização
-     * persistida não é representável por {@link Localizacao} com os mesmos valores.
-     */
     public OcorrenciaDetalheResult toDetalhe(OcorrenciaJpaEntity entity) {
         OcorrenciaJpaEntity entidadeValidada = Objects.requireNonNull(
                 entity,

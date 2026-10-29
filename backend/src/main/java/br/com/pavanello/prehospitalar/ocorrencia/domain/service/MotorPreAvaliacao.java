@@ -14,13 +14,6 @@ import br.com.pavanello.prehospitalar.ocorrencia.domain.model.preavaliacao.Dados
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.preavaliacao.EstadoAchado;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.preavaliacao.ResultadoPreAvaliacao;
 
-/**
- * Motor determinístico de pré-avaliação.
- *
- * <p>Nesta versão não existem critérios clínicos aprovados: o motor apenas inspeciona a completude
- * e a consistência técnica dos dados estruturados recebidos e sempre devolve indicação
- * indeterminada. Ausência de informação nunca é interpretada como baixa urgência.
- */
 public final class MotorPreAvaliacao {
 
     public static final String CAMPO_DADOS = "dados";

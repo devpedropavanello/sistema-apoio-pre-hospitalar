@@ -7,9 +7,6 @@ import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Localizacao;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaId;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.StatusOcorrencia;
 
-/**
- * Dados de leitura de uma ocorrência exatamente como persistidos. Não normaliza nem completa valores.
- */
 public record OcorrenciaDetalheResult(
         OcorrenciaId id,
         String descricao,
