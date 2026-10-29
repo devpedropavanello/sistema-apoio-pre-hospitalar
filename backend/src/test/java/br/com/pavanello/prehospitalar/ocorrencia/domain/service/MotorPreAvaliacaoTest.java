@@ -72,8 +72,6 @@ class MotorPreAvaliacaoTest {
         return motor.avaliar(dados(List.of(achados), List.of()));
     }
 
-    // --- entrada ---
-
     @Test
     void rejeitaEntradaNula() {
         OcorrenciaInvalidaException e = assertThrows(OcorrenciaInvalidaException.class, () -> motor.avaliar(null));
@@ -92,8 +90,6 @@ class MotorPreAvaliacaoTest {
                 () -> assertEquals(TODAS_AS_VERIFICACOES, resultado.verificacoesTecnicasExecutadas()),
                 () -> assertEquals(vazios, resultado.dadosConsiderados()));
     }
-
-    // --- estados dos achados ---
 
     @Test
     void achadoAfirmadoNaoGeraUrgenciaNemIncertezaTecnica() {
@@ -141,8 +137,6 @@ class MotorPreAvaliacaoTest {
         assertEquals(List.of(ACHADO_DESCONHECIDO, ACHADO_NAO_INFORMADO), resultado.incertezas());
     }
 
-    // --- pendências ---
-
     @Test
     void pendenciaExplicitaGeraIncertezaEEPreservadaNosDadosConsiderados() {
         PendenciaDados pendencia = pendencia(MotivoPendencia.AMBIGUIDADE);
@@ -175,8 +169,6 @@ class MotorPreAvaliacaoTest {
                 achado(CodigoAchado.ALTERACAO_RESPONSIVIDADE, EstadoAchado.NAO_INFORMADO));
         assertEquals(List.of(), resultado.dadosConsiderados().pendencias());
     }
-
-    // --- coexistência de afirmação e negativa ---
 
     @Test
     void coexistenciaDeAfirmacaoENegativaDoMesmoCodigoSinalizaPossivelDivergenciaPreservandoEvidencias() {
@@ -218,8 +210,6 @@ class MotorPreAvaliacaoTest {
         assertEquals(List.of(ACHADO_DESCONHECIDO), resultado.incertezas());
     }
 
-    // --- duplicados e evidências ---
-
     @Test
     void achadosDuplicadosSaoPreservadosESemIncertezasRepetidas() {
         AchadoEstruturado desconhecido = achado(CodigoAchado.SANGRAMENTO, EstadoAchado.DESCONHECIDO);
@@ -239,8 +229,6 @@ class MotorPreAvaliacaoTest {
         assertEquals(List.of(EVIDENCIA_C, EVIDENCIA_A, EVIDENCIA_B),
                 resultado.dadosConsiderados().achados().get(0).evidencias());
     }
-
-    // --- ordem canônica e repetibilidade ---
 
     @Test
     void incertezasSaoEmitidasEmOrdemCanonicaIndependenteDaOrdemDaEntrada() {
@@ -282,8 +270,6 @@ class MotorPreAvaliacaoTest {
                 () -> assertEquals(primeiro.hashCode(), segundo.hashCode()));
     }
 
-    // --- imutabilidade da entrada e do resultado ---
-
     @Test
     void avaliacaoNaoAlteraAEntradaEPreservaOSnapshot() {
         List<AchadoEstruturado> achados = List.of(
@@ -309,8 +295,6 @@ class MotorPreAvaliacaoTest {
                 () -> assertThrows(UnsupportedOperationException.class,
                         () -> resultado.verificacoesTecnicasExecutadas().clear()));
     }
-
-    // --- ausência de classificação ---
 
     @Test
     void ausenciaDeDadosNaoResultaEmBaixaNemEmOutraPrioridade() {
@@ -383,7 +367,6 @@ class MotorPreAvaliacaoTest {
         assertEquals(2 * (1 + 12 + 144 + 1728), avaliadas);
     }
 
-    /** Oráculo independente do motor, escrito de forma literal a partir das definições das incertezas. */
     private static Set<CodigoIncerteza> esperadas(DadosPreAvaliacao entrada) {
         Set<CodigoIncerteza> esperadas = EnumSet.noneOf(CodigoIncerteza.class);
         if (entrada.achados().isEmpty()) {
@@ -409,8 +392,6 @@ class MotorPreAvaliacaoTest {
         }
         return esperadas;
     }
-
-    // --- metadados, verificações e ausência de execução clínica ---
 
     @Test
     void resultadoCarregaVersoesCaraterEMarcadorExperimental() {
