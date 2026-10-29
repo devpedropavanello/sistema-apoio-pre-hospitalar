@@ -1,6 +1,8 @@
 package br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa;
 
+import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.OcorrenciaConsultaRepository;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.OcorrenciaRepository;
+import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.adapter.OcorrenciaConsultaRepositoryJpaAdapter;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.adapter.OcorrenciaRepositoryJpaAdapter;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.mapper.OcorrenciaJpaMapper;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.repository.SpringDataOcorrenciaRepository;
@@ -21,6 +23,17 @@ public class OcorrenciaPersistenceConfiguration {
             OcorrenciaJpaMapper mapper
     ) {
         return new OcorrenciaRepositoryJpaAdapter(
+                repository,
+                mapper
+        );
+    }
+
+    @Bean
+    OcorrenciaConsultaRepository ocorrenciaConsultaRepository(
+            SpringDataOcorrenciaRepository repository,
+            OcorrenciaJpaMapper mapper
+    ) {
+        return new OcorrenciaConsultaRepositoryJpaAdapter(
                 repository,
                 mapper
         );
