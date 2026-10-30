@@ -1,0 +1,87 @@
+package br.com.pavanello.prehospitalar.seguranca.infrastructure.configuration;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
+import org.springframework.security.web.header.writers.StaticHeadersWriter;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+
+@Configuration(proxyBeanMethods = false)
+@EnableWebSecurity
+@Import(SegurancaJwtConfiguration.class)
+public class SegurancaHttpConfiguration {
+
+    private static final String ROTA_REGISTRO_PUBLICO = "/api/v1/ocorrencias";
+    private static final String ROTA_METADADOS_BLOQUEADOS = "/.well-known/**";
+
+    @Bean
+    @Order(0)
+    SecurityFilterChain cadeiaDeMetadadosBloqueados(HttpSecurity http) {
+        return comPoliticaBase(http)
+                .securityMatcher(PathPatternRequestMatcher.withDefaults().matcher(ROTA_METADADOS_BLOQUEADOS))
+                .authorizeHttpRequests(autorizacao -> autorizacao.anyRequest().denyAll())
+                .exceptionHandling(excecoes -> excecoes
+                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+                .build();
+    }
+
+    @Bean
+    @Order(1)
+    SecurityFilterChain cadeiaDeRegistroPublico(HttpSecurity http) {
+        return comPoliticaBase(http)
+                .securityMatcher(PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, ROTA_REGISTRO_PUBLICO))
+                .authorizeHttpRequests(autorizacao -> autorizacao.anyRequest().permitAll())
+                .build();
+    }
+
+    @Bean
+    @Order(2)
+    SecurityFilterChain cadeiaProtegidaComResourceServer(HttpSecurity http, JwtDecoder jwtDecoder) {
+        DefaultBearerTokenResolver resolvedorSomenteDoHeader = new DefaultBearerTokenResolver();
+        resolvedorSomenteDoHeader.setAllowUriQueryParameter(false);
+        resolvedorSomenteDoHeader.setAllowFormEncodedBodyParameter(false);
+
+        return comPoliticaBase(http)
+                .authorizeHttpRequests(autorizacao -> autorizacao.anyRequest().denyAll())
+                .oauth2ResourceServer(resourceServer -> resourceServer
+                        .bearerTokenResolver(resolvedorSomenteDoHeader)
+                        .authenticationEntryPoint(new BearerEntryPointSemDetalhes())
+                        .jwt(jwt -> jwt.decoder(jwtDecoder)))
+                .build();
+    }
+
+    private static HttpSecurity comPoliticaBase(HttpSecurity http) {
+        return http
+                .cors(cors -> cors.configurationSource(corsRestritivo()))
+                .csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(sessao -> sessao.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .formLogin(AbstractHttpConfigurer::disable)
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .logout(AbstractHttpConfigurer::disable)
+                .requestCache(AbstractHttpConfigurer::disable)
+                .headers(cabecalhos -> cabecalhos
+                        .cacheControl(HeadersConfigurer.CacheControlConfig::disable)
+                        .addHeaderWriter(new StaticHeadersWriter("Cache-Control", "no-store")));
+    }
+
+    private static CorsConfigurationSource corsRestritivo() {
+        UrlBasedCorsConfigurationSource fonte = new UrlBasedCorsConfigurationSource();
+        fonte.registerCorsConfiguration("/**", new CorsConfiguration());
+        return fonte;
+    }
+}

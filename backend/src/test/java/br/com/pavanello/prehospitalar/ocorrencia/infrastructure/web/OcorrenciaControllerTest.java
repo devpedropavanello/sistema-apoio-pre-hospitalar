@@ -12,6 +12,7 @@ import br.com.pavanello.prehospitalar.ocorrencia.domain.model.StatusOcorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.configuration.OcorrenciaHttpConfiguration;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.dto.RegistrarOcorrenciaRequest;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.exception.OcorrenciaHttpExceptionHandler;
+import br.com.pavanello.prehospitalar.seguranca.infrastructure.configuration.SegurancaHttpConfiguration;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -29,6 +30,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -60,7 +62,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(controllers = OcorrenciaController.class)
-@Import({OcorrenciaHttpExceptionHandler.class, OcorrenciaHttpConfiguration.class})
+@Import({OcorrenciaHttpExceptionHandler.class, OcorrenciaHttpConfiguration.class, SegurancaHttpConfiguration.class})
 @ExtendWith(OutputCaptureExtension.class)
 class OcorrenciaControllerTest {
 
@@ -95,6 +97,9 @@ class OcorrenciaControllerTest {
 
     @MockitoBean
     private RegistrarOcorrenciaUseCase useCase;
+
+    @MockitoBean
+    private JwtDecoder jwtDecoder;
 
     @Test
     void registraOcorrenciaValidaDevolvendo201ComSomenteIdStatusEInstanteDoCasoDeUso() throws Exception {
@@ -480,10 +485,10 @@ class OcorrenciaControllerTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"GET", "PUT", "DELETE", "PATCH"})
-    void rejeitaMetodoIncompativelComo405PreservandoOHeaderAllow(String metodo) throws Exception {
+    void negaMetodoIncompativelComo401AntesDeAlcancarOMapeamentoMvc(String metodo) throws Exception {
         mockMvc.perform(MockMvcRequestBuilders.request(HttpMethod.valueOf(metodo), ROTA))
-                .andExpect(status().isMethodNotAllowed())
-                .andExpect(header().string("Allow", "POST"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().doesNotExist("Allow"))
                 .andExpect(header().string("Cache-Control", "no-store"));
 
         verifyNoInteractions(useCase);

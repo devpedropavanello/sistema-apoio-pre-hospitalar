@@ -1,6 +1,13 @@
 server:
   address: ${SERVER_ADDRESS:127.0.0.1}
 
+app:
+  security:
+    jwt:
+      issuer-uri: ${OIDC_ISSUER_URI}
+      jwk-set-uri: ${OIDC_JWK_SET_URI}
+      audiences: ${OIDC_AUDIENCES}
+
 spring:
   application:
     name: pre-hospitalar-api

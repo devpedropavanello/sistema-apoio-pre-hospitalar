@@ -1,0 +1,6 @@
+app:
+  security:
+    jwt:
+      issuer-uri: https://emissor.teste.invalid/realms/sintetico
+      jwk-set-uri: https://emissor.teste.invalid/realms/sintetico/protocol/openid-connect/certs
+      audiences: api-sintetica

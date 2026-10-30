@@ -229,7 +229,8 @@ Os erros usam `ProblemDetail` (`application/problem+json`) e `Cache-Control: no-
 | `400` | JSON ausente, inválido ou incompatível com o contrato. A mensagem é fixa; o conteúdo recebido e as mensagens do Jackson não são devolvidos. O caso de uso não é chamado. |
 | `422` | `OcorrenciaInvalidaException`, com o campo e o código do **primeiro** erro produzido pelo domínio. O valor rejeitado não é devolvido. |
 | `500` | Falha inesperada, com mensagem genérica e `codigo` `ERRO_INTERNO`. Falhas de SQL ou JPA não são tratadas como `422`. |
-| `405`, `406`, `415` | Tratados pelo Spring MVC, preservando status e cabeçalhos (por exemplo, `Allow: POST` no `405`). |
+| `406`, `415` | Tratados pelo Spring MVC, preservando status e cabeçalhos. |
+| `401` | Qualquer outro método ou caminho, sem credencial Bearer válida, é negado pela segurança antes do Spring MVC. Por isso `GET`, `PUT`, `DELETE` e `PATCH` em `/api/v1/ocorrencias` deixaram de responder `405` com `Allow`. Veja [Segurança HTTP da API](#segurança-http-da-api). |
 
 Exemplo de `422`:
 
@@ -507,6 +508,11 @@ A aplicação exige estas variáveis:
 | `DB_URL` | URL JDBC do PostgreSQL |
 | `DB_USERNAME` | Usuário do banco |
 | `DB_PASSWORD` | Senha do banco |
+| `OIDC_ISSUER_URI` | Issuer exato dos tokens aceitos (`https`; `http` somente em loopback) |
+| `OIDC_JWK_SET_URI` | URL do JWKS usado para verificar a assinatura (`https`; `http` somente em loopback) |
+| `OIDC_AUDIENCES` | Audiências aceitas, separadas por vírgula |
+
+As três variáveis `OIDC_*` **não têm valor padrão**: a API não inicia se alguma estiver ausente, vazia ou inválida. Elas não exigem que o Keycloak esteja disponível na inicialização (o JWKS só é consultado ao validar um token), portanto o registro público de ocorrências não depende do provedor de identidade.
 
 O arquivo `infra/.env` é utilizado pelo Docker Compose e não é carregado automaticamente pela API.
 
@@ -516,6 +522,9 @@ Com o banco saudável, execute este bloco em Bash, a partir da raiz:
 (
     export DB_URL='jdbc:postgresql://127.0.0.1:5433/pre_hospitalar'
     export DB_USERNAME='pre_hospitalar'
+    export OIDC_ISSUER_URI='<issuer do realm, por exemplo http://127.0.0.1:<KEYCLOAK_HOST_PORT>/realms/pre-hospitalar>'
+    export OIDC_JWK_SET_URI='<issuer>/protocol/openid-connect/certs'
+    export OIDC_AUDIENCES='pre-hospitalar-api'
 
     read -r -s -p 'Senha do PostgreSQL local: ' DB_PASSWORD
     printf '\n'
@@ -577,7 +586,8 @@ O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a va
 
 **Testes de slice MVC**, com contexto Spring limitado à camada web, sem servidor HTTP real e sem persistência PostgreSQL real:
 
-- Adapter HTTP (`OcorrenciaControllerTest`): `@WebMvcTest` com MockMvc e caso de uso simulado, sem JPA nem PostgreSQL. Cobre o sucesso, a leitura estrita, a tradução dos erros (`400`, `422`, `500`, `405`, `406`, `415`), a ausência de vazamento de dados e a preservação do mapper global.
+- Adapter HTTP (`OcorrenciaControllerTest`): `@WebMvcTest` com MockMvc e caso de uso simulado, sem JPA nem PostgreSQL. Cobre o sucesso, a leitura estrita, a tradução dos erros (`400`, `422`, `500`, `406`, `415`), a negação de métodos não permitidos (`401`), a ausência de vazamento de dados e a preservação do mapper global. A cadeia de segurança real está ativa; somente o `JwtDecoder` é simulado.
+- Política de segurança HTTP (`SegurancaHttpPoliticaTest`): `@WebMvcTest` com as cadeias reais e `JwtDecoder` simulado. **Não é validação criptográfica**: verifica apenas a política HTTP (`401`, `403`, rota pública, ausência de sessão, formulário, Basic, metadados OAuth e CORS).
 
 **Testes de integração com Spring e PostgreSQL descartável**, com contexto completo da aplicação (`@SpringBootTest`) e banco real criado pelo Testcontainers:
 
@@ -604,13 +614,29 @@ O build gera o JAR executável em:
 backend/target/pre-hospitalar-api-0.0.1-SNAPSHOT.jar
 ```
 
+## Segurança HTTP da API
+
+A API usa Spring Security com OAuth2 Resource Server (JWT). Há três cadeias, avaliadas nesta ordem:
+
+| Ordem | Correspondência | Política |
+| --- | --- | --- |
+| 0 | `/.well-known/**` (qualquer método) | `denyAll`, sem Resource Server: o filtro de metadados do Spring Security (`/.well-known/oauth-protected-resource`) não é exposto. Resposta `401`. |
+| 1 | somente `POST /api/v1/ocorrencias` (caminho exato, sem barra final) | `permitAll`, **sem Resource Server**: o header `Authorization` nem é lido, e o registro não depende do Keycloak. |
+| 2 | todo o resto | Resource Server JWT ativo e `denyAll`. Sem credencial ou com token inválido: `401`; token válido, porém sem autorização: `403`. |
+
+Em todas: sem sessão HTTP (stateless), sem formulário de login, HTTP Basic, logout local, cache de requisição ou CSRF; token aceito **somente** no header `Authorization: Bearer` (nunca por query string, formulário ou cookie); `Cache-Control: no-store`; CORS sem nenhuma origem autorizada (uma requisição de outra origem, inclusive o `POST` público, é recusada com `403`; chamadas sem `Origin`, como as de um BFF no servidor, não são afetadas); `WWW-Authenticate` sem descrição de erro nem `resource_metadata`; o `StrictHttpFirewall` rejeita `TRACE` com `400`.
+
+O `JwtDecoder` aceita somente `RS256`, compara o issuer exatamente, valida a audiência e é criado sem consultar o JWKS. Valores não têm padrão e são validados na inicialização (veja as variáveis `OIDC_*` em [Executar a API](#executar-a-api)).
+
+**Não implementado nesta etapa:** conversão de papéis, autorização por perfil e validação criptográfica com tokens reais. Os testes usam configuração sintética e um `JwtDecoder` simulado para a política HTTP.
+
 ## Limitações conhecidas
 
 - O único endpoint é `POST /api/v1/ocorrencias`; não há contrato OpenAPI. Não existe nenhum endpoint `GET`.
 - Não há idempotência: repetir o `POST` cria outra ocorrência.
-- Não há rate limiting, CORS configurado nem HTTPS.
+- Não há rate limiting nem HTTPS. O CORS é restritivo: nenhuma origem está autorizada (veja [Segurança HTTP da API](#segurança-http-da-api)).
 - O isolamento de rede depende de o endereço de escuta continuar em loopback: um override explícito de `SERVER_ADDRESS` ou `--server.address` para uma interface externa expõe a API (veja [Endereço de escuta HTTP](#endereço-de-escuta-http)).
-- Não há autenticação, autorização nem controle de acesso por perfil (RBAC).
+- O Resource Server JWT está configurado, mas nenhum endpoint exige identidade: não há autorização nem controle de acesso por perfil (RBAC), e a validação criptográfica com um Keycloak real não foi exercitada.
 - Não há Row-Level Security (RLS) no PostgreSQL.
 - Não há integrações externas (SAMU, Bombeiros, hospitais).
 - Não há endpoint HTTP de consulta nem de listagem de ocorrências. A consulta individual e a listagem paginada existem apenas como contrato interno da aplicação, sem chamador de produção (veja [Consultas internas de ocorrências](#consultas-internas-de-ocorrências)).
@@ -635,8 +661,8 @@ Proteções existentes:
 - Credenciais fora do código: `infra/.env` é ignorado pelo Git, e `infra/.env.example` contém apenas nomes de variáveis e valores locais de exemplo, com `POSTGRES_PASSWORD` vazia.
 - Testes de integração isolados em um banco descartável, com verificações de identidade antes do Flyway.
 
-O que **não** existe: autenticação, autorização, RLS, rate limiting, CORS, HTTPS e controle de acesso aos dados. O endpoint de registro existe sem nenhuma dessas proteções e deve ser usado apenas localmente, em loopback.
+O que **não** existe: autorização por perfil, RLS, rate limiting, HTTPS e controle de acesso aos dados. O endpoint de registro é público (sem credencial) e deve ser usado apenas localmente, em loopback.
 
-Sobre as consultas internas: elas **não** são expostas por HTTP e não há autorização nem isolamento por instituição. Nenhum dado de saúde deve ser exposto publicamente pela futura API. Keycloak, OIDC, JWT e RBAC serão implementados em outra feature, e o futuro frontend utilizará Next.js como BFF com cookies seguros; **nada disso existe hoje**.
+Sobre as consultas internas: elas **não** são expostas por HTTP e não há autorização nem isolamento por instituição. Nenhum dado de saúde deve ser exposto publicamente pela futura API. O Resource Server JWT está configurado (veja [Segurança HTTP da API](#segurança-http-da-api)), mas o conversor de papéis, o RBAC, a validação com um Keycloak real e o frontend Next.js (BFF com cookies seguros) **não existem hoje**.
 
 Esta versão não está pronta para processar informações reais de forma pública e não afirma conformidade integral com a LGPD. Use somente dados fictícios ou anonimizados, e não versione segredos nem dados de pacientes.
