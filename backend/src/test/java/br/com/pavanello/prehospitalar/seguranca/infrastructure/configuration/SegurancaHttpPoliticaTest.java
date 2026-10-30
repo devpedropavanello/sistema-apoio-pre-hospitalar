@@ -24,6 +24,7 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.web.FilterChainProxy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -72,6 +73,9 @@ class SegurancaHttpPoliticaTest {
 
     @MockitoBean
     private RegistrarOcorrenciaUseCase useCase;
+
+    @Autowired
+    private RequestMappingHandlerMapping requestMappingHandlerMapping;
 
     @MockitoBean
     private JwtDecoder jwtDecoder;
@@ -257,6 +261,51 @@ class SegurancaHttpPoliticaTest {
                 Arguments.of("POST", "/api/v1/outro"),
                 Arguments.of("GET", "/actuator/health")
         );
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("requisicoesNegadasMesmoParaPapelProfissional")
+    void papelProfissionalNaoAbreNenhumaRotaDeProducaoNestaEtapa(String metodo, String caminho) throws Exception {
+        when(jwtDecoder.decode("token-sintetico")).thenReturn(
+                JwtsSinteticos.validoComPapeis("CENTRAL", "REGULADOR").build());
+
+        mockMvc.perform(MockMvcRequestBuilders.request(HttpMethod.valueOf(metodo), caminho)
+                        .header("Authorization", "Bearer token-sintetico"))
+                .andExpect(status().isForbidden())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().string(""));
+
+        verifyNoInteractions(useCase);
+    }
+
+    static Stream<Arguments> requisicoesNegadasMesmoParaPapelProfissional() {
+        return Stream.of(
+                Arguments.of("GET", ROTA),
+                Arguments.of("GET", ROTA + "/" + ID),
+                Arguments.of("GET", ROTA + "/" + ID + "/pre-avaliacao"),
+                Arguments.of("POST", ROTA + "/" + ID),
+                Arguments.of("PUT", ROTA),
+                Arguments.of("DELETE", ROTA + "/" + ID),
+                Arguments.of("GET", "/actuator/health"),
+                Arguments.of("POST", "/__test__/acesso-profissional")
+        );
+    }
+
+    @Test
+    void endpointExclusivoDeTesteNaoExisteNaConfiguracaoDeProducao() {
+        assertTrue(requestMappingHandlerMapping.getHandlerMethods().keySet().stream()
+                .noneMatch(mapeamento -> mapeamento.toString().contains("__test__")));
+    }
+
+    @Test
+    void tokenValidoNoPostPublicoContinuaSendoIgnoradoMesmoComPapelProfissional() throws Exception {
+        when(useCase.registrar(any())).thenReturn(resultado());
+        when(jwtDecoder.decode(any())).thenReturn(JwtsSinteticos.validoComPapeis("CENTRAL").build());
+
+        mockMvc.perform(postPublico().header("Authorization", "Bearer token-sintetico"))
+                .andExpect(status().isCreated());
+
+        verifyNoInteractions(jwtDecoder);
     }
 
     @ParameterizedTest(name = "{0}")

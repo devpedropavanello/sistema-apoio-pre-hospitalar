@@ -511,8 +511,11 @@ A aplicação exige estas variáveis:
 | `OIDC_ISSUER_URI` | Issuer exato dos tokens aceitos (`https`; `http` somente em loopback) |
 | `OIDC_JWK_SET_URI` | URL do JWKS usado para verificar a assinatura (`https`; `http` somente em loopback) |
 | `OIDC_AUDIENCES` | Audiências aceitas, separadas por vírgula |
+| `OIDC_AUTHORIZED_PARTY` | Valor exigido na claim `azp`: o client autorizado a obter tokens para a API (o futuro BFF) |
+| `OIDC_MINIMUM_ACR` | Nível numérico mínimo (inteiro `>= 1`) exigido na claim `acr` (veja [limitação de MFA](#segurança-http-da-api)) |
+| `OIDC_CLOCK_SKEW` | *Opcional.* Tolerância de relógio para `exp`, `nbf` e `iat` (padrão `60s`; máximo `5m`) |
 
-As três variáveis `OIDC_*` **não têm valor padrão**: a API não inicia se alguma estiver ausente, vazia ou inválida. Elas não exigem que o Keycloak esteja disponível na inicialização (o JWKS só é consultado ao validar um token), portanto o registro público de ocorrências não depende do provedor de identidade.
+As cinco variáveis `OIDC_*` obrigatórias (todas, exceto `OIDC_CLOCK_SKEW`) **não têm valor padrão**: a API não inicia se alguma estiver ausente, vazia ou inválida. Elas não exigem que o Keycloak esteja disponível na inicialização (o JWKS só é consultado ao validar um token), portanto o registro público de ocorrências não depende do provedor de identidade.
 
 O arquivo `infra/.env` é utilizado pelo Docker Compose e não é carregado automaticamente pela API.
 
@@ -525,6 +528,8 @@ Com o banco saudável, execute este bloco em Bash, a partir da raiz:
     export OIDC_ISSUER_URI='<issuer do realm, por exemplo http://127.0.0.1:<KEYCLOAK_HOST_PORT>/realms/pre-hospitalar>'
     export OIDC_JWK_SET_URI='<issuer>/protocol/openid-connect/certs'
     export OIDC_AUDIENCES='pre-hospitalar-api'
+    export OIDC_AUTHORIZED_PARTY='pre-hospitalar-bff'
+    export OIDC_MINIMUM_ACR='<inteiro >= 1 conforme o contrato de autenticação aprovado>'
 
     read -r -s -p 'Senha do PostgreSQL local: ' DB_PASSWORD
     printf '\n'
@@ -588,6 +593,8 @@ O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a va
 
 - Adapter HTTP (`OcorrenciaControllerTest`): `@WebMvcTest` com MockMvc e caso de uso simulado, sem JPA nem PostgreSQL. Cobre o sucesso, a leitura estrita, a tradução dos erros (`400`, `422`, `500`, `406`, `415`), a negação de métodos não permitidos (`401`), a ausência de vazamento de dados e a preservação do mapper global. A cadeia de segurança real está ativa; somente o `JwtDecoder` é simulado.
 - Política de segurança HTTP (`SegurancaHttpPoliticaTest`): `@WebMvcTest` com as cadeias reais e `JwtDecoder` simulado. **Não é validação criptográfica**: verifica apenas a política HTTP (`401`, `403`, rota pública, ausência de sessão, formulário, Basic, metadados OAuth e CORS).
+- RBAC HTTP (`SegurancaRbacHttpTest`): `@WebMvcTest` com as cadeias reais e `JwtDecoder` simulado, mais um endpoint **exclusivo de teste** (`POST /__test__/acesso-profissional`, `204`, sem dados nem banco), definido em `src/test` com cadeia própria que aplica `acessoConsultaOcorrencias`. Ele valida a integração autenticação → authorities → política, **não** a autorização de um `GET` real de ocorrências, e não existe em produção.
+- Validadores de claims e conversor de papéis: testes unitários por validador, composição com relógio fixo e verificação de que o `JwtDecoder` usa a composição.
 
 **Testes de integração com Spring e PostgreSQL descartável**, com contexto completo da aplicação (`@SpringBootTest`) e banco real criado pelo Testcontainers:
 
@@ -626,9 +633,32 @@ A API usa Spring Security com OAuth2 Resource Server (JWT). Há três cadeias, a
 
 Em todas: sem sessão HTTP (stateless), sem formulário de login, HTTP Basic, logout local, cache de requisição ou CSRF; token aceito **somente** no header `Authorization: Bearer` (nunca por query string, formulário ou cookie); `Cache-Control: no-store`; CORS sem nenhuma origem autorizada (uma requisição de outra origem, inclusive o `POST` público, é recusada com `403`; chamadas sem `Origin`, como as de um BFF no servidor, não são afetadas); `WWW-Authenticate` sem descrição de erro nem `resource_metadata`; o `StrictHttpFirewall` rejeita `TRACE` com `400`.
 
-O `JwtDecoder` aceita somente `RS256`, compara o issuer exatamente, valida a audiência e é criado sem consultar o JWKS. Valores não têm padrão e são validados na inicialização (veja as variáveis `OIDC_*` em [Executar a API](#executar-a-api)).
+O `JwtDecoder` aceita somente `RS256`, é criado sem consultar o JWKS e aplica estes validadores (todos devem passar; a falha devolve `401` sem revelar o motivo):
 
-**Não implementado nesta etapa:** conversão de papéis, autorização por perfil e validação criptográfica com tokens reais. Os testes usam configuração sintética e um `JwtDecoder` simulado para a política HTTP.
+| Claim | Regra |
+| --- | --- |
+| `iss` | Igual ao issuer configurado |
+| `aud` | Contém ao menos uma audiência configurada |
+| `exp` | **Obrigatória** (`JwtTimestampValidator` com `setAllowEmptyExpiryClaim(false)`) e não expirada |
+| `nbf` | Opcional; quando presente, não pode ser futura |
+| `iat` | Obrigatória, do tipo instante, não posterior ao instante atual e anterior a `exp` |
+| `sub` | Obrigatória, texto não vazio |
+| `azp` | Obrigatória e igual a `OIDC_AUTHORIZED_PARTY` |
+| `typ` | Cabeçalho JOSE `typ` = `JWT` **e** claim de payload `typ` = `Bearer` (verificados separadamente; o ID token tem payload `typ` = `ID` e é recusado) |
+| `acr` | Obrigatória, nível numérico em texto `>=` `OIDC_MINIMUM_ACR` (nomes de nível não numéricos são recusados) |
+
+Tolerância temporal: 60 segundos por padrão (`OIDC_CLOCK_SKEW`), aplicada a `exp`, `nbf` e `iat`. Valores não têm padrão (exceto a tolerância) e são validados na inicialização (veja as variáveis `OIDC_*` em [Executar a API](#executar-a-api)).
+
+**Papéis (RBAC).** O conversor lê **exclusivamente** `resource_access["pre-hospitalar-api"].roles` e converte somente `CENTRAL` e `REGULADOR` para as authorities `ROLE_CENTRAL` e `ROLE_REGULADOR`. São ignorados: papéis de outros clients, `realm_access`, `roles`/`scope`/`groups` fora de `resource_access`, papéis administrativos, `EQUIPE`, `HOSPITAL`, valores desconhecidos e prefixos falsificados (`ROLE_CENTRAL` recebido como papel não é reconhecido). Uma estrutura inesperada (por exemplo, `resource_access` que não seja objeto ou `roles` com elemento que não seja texto) resulta em **nenhuma** authority, nunca em erro `500`. Não há hierarquia de papéis, e headers como `X-Role` e `X-User`, cookies e query strings **não** são fonte de autorização.
+
+**Política `acessoConsultaOcorrencias`** (`PoliticasDeAcesso`): exige identidade autenticada **e** `ROLE_CENTRAL` ou `ROLE_REGULADOR`. Administradores do Keycloak não recebem permissão automática. A política está pronta para uso futuro, mas **nenhuma rota de produção a utiliza**: a cadeia 2 continua `denyAll`, inclusive para `CENTRAL` e `REGULADOR`.
+
+**Limitações desta etapa:**
+
+- **MFA não comprovado.** `acr` é apenas comparado a um nível mínimo numérico configurável. Um `acr` aceito **não comprova MFA**: o Keycloak só o garante com mapeamento ACR→LoA e um fluxo de autenticação com condição de nível, nada disso existe no realm atual e nenhum fluxo real foi executado. A validação do fluxo real fica para a Etapa 5.
+- **Perfil do access token do Keycloak não verificado com token real**: `typ` JOSE `JWT` e `typ` de payload `Bearer` seguem o comportamento padrão esperado; `at+jwt` não é aceito.
+- RBAC **não** é isolamento por instituição, central ou unidade.
+- Sem validação criptográfica com chaves e JWKS reais (Etapa 4). Os testes usam configuração sintética e um `JwtDecoder` simulado para a política HTTP; os validadores são testados isoladamente e compostos com relógio fixo.
 
 ## Limitações conhecidas
 
@@ -636,7 +666,7 @@ O `JwtDecoder` aceita somente `RS256`, compara o issuer exatamente, valida a aud
 - Não há idempotência: repetir o `POST` cria outra ocorrência.
 - Não há rate limiting nem HTTPS. O CORS é restritivo: nenhuma origem está autorizada (veja [Segurança HTTP da API](#segurança-http-da-api)).
 - O isolamento de rede depende de o endereço de escuta continuar em loopback: um override explícito de `SERVER_ADDRESS` ou `--server.address` para uma interface externa expõe a API (veja [Endereço de escuta HTTP](#endereço-de-escuta-http)).
-- O Resource Server JWT está configurado, mas nenhum endpoint exige identidade: não há autorização nem controle de acesso por perfil (RBAC), e a validação criptográfica com um Keycloak real não foi exercitada.
+- O Resource Server JWT, a validação de claims e a conversão de papéis `CENTRAL`/`REGULADOR` estão implementados, mas nenhum endpoint de produção exige identidade ou papel (a política `acessoConsultaOcorrencias` não é aplicada a nenhuma rota). A validação criptográfica com um Keycloak real e o MFA não foram exercitados.
 - Não há Row-Level Security (RLS) no PostgreSQL.
 - Não há integrações externas (SAMU, Bombeiros, hospitais).
 - Não há endpoint HTTP de consulta nem de listagem de ocorrências. A consulta individual e a listagem paginada existem apenas como contrato interno da aplicação, sem chamador de produção (veja [Consultas internas de ocorrências](#consultas-internas-de-ocorrências)).
@@ -661,8 +691,8 @@ Proteções existentes:
 - Credenciais fora do código: `infra/.env` é ignorado pelo Git, e `infra/.env.example` contém apenas nomes de variáveis e valores locais de exemplo, com `POSTGRES_PASSWORD` vazia.
 - Testes de integração isolados em um banco descartável, com verificações de identidade antes do Flyway.
 
-O que **não** existe: autorização por perfil, RLS, rate limiting, HTTPS e controle de acesso aos dados. O endpoint de registro é público (sem credencial) e deve ser usado apenas localmente, em loopback.
+O que **não** existe: autorização por perfil aplicada às rotas de produção, RLS, rate limiting, HTTPS e controle de acesso aos dados. O endpoint de registro é público (sem credencial) e deve ser usado apenas localmente, em loopback.
 
-Sobre as consultas internas: elas **não** são expostas por HTTP e não há autorização nem isolamento por instituição. Nenhum dado de saúde deve ser exposto publicamente pela futura API. O Resource Server JWT está configurado (veja [Segurança HTTP da API](#segurança-http-da-api)), mas o conversor de papéis, o RBAC, a validação com um Keycloak real e o frontend Next.js (BFF com cookies seguros) **não existem hoje**.
+Sobre as consultas internas: elas **não** são expostas por HTTP e não há autorização nem isolamento por instituição. Nenhum dado de saúde deve ser exposto publicamente pela futura API. O Resource Server JWT, a validação de claims e o conversor de papéis estão implementados (veja [Segurança HTTP da API](#segurança-http-da-api)), mas o RBAC ainda não protege nenhuma rota de produção, e a validação com um Keycloak real e o frontend Next.js (BFF com cookies seguros) **não existem hoje**.
 
 Esta versão não está pronta para processar informações reais de forma pública e não afirma conformidade integral com a LGPD. Use somente dados fictícios ou anonimizados, e não versione segredos nem dados de pacientes.

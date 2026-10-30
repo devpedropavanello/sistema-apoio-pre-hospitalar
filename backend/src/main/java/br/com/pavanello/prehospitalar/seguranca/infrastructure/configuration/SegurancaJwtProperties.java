@@ -2,13 +2,23 @@ package br.com.pavanello.prehospitalar.seguranca.infrastructure.configuration;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties(prefix = "app.security.jwt")
-public record SegurancaJwtProperties(String issuerUri, String jwkSetUri, List<String> audiences) {
+public record SegurancaJwtProperties(
+        String issuerUri,
+        String jwkSetUri,
+        List<String> audiences,
+        String authorizedParty,
+        Integer minimumAcr,
+        Duration clockSkew) {
+
+    private static final Duration TOLERANCIA_TEMPORAL_PADRAO = Duration.ofSeconds(60);
+    private static final Duration TOLERANCIA_TEMPORAL_MAXIMA = Duration.ofMinutes(5);
 
     private static final String PREFIXO = "app.security.jwt.";
     private static final Set<String> HOSTS_LOOPBACK = Set.of("localhost", "127.0.0.1", "[::1]");
@@ -17,6 +27,36 @@ public record SegurancaJwtProperties(String issuerUri, String jwkSetUri, List<St
         issuerUri = uriObrigatoria("issuer-uri", issuerUri);
         jwkSetUri = uriObrigatoria("jwk-set-uri", jwkSetUri);
         audiences = audienciasObrigatorias(audiences);
+        authorizedParty = textoObrigatorio("authorized-party", authorizedParty);
+        minimumAcr = nivelAcrObrigatorio(minimumAcr);
+        clockSkew = toleranciaTemporal(clockSkew);
+    }
+
+    private static String textoObrigatorio(String propriedade, String valor) {
+        if (valor == null || valor.isBlank()) {
+            throw invalida(propriedade, "é obrigatória");
+        }
+        return valor.strip();
+    }
+
+    private static Integer nivelAcrObrigatorio(Integer valor) {
+        if (valor == null) {
+            throw invalida("minimum-acr", "é obrigatória");
+        }
+        if (valor < 1) {
+            throw invalida("minimum-acr", "deve ser um nível numérico maior ou igual a 1");
+        }
+        return valor;
+    }
+
+    private static Duration toleranciaTemporal(Duration valor) {
+        if (valor == null) {
+            return TOLERANCIA_TEMPORAL_PADRAO;
+        }
+        if (valor.isNegative() || valor.compareTo(TOLERANCIA_TEMPORAL_MAXIMA) > 0) {
+            throw invalida("clock-skew", "deve estar entre 0 e 5 minutos");
+        }
+        return valor;
     }
 
     private static String uriObrigatoria(String propriedade, String valor) {

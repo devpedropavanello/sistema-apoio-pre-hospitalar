@@ -11,7 +11,8 @@ Este documento descreve a infraestrutura de identidade **preparada** para a API.
 | Inicialização dos containers (PostgreSQL e Keycloak) | **Não testada** |
 | Emissão de tokens, claims `aud`, `iss` e papéis | **Não testada** |
 | MFA (senha + TOTP) | **Apenas preparação de política OTP; não implementado nem validado** |
-| Spring Security, `JwtDecoder`, RBAC Java | **Não implementados** (outra etapa) |
+| Spring Security, `JwtDecoder`, validação de claims e conversão de papéis | Implementados e testados com configuração sintética (veja [Etapa 3](#etapa-3--claims-jwt-e-rbac)); **sem Keycloak real** |
+| RBAC aplicado a rotas de produção | **Não aplicado**: a cadeia protegida continua `denyAll` |
 | Frontend/BFF Next.js | **Não existe**; o client do BFF está desabilitado |
 
 Nada aqui comprova conformidade com a LGPD nem adequação a produção.
@@ -204,4 +205,32 @@ docker compose --env-file infra/keycloak/.env -f infra/compose.oidc.yaml down
 - MFA obrigatório (ação obrigatória e/ou fluxo ACR/LoA) não definido.
 - Política de senha, eventos/auditoria e retenção não definidos.
 - Redirect URIs e segredo do BFF dependem da existência do frontend.
-- Integração Spring Security (validação de JWT, issuer, audience, mapeamento de papéis) é outra etapa.
+- Os testes criptográficos com chaves e JWKS controlados pertencem à Etapa 4. A conferência dos claims `azp`, `typ`, `acr` e `resource_access` em tokens emitidos pelo Keycloak real pertence à Etapa 5.
+- O MFA continua não validado (veja a seção anterior e a Etapa 3).
+
+## Etapa 3 — claims JWT e RBAC
+
+Implementado na API (`seguranca/infrastructure/configuration`); detalhes e tabela de validadores no `README.md`, seção *Segurança HTTP da API*.
+
+| Item | Estado |
+| --- | --- |
+| Validação de `iss`, `aud`, `exp` (obrigatória), `nbf` (quando presente), `iat`, `sub`, `azp`, `typ` e `acr` | Implementada; testada **isoladamente e em composição com relógio fixo** |
+| Tolerância temporal | 60 s por padrão (`OIDC_CLOCK_SKEW`, máximo 5 min) |
+| Conversão de `resource_access["pre-hospitalar-api"].roles` (`CENTRAL`, `REGULADOR`) | Implementada; estruturas inválidas resultam em nenhuma authority |
+| Política `acessoConsultaOcorrencias` | Implementada; **não aplicada a nenhuma rota de produção** |
+| Endpoint de teste `POST /__test__/acesso-profissional` | Existe **somente em `src/test`** |
+| Variáveis novas | `OIDC_AUTHORIZED_PARTY` e `OIDC_MINIMUM_ACR` (obrigatórias), `OIDC_CLOCK_SKEW` (opcional) |
+
+Valores a confirmar com um token real na Etapa 5 (**ainda não verificados**): `azp` igual ao client do BFF (`pre-hospitalar-bff`), cabeçalho JOSE `typ` = `JWT`, claim `typ` = `Bearer` no access token (e `ID` no ID token), presença e formato de `acr` e a presença de `resource_access` com os papéis esperados.
+
+### Limitação de MFA (`acr`) para a Etapa 5
+
+- A API apenas compara `acr` com um nível numérico mínimo (`OIDC_MINIMUM_ACR`, inteiro `>= 1`). Nomes de nível não numéricos são recusados porque nenhum mapeamento ACR→LoA foi aprovado.
+- Um token com `acr` aceito **não prova que houve segundo fator**. No realm atual não há mapeamento ACR→LoA nem fluxo com condição *Level of Authentication*; o Keycloak pode emitir `acr` em logins sem segundo fator (não verificado neste realm).
+- Antes de declarar MFA implementado, a Etapa 5 deve definir o mapeamento e o fluxo no Keycloak, escolher o valor de `OIDC_MINIMUM_ACR` correspondente e provar, com autenticação real, que um login sem TOTP **não** produz um token aceito.
+
+### Fora de escopo e riscos remanescentes
+
+- RBAC **não** é isolamento por instituição, central ou unidade.
+- Nenhum endpoint `GET` foi criado, e não há auditoria de acessos.
+- Sem lista de revogação: um access token permanece válido até `exp` (300 s no realm).

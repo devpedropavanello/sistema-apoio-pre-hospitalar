@@ -7,6 +7,9 @@ app:
       issuer-uri: ${OIDC_ISSUER_URI}
       jwk-set-uri: ${OIDC_JWK_SET_URI}
       audiences: ${OIDC_AUDIENCES}
+      authorized-party: ${OIDC_AUTHORIZED_PARTY}
+      minimum-acr: ${OIDC_MINIMUM_ACR}
+      clock-skew: ${OIDC_CLOCK_SKEW:60s}
 
 spring:
   application:

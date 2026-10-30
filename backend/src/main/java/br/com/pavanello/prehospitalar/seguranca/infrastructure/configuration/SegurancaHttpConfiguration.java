@@ -12,6 +12,7 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
@@ -51,18 +52,26 @@ public class SegurancaHttpConfiguration {
 
     @Bean
     @Order(2)
-    SecurityFilterChain cadeiaProtegidaComResourceServer(HttpSecurity http, JwtDecoder jwtDecoder) {
+    SecurityFilterChain cadeiaProtegidaComResourceServer(
+            HttpSecurity http, JwtDecoder jwtDecoder, JwtAuthenticationConverter conversor) {
+        return comResourceServer(http, jwtDecoder, conversor)
+                .authorizeHttpRequests(autorizacao -> autorizacao.anyRequest().denyAll())
+                .build();
+    }
+
+    static HttpSecurity comResourceServer(
+            HttpSecurity http, JwtDecoder jwtDecoder, JwtAuthenticationConverter conversor) {
         DefaultBearerTokenResolver resolvedorSomenteDoHeader = new DefaultBearerTokenResolver();
         resolvedorSomenteDoHeader.setAllowUriQueryParameter(false);
         resolvedorSomenteDoHeader.setAllowFormEncodedBodyParameter(false);
 
         return comPoliticaBase(http)
-                .authorizeHttpRequests(autorizacao -> autorizacao.anyRequest().denyAll())
                 .oauth2ResourceServer(resourceServer -> resourceServer
                         .bearerTokenResolver(resolvedorSomenteDoHeader)
                         .authenticationEntryPoint(new BearerEntryPointSemDetalhes())
-                        .jwt(jwt -> jwt.decoder(jwtDecoder)))
-                .build();
+                        .jwt(jwt -> jwt
+                                .decoder(jwtDecoder)
+                                .jwtAuthenticationConverter(conversor)));
     }
 
     private static HttpSecurity comPoliticaBase(HttpSecurity http) {
