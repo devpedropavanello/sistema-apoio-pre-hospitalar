@@ -1,0 +1,83 @@
+name: pre-hospitalar-identidade
+
+services:
+  identity-postgres:
+    image: postgres:17.11
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${IDENTITY_DB_NAME:?Defina IDENTITY_DB_NAME}
+      POSTGRES_USER: ${IDENTITY_DB_USER:?Defina IDENTITY_DB_USER}
+      POSTGRES_PASSWORD: ${IDENTITY_DB_PASSWORD:?Defina IDENTITY_DB_PASSWORD}
+    volumes:
+      - identity_postgres_data:/var/lib/postgresql/data
+    networks:
+      - identity
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.1
+    restart: unless-stopped
+    command:
+      - start-dev
+      - --import-realm
+    depends_on:
+      identity-postgres:
+        condition: service_healthy
+    environment:
+      KC_DB: postgres
+      KC_DB_URL_HOST: identity-postgres
+      KC_DB_URL_PORT: "5432"
+      KC_DB_URL_DATABASE: ${IDENTITY_DB_NAME:?Defina IDENTITY_DB_NAME}
+      KC_DB_USERNAME: ${IDENTITY_DB_USER:?Defina IDENTITY_DB_USER}
+      KC_DB_PASSWORD: ${IDENTITY_DB_PASSWORD:?Defina IDENTITY_DB_PASSWORD}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_BOOTSTRAP_ADMIN_USERNAME:?Defina KEYCLOAK_BOOTSTRAP_ADMIN_USERNAME}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD:?Defina KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD}
+      KC_HOSTNAME: http://${KEYCLOAK_HOSTNAME:?Defina KEYCLOAK_HOSTNAME}:${KEYCLOAK_HOST_PORT:?Defina KEYCLOAK_HOST_PORT}
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "127.0.0.1:${KEYCLOAK_HOST_PORT:?Defina KEYCLOAK_HOST_PORT}:8080"
+    volumes:
+      - ./keycloak/pre-hospitalar-realm.json:/opt/keycloak/data/import/pre-hospitalar-realm.json:ro
+    networks:
+      - identity
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - |-
+          { printf 'HEAD /health/ready HTTP/1.0\r\n\r\n' >&0; grep 'HTTP/1.0 200'; } 0<>/dev/tcp/localhost/9000
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+networks:
+  identity:
+    name: pre-hospitalar-identidade-rede
+    driver: bridge
+
+volumes:
+  identity_postgres_data:
+    name: pre-hospitalar-identidade-postgres-data
