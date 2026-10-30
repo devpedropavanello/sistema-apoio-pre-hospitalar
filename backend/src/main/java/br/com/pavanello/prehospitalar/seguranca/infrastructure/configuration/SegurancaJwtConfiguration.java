@@ -5,6 +5,7 @@ import java.time.Clock;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
@@ -14,20 +15,33 @@ import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
 import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.web.client.RestOperations;
+import org.springframework.web.client.RestTemplate;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(SegurancaJwtProperties.class)
+@EnableConfigurationProperties({SegurancaJwtProperties.class, SegurancaJwksProperties.class})
 public class SegurancaJwtConfiguration {
 
     private static final String CLIENT_DA_API = "pre-hospitalar-api";
 
     @Bean
-    JwtDecoder jwtDecoder(SegurancaJwtProperties propriedades, OAuth2TokenValidator<Jwt> validadorDeAccessToken) {
+    JwtDecoder jwtDecoder(
+            SegurancaJwtProperties propriedades,
+            SegurancaJwksProperties timeoutsDoJwks,
+            OAuth2TokenValidator<Jwt> validadorDeAccessToken) {
         NimbusJwtDecoder decodificador = NimbusJwtDecoder.withJwkSetUri(propriedades.jwkSetUri())
                 .jwsAlgorithm(SignatureAlgorithm.RS256)
+                .restOperations(clienteDoJwks(timeoutsDoJwks))
                 .build();
         decodificador.setJwtValidator(validadorDeAccessToken);
         return decodificador;
+    }
+
+    static RestOperations clienteDoJwks(SegurancaJwksProperties timeoutsDoJwks) {
+        SimpleClientHttpRequestFactory fabrica = new SimpleClientHttpRequestFactory();
+        fabrica.setConnectTimeout(timeoutsDoJwks.jwkSetConnectTimeout());
+        fabrica.setReadTimeout(timeoutsDoJwks.jwkSetReadTimeout());
+        return new RestTemplate(fabrica);
     }
 
     @Bean

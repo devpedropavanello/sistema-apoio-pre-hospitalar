@@ -70,8 +70,7 @@ public class SegurancaHttpConfiguration {
                         .bearerTokenResolver(resolvedorSomenteDoHeader)
                         .authenticationEntryPoint(new BearerEntryPointSemDetalhes())
                         .jwt(jwt -> jwt
-                                .decoder(jwtDecoder)
-                                .jwtAuthenticationConverter(conversor)));
+                                .authenticationManager(new GerenciadorDeAutenticacaoJwt(jwtDecoder, conversor))));
     }
 
     private static HttpSecurity comPoliticaBase(HttpSecurity http) {

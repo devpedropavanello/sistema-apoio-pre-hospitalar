@@ -26,7 +26,10 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.client.RestOperations;
+import org.springframework.web.client.RestTemplate;
 
 import java.util.Properties;
 
@@ -184,6 +187,71 @@ class SegurancaJwtConfigurationTest {
     }
 
     @Test
+    void associaTimeoutsDoJwksComPadroesConservadoresQuandoNaoConfigurados() {
+        executarComConfiguracaoValida(contexto -> {
+            SegurancaJwksProperties timeouts = contexto.getBean(SegurancaJwksProperties.class);
+
+            assertEquals(Duration.ofSeconds(2), timeouts.jwkSetConnectTimeout());
+            assertEquals(Duration.ofSeconds(3), timeouts.jwkSetReadTimeout());
+        });
+    }
+
+    @Test
+    void associaTimeoutsDoJwksConfiguradosExplicitamente() {
+        executor.withPropertyValues(
+                        "app.security.jwt.issuer-uri=" + ISSUER,
+                        "app.security.jwt.jwk-set-uri=" + JWKS,
+                        "app.security.jwt.audiences=api-sintetica",
+                        AZP, ACR,
+                        "app.security.jwt.jwk-set-connect-timeout=500ms",
+                        "app.security.jwt.jwk-set-read-timeout=1500ms")
+                .run(contexto -> {
+                    SegurancaJwksProperties timeouts = contexto.getBean(SegurancaJwksProperties.class);
+
+                    assertEquals(Duration.ofMillis(500), timeouts.jwkSetConnectTimeout());
+                    assertEquals(Duration.ofMillis(1500), timeouts.jwkSetReadTimeout());
+                });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("timeoutsDoJwksInvalidos")
+    void falhaNaInicializacaoComTimeoutDoJwksInvalido(String nome, String propriedade) {
+        executor.withPropertyValues(
+                        "app.security.jwt.issuer-uri=" + ISSUER,
+                        "app.security.jwt.jwk-set-uri=" + JWKS,
+                        "app.security.jwt.audiences=api-sintetica",
+                        AZP, ACR, propriedade)
+                .run(contexto -> {
+                    assertNotNull(contexto.getStartupFailure());
+                    assertTrue(causas(contexto.getStartupFailure()).contains("app.security.jwt.jwk-set-"),
+                            causas(contexto.getStartupFailure()));
+                });
+    }
+
+    static Stream<Arguments> timeoutsDoJwksInvalidos() {
+        return Stream.of(
+                Arguments.of("connect-timeout zero", "app.security.jwt.jwk-set-connect-timeout=0s"),
+                Arguments.of("connect-timeout negativo", "app.security.jwt.jwk-set-connect-timeout=-1s"),
+                Arguments.of("connect-timeout acima do limite", "app.security.jwt.jwk-set-connect-timeout=11s"),
+                Arguments.of("read-timeout zero", "app.security.jwt.jwk-set-read-timeout=0s"),
+                Arguments.of("read-timeout negativo", "app.security.jwt.jwk-set-read-timeout=-1s"),
+                Arguments.of("read-timeout acima do limite", "app.security.jwt.jwk-set-read-timeout=11s")
+        );
+    }
+
+    @Test
+    void clienteDoJwksAplicaOsTimeoutsFinitosConfigurados() {
+        RestOperations cliente = SegurancaJwtConfiguration.clienteDoJwks(
+                new SegurancaJwksProperties(Duration.ofMillis(700), Duration.ofMillis(900)));
+
+        RestTemplate template = assertInstanceOf(RestTemplate.class, cliente);
+        SimpleClientHttpRequestFactory fabrica =
+                assertInstanceOf(SimpleClientHttpRequestFactory.class, template.getRequestFactory());
+        assertEquals(700, ReflectionTestUtils.getField(fabrica, "connectTimeout"));
+        assertEquals(900, ReflectionTestUtils.getField(fabrica, "readTimeout"));
+    }
+
+    @Test
     void configuracaoDeProducaoNaoPossuiValorPadraoParaPropriedadesJwt() {
         YamlPropertiesFactoryBean fabrica = new YamlPropertiesFactoryBean();
         fabrica.setResources(new ClassPathResource("application.yaml"));
@@ -195,6 +263,10 @@ class SegurancaJwtConfigurationTest {
         assertEquals("${OIDC_AUTHORIZED_PARTY}", propriedades.getProperty("app.security.jwt.authorized-party"));
         assertEquals("${OIDC_MINIMUM_ACR}", propriedades.getProperty("app.security.jwt.minimum-acr"));
         assertEquals("${OIDC_CLOCK_SKEW:60s}", propriedades.getProperty("app.security.jwt.clock-skew"));
+        assertEquals("${OIDC_JWK_SET_CONNECT_TIMEOUT:2s}",
+                propriedades.getProperty("app.security.jwt.jwk-set-connect-timeout"));
+        assertEquals("${OIDC_JWK_SET_READ_TIMEOUT:3s}",
+                propriedades.getProperty("app.security.jwt.jwk-set-read-timeout"));
     }
 
     private void executarComConfiguracaoValida(ContextConsumer<AssertableApplicationContext> consumidor) {

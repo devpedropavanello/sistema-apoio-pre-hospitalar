@@ -10,6 +10,8 @@ app:
       authorized-party: ${OIDC_AUTHORIZED_PARTY}
       minimum-acr: ${OIDC_MINIMUM_ACR}
       clock-skew: ${OIDC_CLOCK_SKEW:60s}
+      jwk-set-connect-timeout: ${OIDC_JWK_SET_CONNECT_TIMEOUT:2s}
+      jwk-set-read-timeout: ${OIDC_JWK_SET_READ_TIMEOUT:3s}
 
 spring:
   application:

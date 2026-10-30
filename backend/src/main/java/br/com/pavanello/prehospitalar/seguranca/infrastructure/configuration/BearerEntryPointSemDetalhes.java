@@ -17,6 +17,11 @@ public class BearerEntryPointSemDetalhes implements AuthenticationEntryPoint {
     @Override
     public void commence(
             HttpServletRequest request, HttpServletResponse response, AuthenticationException excecao) {
+        if (excecao instanceof ProvedorDeIdentidadeIndisponivelException) {
+            response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
+            return;
+        }
+
         HttpStatus status = HttpStatus.UNAUTHORIZED;
         String desafio = "Bearer";
 
