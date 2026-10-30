@@ -514,8 +514,10 @@ A aplicação exige estas variáveis:
 | `OIDC_AUTHORIZED_PARTY` | Valor exigido na claim `azp`: o client autorizado a obter tokens para a API (o futuro BFF) |
 | `OIDC_MINIMUM_ACR` | Nível numérico mínimo (inteiro `>= 1`) exigido na claim `acr` (veja [limitação de MFA](#segurança-http-da-api)) |
 | `OIDC_CLOCK_SKEW` | *Opcional.* Tolerância de relógio para `exp`, `nbf` e `iat` (padrão `60s`; máximo `5m`) |
+| `OIDC_JWK_SET_CONNECT_TIMEOUT` | *Opcional.* Timeout de conexão ao JWKS (padrão `2s`; entre `1ms` e `10s`) |
+| `OIDC_JWK_SET_READ_TIMEOUT` | *Opcional.* Timeout de leitura da resposta do JWKS (padrão `3s`; entre `1ms` e `10s`) |
 
-As cinco variáveis `OIDC_*` obrigatórias (todas, exceto `OIDC_CLOCK_SKEW`) **não têm valor padrão**: a API não inicia se alguma estiver ausente, vazia ou inválida. Elas não exigem que o Keycloak esteja disponível na inicialização (o JWKS só é consultado ao validar um token), portanto o registro público de ocorrências não depende do provedor de identidade.
+As cinco variáveis `OIDC_*` obrigatórias (todas, exceto `OIDC_CLOCK_SKEW` e os dois timeouts do JWKS) **não têm valor padrão**: a API não inicia se alguma estiver ausente, vazia ou inválida. Os timeouts do JWKS são sempre finitos: zero, valores negativos e valores acima de `10s` impedem a inicialização. Nenhuma delas exige que o Keycloak esteja disponível na inicialização (o JWKS só é consultado ao validar um token), portanto o registro público de ocorrências não depende do provedor de identidade.
 
 O arquivo `infra/.env` é utilizado pelo Docker Compose e não é carregado automaticamente pela API.
 
@@ -595,6 +597,7 @@ O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a va
 - Política de segurança HTTP (`SegurancaHttpPoliticaTest`): `@WebMvcTest` com as cadeias reais e `JwtDecoder` simulado. **Não é validação criptográfica**: verifica apenas a política HTTP (`401`, `403`, rota pública, ausência de sessão, formulário, Basic, metadados OAuth e CORS).
 - RBAC HTTP (`SegurancaRbacHttpTest`): `@WebMvcTest` com as cadeias reais e `JwtDecoder` simulado, mais um endpoint **exclusivo de teste** (`POST /__test__/acesso-profissional`, `204`, sem dados nem banco), definido em `src/test` com cadeia própria que aplica `acessoConsultaOcorrencias`. Ele valida a integração autenticação → authorities → política, **não** a autorização de um `GET` real de ocorrências, e não existe em produção.
 - Validadores de claims e conversor de papéis: testes unitários por validador, composição com relógio fixo e verificação de que o `JwtDecoder` usa a composição.
+- Validação criptográfica (`SegurancaJwtCriptograficoHttpTest`, `SegurancaJwksRotacaoHttpTest` e `SegurancaJwksIndisponibilidadeHttpTest`): `@WebMvcTest` com as cadeias reais, o `NimbusJwtDecoder` de produção (sem simulação), os validadores e o conversor reais, JWTs `RS256` assinados com chaves RSA sintéticas geradas em memória e um servidor JWKS local controlado (`com.sun.net.httpserver.HttpServer` em `127.0.0.1`, porta dinâmica, somente chaves públicas, sem Keycloak). Cobrem seleção de chave por `kid`, assinatura adulterada, payload alterado, chave não confiável, `HS256`, `none`, algoritmos RSA não permitidos, claims incompatíveis, `403` por falta de papel, headers de identidade falsificados, rotação de chaves, comportamento do cache, falhas do JWKS e timeouts. Cada teste de rotação e de indisponibilidade usa um contexto novo, porque o cache de chaves vive dentro do decoder.
 
 **Testes de integração com Spring e PostgreSQL descartável**, com contexto completo da aplicação (`@SpringBootTest`) e banco real criado pelo Testcontainers:
 
@@ -610,6 +613,8 @@ O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a va
 
 - `201`, `422` e `400` pelo fluxo completo, e conferência da persistência em conexão JDBC independente. O banco e o servidor são comprovados antes de qualquer `POST`.
 - Isolamento HTTP em loopback: o teste verifica que o endereço de escuta configurado é `127.0.0.1` (valor vindo do `application.yaml`) e que o servidor recusa conexões nos endereços IPv4 não loopback da máquina. Se a máquina não tiver endereço IPv4 não loopback, essa verificação é ignorada.
+
+**Registro público independente do JWKS** (`RegistroPublicoIndependenteDoJwksIntegrationTest`), com `@SpringBootTest` em `RANDOM_PORT`, PostgreSQL 17 descartável e o servidor JWKS controlado: o `POST /api/v1/ocorrencias` persiste com qualquer `Bearer` (inválido, de chave não confiável, adulterado, expirado, `none` ou válido com papel profissional), com o JWKS respondendo erro, com JSON inválido, lento ou desligado, e sem registrar nenhuma requisição ao JWKS. No mesmo contexto, uma rota protegida devolve `503` genérico quando o JWKS está indisponível e `403` mesmo com JWT criptograficamente válido e papel profissional, e o endpoint de teste não existe (`403`).
 
 Os testes de integração escrevem no PostgreSQL descartável e removem apenas os registros que criaram, identificados por UUIDs gerados nos próprios testes, que usam dados sintéticos.
 
@@ -633,7 +638,7 @@ A API usa Spring Security com OAuth2 Resource Server (JWT). Há três cadeias, a
 
 Em todas: sem sessão HTTP (stateless), sem formulário de login, HTTP Basic, logout local, cache de requisição ou CSRF; token aceito **somente** no header `Authorization: Bearer` (nunca por query string, formulário ou cookie); `Cache-Control: no-store`; CORS sem nenhuma origem autorizada (uma requisição de outra origem, inclusive o `POST` público, é recusada com `403`; chamadas sem `Origin`, como as de um BFF no servidor, não são afetadas); `WWW-Authenticate` sem descrição de erro nem `resource_metadata`; o `StrictHttpFirewall` rejeita `TRACE` com `400`.
 
-O `JwtDecoder` aceita somente `RS256`, é criado sem consultar o JWKS e aplica estes validadores (todos devem passar; a falha devolve `401` sem revelar o motivo):
+O `JwtDecoder` aceita somente `RS256`, é criado sem consultar o JWKS e aplica estes validadores (todos devem passar; a falha devolve `401` sem revelar o motivo; a indisponibilidade do JWKS devolve `503`, veja [Validação criptográfica, cache e indisponibilidade do JWKS](#validação-criptográfica-cache-e-indisponibilidade-do-jwks)):
 
 | Claim | Regra |
 | --- | --- |
@@ -649,6 +654,29 @@ O `JwtDecoder` aceita somente `RS256`, é criado sem consultar o JWKS e aplica e
 
 Tolerância temporal: 60 segundos por padrão (`OIDC_CLOCK_SKEW`), aplicada a `exp`, `nbf` e `iat`. Valores não têm padrão (exceto a tolerância) e são validados na inicialização (veja as variáveis `OIDC_*` em [Executar a API](#executar-a-api)).
 
+### Validação criptográfica, cache e indisponibilidade do JWKS
+
+Comportamento **verificado em testes** com o decoder de produção e um JWKS sintético (fontes do Spring Security 7.1.1 e do Nimbus JOSE 10.9.1 inspecionadas para o cache):
+
+| Situação | Resultado |
+| --- | --- |
+| Assinatura inválida, payload alterado, chave não confiável (inclusive reutilizando o `kid` confiável), `kid` desconhecido, `HS256`, `none`, `RS384`/`RS512`/`PS256`, claims incompatíveis | `401` com `WWW-Authenticate: Bearer error="invalid_token"` |
+| Token válido sem `CENTRAL`/`REGULADOR` | `403` |
+| Falha técnica que impede validar a identidade (JWKS com erro HTTP, JSON inválido, conexão recusada, timeout) | `503`, `Cache-Control: no-store`, sem `WWW-Authenticate`, sem corpo e sem URL, token ou mensagem técnica |
+| JWKS válido, porém sem a chave (`{"keys":[]}`) | `401` (não é falha técnica) |
+
+Como a falha técnica é distinguida: o `JwtDecoder` lança `BadJwtException` para tokens inválidos (`401`) e uma `JwtException` comum quando não consegue obter ou interpretar o JWKS. O `JwtAuthenticationProvider` converte esta última em `AuthenticationServiceException`, que o filtro do Spring Security **relança** (resultaria em erro `500`). `GerenciadorDeAutenticacaoJwt` traduz somente esse caso, `AuthenticationServiceException` cuja causa é `JwtException`, para `ProvedorDeIdentidadeIndisponivelException`, e o ponto de entrada responde `503`. Qualquer outra exceção (erro de programação, por exemplo) **não** é capturada. Nenhum token é aceito sem a assinatura validada.
+
+**Cache de chaves (limites reais, não revogação):**
+
+- O cache do Spring é desativado, mas o decoder habilita o cache interno do Nimbus (`JWKSourceBuilder`): TTL de **5 minutos**, sem `refreshAhead`, **sem** limitação de taxa e **sem** tolerância a indisponibilidade. O TTL não é configurável neste projeto e não é exercitado por teste (exigiria esperar 5 minutos ou um relógio injetável).
+- Uma chave já em cache continua válida mesmo depois de removida do JWKS e mesmo com o JWKS indisponível, até a próxima atualização do cache. Remover a chave no Keycloak **não é revogação imediata** na API.
+- Um `kid` **desconhecido** força uma nova consulta ao JWKS **a cada requisição** (verificado por contagem de requisições). Se a consulta for bem-sucedida, o cache é substituído e uma chave retirada deixa de valer; se falhar, a resposta é `503` e a chave que já estava em cache continua válida. Um `kid` conhecido com assinatura inválida **não** provoca nova consulta.
+- Consequência: tokens com `kid` aleatório amplificam requisições ao JWKS (uma por requisição), sem limitação de taxa na API. Não há mitigação nesta etapa (veja *Limitações*).
+- Falhas técnicas não são memorizadas: o JWKS é consultado de novo na requisição seguinte.
+
+**Timeouts do JWKS.** Antes desta etapa, o decoder usava o padrão do Spring Security (**30 s** de conexão e **30 s** de leitura). Agora o cliente HTTP do JWKS usa `2s`/`3s` por padrão (`OIDC_JWK_SET_CONNECT_TIMEOUT`, `OIDC_JWK_SET_READ_TIMEOUT`), validados na inicialização (de `1ms` a `10s`, nunca infinitos). O timeout de leitura é verificado por teste de comportamento (servidor bloqueado, `503` dentro do limite); o de conexão é verificado apenas pela configuração aplicada à fábrica de requisições. O `POST` público nunca consulta o JWKS e portanto não é afetado por esses timeouts.
+
 **Papéis (RBAC).** O conversor lê **exclusivamente** `resource_access["pre-hospitalar-api"].roles` e converte somente `CENTRAL` e `REGULADOR` para as authorities `ROLE_CENTRAL` e `ROLE_REGULADOR`. São ignorados: papéis de outros clients, `realm_access`, `roles`/`scope`/`groups` fora de `resource_access`, papéis administrativos, `EQUIPE`, `HOSPITAL`, valores desconhecidos e prefixos falsificados (`ROLE_CENTRAL` recebido como papel não é reconhecido). Uma estrutura inesperada (por exemplo, `resource_access` que não seja objeto ou `roles` com elemento que não seja texto) resulta em **nenhuma** authority, nunca em erro `500`. Não há hierarquia de papéis, e headers como `X-Role` e `X-User`, cookies e query strings **não** são fonte de autorização.
 
 **Política `acessoConsultaOcorrencias`** (`PoliticasDeAcesso`): exige identidade autenticada **e** `ROLE_CENTRAL` ou `ROLE_REGULADOR`. Administradores do Keycloak não recebem permissão automática. A política está pronta para uso futuro, mas **nenhuma rota de produção a utiliza**: a cadeia 2 continua `denyAll`, inclusive para `CENTRAL` e `REGULADOR`.
@@ -658,7 +686,9 @@ Tolerância temporal: 60 segundos por padrão (`OIDC_CLOCK_SKEW`), aplicada a `e
 - **MFA não comprovado.** `acr` é apenas comparado a um nível mínimo numérico configurável. Um `acr` aceito **não comprova MFA**: o Keycloak só o garante com mapeamento ACR→LoA e um fluxo de autenticação com condição de nível, nada disso existe no realm atual e nenhum fluxo real foi executado. A validação do fluxo real fica para a Etapa 5.
 - **Perfil do access token do Keycloak não verificado com token real**: `typ` JOSE `JWT` e `typ` de payload `Bearer` seguem o comportamento padrão esperado; `at+jwt` não é aceito.
 - RBAC **não** é isolamento por instituição, central ou unidade.
-- Sem validação criptográfica com chaves e JWKS reais (Etapa 4). Os testes usam configuração sintética e um `JwtDecoder` simulado para a política HTTP; os validadores são testados isoladamente e compostos com relógio fixo.
+- **Sem Keycloak real.** A assinatura, a seleção por `kid`, a rotação, o cache e as falhas do JWKS são verificados com chaves e um JWKS **sintéticos** (Etapa 4); a conferência de tokens emitidos pelo Keycloak e do fluxo de MFA fica para a Etapa 5. Os testes da política HTTP (`SegurancaHttpPoliticaTest`, `SegurancaRbacHttpTest`) continuam usando um `JwtDecoder` simulado.
+- Cache do JWKS: TTL de 5 minutos, sem revogação imediata de chave retirada, sem limitação de taxa para `kid` desconhecido e sem tolerância a indisponibilidade após a expiração do cache (veja a seção anterior).
+- O cliente HTTP do JWKS segue redirecionamentos e não limita o tamanho da resposta (comportamento padrão do cliente do Spring; o endpoint é configuração confiável).
 
 ## Limitações conhecidas
 
@@ -666,7 +696,7 @@ Tolerância temporal: 60 segundos por padrão (`OIDC_CLOCK_SKEW`), aplicada a `e
 - Não há idempotência: repetir o `POST` cria outra ocorrência.
 - Não há rate limiting nem HTTPS. O CORS é restritivo: nenhuma origem está autorizada (veja [Segurança HTTP da API](#segurança-http-da-api)).
 - O isolamento de rede depende de o endereço de escuta continuar em loopback: um override explícito de `SERVER_ADDRESS` ou `--server.address` para uma interface externa expõe a API (veja [Endereço de escuta HTTP](#endereço-de-escuta-http)).
-- O Resource Server JWT, a validação de claims e a conversão de papéis `CENTRAL`/`REGULADOR` estão implementados, mas nenhum endpoint de produção exige identidade ou papel (a política `acessoConsultaOcorrencias` não é aplicada a nenhuma rota). A validação criptográfica com um Keycloak real e o MFA não foram exercitados.
+- O Resource Server JWT, a validação de claims e a conversão de papéis `CENTRAL`/`REGULADOR` estão implementados, mas nenhum endpoint de produção exige identidade ou papel (a política `acessoConsultaOcorrencias` não é aplicada a nenhuma rota). A validação criptográfica foi exercitada somente com chaves e JWKS sintéticos; a integração com um Keycloak real e o MFA não foram exercitados.
 - Não há Row-Level Security (RLS) no PostgreSQL.
 - Não há integrações externas (SAMU, Bombeiros, hospitais).
 - Não há endpoint HTTP de consulta nem de listagem de ocorrências. A consulta individual e a listagem paginada existem apenas como contrato interno da aplicação, sem chamador de produção (veja [Consultas internas de ocorrências](#consultas-internas-de-ocorrências)).

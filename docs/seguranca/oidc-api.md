@@ -91,7 +91,7 @@ Client roles de `pre-hospitalar-api`: `CENTRAL` e `REGULADOR`.
 | --- | --- | --- |
 | Algoritmo | `RS256` (`defaultSignatureAlgorithm` do realm e atributos do client BFF) | Configurado, não testado |
 | Issuer | `http://<KEYCLOAK_HOSTNAME>:<KEYCLOAK_HOST_PORT>/realms/pre-hospitalar` (fixado via `KC_HOSTNAME`) | Não testado |
-| JWKS | Fornecido pelo Keycloak em `<issuer>/protocol/openid-connect/certs` | Não testado |
+| JWKS | Fornecido pelo Keycloak em `<issuer>/protocol/openid-connect/certs` | Não testado com Keycloak real; a API foi testada com JWKS sintético (Etapa 4) |
 | Audience | `pre-hospitalar-api`, por mapper **explícito** (`oidc-audience-mapper`) no client BFF, somente no access token | Configurado, não testado |
 | Papéis | Client roles da API em `resource_access` | Dependem do escopo padrão `roles` do Keycloak; não testado |
 | Duração do access token | 300 s (cinco minutos), no realm e no client BFF | Configurado, não testado |
@@ -205,7 +205,7 @@ docker compose --env-file infra/keycloak/.env -f infra/compose.oidc.yaml down
 - MFA obrigatório (ação obrigatória e/ou fluxo ACR/LoA) não definido.
 - Política de senha, eventos/auditoria e retenção não definidos.
 - Redirect URIs e segredo do BFF dependem da existência do frontend.
-- Os testes criptográficos com chaves e JWKS controlados pertencem à Etapa 4. A conferência dos claims `azp`, `typ`, `acr` e `resource_access` em tokens emitidos pelo Keycloak real pertence à Etapa 5.
+- Os testes criptográficos com chaves e JWKS controlados foram feitos na Etapa 4 (veja a seção correspondente). A conferência dos claims `azp`, `typ`, `acr` e `resource_access` em tokens emitidos pelo Keycloak real pertence à Etapa 5.
 - O MFA continua não validado (veja a seção anterior e a Etapa 3).
 
 ## Etapa 3 — claims JWT e RBAC
@@ -234,3 +234,28 @@ Valores a confirmar com um token real na Etapa 5 (**ainda não verificados**): `
 - RBAC **não** é isolamento por instituição, central ou unidade.
 - Nenhum endpoint `GET` foi criado, e não há auditoria de acessos.
 - Sem lista de revogação: um access token permanece válido até `exp` (300 s no realm).
+
+## Etapa 4 — validação criptográfica e resiliência do JWKS
+
+Verificada com o `NimbusJwtDecoder` e a configuração Spring de produção, JWTs `RS256` assinados por chaves RSA **sintéticas** (em memória) e um servidor JWKS local controlado (`127.0.0.1`, porta dinâmica, somente chaves públicas). **Nenhum Keycloak real foi usado.** Detalhes e tabela de resultados no `README.md`, seção *Validação criptográfica, cache e indisponibilidade do JWKS*.
+
+| Item | Estado |
+| --- | --- |
+| Assinatura `RS256`, seleção de chave por `kid`, rejeição de assinatura adulterada, payload alterado, chave não confiável, `HS256`, `none` e `RS384`/`RS512`/`PS256` | Testado (`401`) |
+| Claims fora da política (`iss`, `aud`, `exp`, `sub`, `iat`, `nbf`, `azp`, `typ`, `acr`) com assinatura válida | Testado (`401`) |
+| Papéis `CENTRAL`/`REGULADOR` pela cadeia real; token válido sem papel; headers de identidade falsificados | Testado (`204`/`403`) |
+| Rotação de chaves e cache | Testado por contagem de requisições ao JWKS; **TTL de 5 min não exercitado** |
+| Falhas do JWKS (HTTP 404/500/502/503, JSON inválido, conexão recusada, timeout) | Testado: `503` genérico, sem sessão, `no-store`, sem vazamento; token nunca aceito sem assinatura validada |
+| `POST /api/v1/ocorrencias` com JWKS indisponível, `Bearer` inválido ou sem token | Testado em HTTP real com PostgreSQL descartável: `201` e nenhuma requisição ao JWKS |
+| Timeouts do JWKS | `2s` de conexão e `3s` de leitura por padrão (antes: 30 s/30 s), configuráveis de `1ms` a `10s` |
+| Variáveis novas | `OIDC_JWK_SET_CONNECT_TIMEOUT` e `OIDC_JWK_SET_READ_TIMEOUT` (opcionais) |
+
+Mudança de comportamento em produção: falha técnica ao obter ou interpretar o JWKS passou a responder `503` (antes, a exceção era relançada pelo Spring Security e resultava em erro `500`).
+
+### Limites do cache e riscos desta etapa
+
+- Cache de chaves do Nimbus: TTL de 5 minutos, sem tolerância a indisponibilidade após a expiração. Chave retirada do JWKS **continua válida enquanto estiver no cache**: não é revogação imediata.
+- `kid` desconhecido força uma consulta ao JWKS por requisição, sem limitação de taxa. Mitigação (por exemplo, limitar a taxa de atualização) **não** foi implementada por não ter sido aprovada.
+- O cliente HTTP do JWKS segue redirecionamentos e não limita o tamanho da resposta.
+- O timeout de conexão não tem teste de comportamento (somente de configuração).
+- Ainda não verificado com um Keycloak real: formato real do JWKS (`alg`, `use`, múltiplas chaves), `kid` e claims dos tokens emitidos (Etapa 5).
