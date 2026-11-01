@@ -27,11 +27,11 @@ import org.testcontainers.containers.Container.ExecResult;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
-final class IdentidadeDescartavel implements AutoCloseable {
+public final class IdentidadeDescartavel implements AutoCloseable {
 
     static final String IMAGEM_POSTGRES = "postgres:17.11";
     static final String IMAGEM_KEYCLOAK = "quay.io/keycloak/keycloak:26.8.1";
-    static final String REALM = "pre-hospitalar";
+    public static final String REALM = "pre-hospitalar";
     static final String LOOPBACK = "127.0.0.1";
     static final int PORTA_KEYCLOAK = 8080;
     static final int PORTA_POSTGRES = 5432;
@@ -62,7 +62,7 @@ final class IdentidadeDescartavel implements AutoCloseable {
     private GenericContainer<?> keycloak;
     private boolean loginAdministrativoFeito;
 
-    static IdentidadeDescartavel iniciar() {
+    public static IdentidadeDescartavel iniciar() {
         IdentidadeDescartavel identidade = new IdentidadeDescartavel();
         try {
             identidade.subir();
@@ -107,15 +107,15 @@ final class IdentidadeDescartavel implements AutoCloseable {
         return portaKeycloak;
     }
 
-    String issuerEsperado() {
+    public String issuerEsperado() {
         return "http://localhost:" + portaKeycloak + "/realms/" + REALM;
     }
 
-    String urlPublica(String caminho) {
+    public String urlPublica(String caminho) {
         return "http://" + LOOPBACK + ":" + portaKeycloak + caminho;
     }
 
-    String kcadm(String... argumentos) {
+    public String kcadm(String... argumentos) {
         autenticarAdministrador();
         String[] comando = new String[argumentos.length + 1];
         comando[0] = KCADM;
