@@ -35,11 +35,13 @@ Projeto em desenvolvimento como artefato computacional de Trabalho de Conclusão
 
 **Também implementado, como contrato interno:** consulta individual e listagem paginada de ocorrências com persistência JPA (`ConsultarOcorrenciaUseCase` e `ListarOcorrenciasUseCase`), descritas em [Consultas internas de ocorrências](#consultas-internas-de-ocorrências) e no [contrato interno](docs/contratos/consulta-ocorrencias-interna.md). Elas são internas à aplicação: **não há endpoint HTTP `GET`**, nem autenticação, autorização ou isolamento por instituição.
 
+**Também implementado e validado somente em ambiente de testes:** a segurança OIDC/JWT da API (Resource Server, validação de claims e conversão de papéis `CENTRAL` e `REGULADOR`), exercitada com tokens reais de um Keycloak 26.8.1 descartável (Testcontainers), conforme [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak) e a [documentação OIDC](docs/seguranca/oidc-api.md). Nenhum Keycloak está implantado em produção, nenhuma rota profissional de produção exige identidade ou papel, e **MFA não está implementado nem validado**.
+
 **Protótipo local:** a API é um protótipo acadêmico, destinado à execução local em loopback (`127.0.0.1`). Não é um serviço de emergência, não é publicada e não substitui os números 192 (SAMU) e 193 (Bombeiros). O status `RECEBIDA` indica apenas o registro técnico da ocorrência neste sistema, e não atendimento confirmado.
 
-**Não implementado:** endpoints HTTP de consulta e de listagem de ocorrências, atualização e exclusão de ocorrências, autenticação, autorização e frontend. O único endpoint de negócio é o `POST`. Não existe interface web nem PWA concluída. Também não existem endpoint nem persistência para o relato estruturado.
+**Não implementado:** endpoints HTTP de consulta e de listagem de ocorrências, atualização e exclusão de ocorrências, fluxo profissional de autenticação (login), MFA, autorização aplicada a rotas de produção e frontend. O único endpoint de negócio é o `POST`. Não existe interface web nem PWA concluída. Também não existem endpoint nem persistência para o relato estruturado.
 
-Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticação ou autorização. Veja [Limitações conhecidas](#limitações-conhecidas).
+Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticação ou autorização em rotas de produção. Veja [Limitações conhecidas](#limitações-conhecidas).
 
 ## Estrutura atual
 
@@ -60,6 +62,7 @@ Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticaç�
 - Flyway.
 - Testcontainers.
 - JUnit Jupiter.
+- Keycloak 26.8.1 e PostgreSQL 17.11 de identidade, em containers descartáveis, **somente** nos testes de integração de segurança.
 
 ## Arquitetura
 
@@ -442,6 +445,7 @@ Os dois casos de uso são `@Transactional(readOnly = true)`. Foram verificados p
 | --- | --- | --- |
 | Desenvolvimento local | PostgreSQL 17 no Docker Compose, com volume persistente, acessível em `127.0.0.1:5433` | Flyway habilitado na aplicação. Credenciais por variáveis de ambiente. |
 | Testes | PostgreSQL 17 descartável criado pelo Testcontainers | Sem reutilização, porta dinâmica em `127.0.0.1`. Não usa o Compose nem o banco de desenvolvimento. |
+| Testes de identidade | PostgreSQL 17.11 e Keycloak 26.8.1 descartáveis, criados pelo Testcontainers | Rede dedicada, dados do PostgreSQL em `tmpfs`, porta do Keycloak dinâmica em `127.0.0.1`. Usuários, credenciais e habilitações temporárias existem somente durante os testes. Não usam o `infra/compose.oidc.yaml`. |
 | Produção | — | Não documentada nem validada no escopo do projeto. O projeto não afirma disponibilidade, homologação ou prontidão para produção. |
 
 Os testes nunca devem apontar para o banco persistente do Compose. A `TestcontainersConfiguration` impede isso: antes de o Flyway executar qualquer migration, ela confere a imagem, a ausência de reutilização, a porta dinâmica (rejeitando 5432 e 5433), o binding em `127.0.0.1` e a identidade do servidor (database, usuário, hostname igual ao do container e PostgreSQL 17). Se alguma verificação falhar, a inicialização é interrompida.
@@ -449,7 +453,7 @@ Os testes nunca devem apontar para o banco persistente do Compose. A `Testcontai
 ## Requisitos locais
 
 - JDK 25, com `JAVA_HOME` e `PATH` configurados.
-- Docker ativo e acessível ao usuário.
+- Docker ativo e acessível ao usuário. Os testes de identidade exigem, no daemon utilizado pelo Testcontainers, as imagens `postgres:17.11` e `quay.io/keycloak/keycloak:26.8.1` já disponíveis (veja [Testes e build](#testes-e-build)).
 - Docker Compose.
 - Porta `5433` disponível para o PostgreSQL de desenvolvimento.
 - Porta `8080` disponível para a API.
@@ -580,7 +584,18 @@ JAVA_HOME=/usr/lib/jvm/java-25-openjdk \
 ./backend/mvnw -f backend/pom.xml clean verify
 ```
 
-O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a variável já aponta para o JDK 25, o prefixo é dispensável. O Docker é pré-requisito, porque os testes de integração usam Testcontainers. Não é necessário iniciar o Compose nem fornecer as credenciais do banco de desenvolvimento. A primeira execução pode baixar imagens Docker.
+O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a variável já aponta para o JDK 25, o prefixo é dispensável. O Docker é pré-requisito, porque os testes de integração usam Testcontainers. Não é necessário iniciar o Compose nem fornecer as credenciais do banco de desenvolvimento. A primeira execução pode baixar as imagens do PostgreSQL de teste, **mas não as de identidade**: os testes com Keycloak real (veja abaixo) exigem que `postgres:17.11` e `quay.io/keycloak/keycloak:26.8.1` já existam no daemon utilizado e falham com mensagem explícita se estiverem ausentes.
+
+**Seleção do daemon Docker (ambiente local usado).** O ambiente local possui Docker Desktop e um daemon Docker nativo, e as imagens necessárias estavam no Docker Desktop. A execução completa dos testes de integração usou:
+
+```bash
+DOCKER_HOST="unix://${HOME}/.docker/desktop/docker.sock" \
+    ./backend/mvnw -f backend/pom.xml clean verify
+```
+
+`DOCKER_HOST` apenas seleciona o daemon utilizado pelo Testcontainers. O caminho do socket do Docker Desktop é específico desse ambiente e **não** é requisito do projeto: basta um daemon acessível com as imagens necessárias. Nenhuma alteração global de Docker ou de Testcontainers foi necessária, e os recursos de identidade criados pelos testes são descartáveis.
+
+Resultado informado para o commit `99e17ef`, **não reexecutado** na atualização desta documentação: 1.394 testes, sem falhas, erros ou testes ignorados, e `BUILD SUCCESS` (1.374 antes da Etapa 5B, mais 20 testes novos).
 
 ### Tipos de teste
 
@@ -598,6 +613,11 @@ O caminho de `JAVA_HOME` acima é um exemplo e varia conforme o sistema; se a va
 - RBAC HTTP (`SegurancaRbacHttpTest`): `@WebMvcTest` com as cadeias reais e `JwtDecoder` simulado, mais um endpoint **exclusivo de teste** (`POST /__test__/acesso-profissional`, `204`, sem dados nem banco), definido em `src/test` com cadeia própria que aplica `acessoConsultaOcorrencias`. Ele valida a integração autenticação → authorities → política, **não** a autorização de um `GET` real de ocorrências, e não existe em produção.
 - Validadores de claims e conversor de papéis: testes unitários por validador, composição com relógio fixo e verificação de que o `JwtDecoder` usa a composição.
 - Validação criptográfica (`SegurancaJwtCriptograficoHttpTest`, `SegurancaJwksRotacaoHttpTest` e `SegurancaJwksIndisponibilidadeHttpTest`): `@WebMvcTest` com as cadeias reais, o `NimbusJwtDecoder` de produção (sem simulação), os validadores e o conversor reais, JWTs `RS256` assinados com chaves RSA sintéticas geradas em memória e um servidor JWKS local controlado (`com.sun.net.httpserver.HttpServer` em `127.0.0.1`, porta dinâmica, somente chaves públicas, sem Keycloak). Cobrem seleção de chave por `kid`, assinatura adulterada, payload alterado, chave não confiável, `HS256`, `none`, algoritmos RSA não permitidos, claims incompatíveis, `403` por falta de papel, headers de identidade falsificados, rotação de chaves, comportamento do cache, falhas do JWKS e timeouts. Cada teste de rotação e de indisponibilidade usa um contexto novo, porque o cache de chaves vive dentro do decoder.
+
+**Testes com Keycloak real descartável** (Testcontainers; veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)):
+
+- Infraestrutura de identidade (`KeycloakRealmImportacaoRealTest`, Etapa 5A, 17 testes): Keycloak 26.8.1 e PostgreSQL 17.11 em containers descartáveis, importação do realm versionado, consulta somente leitura da configuração resultante, Discovery, JWKS e remoção dos recursos ao final.
+- Tokens reais e API (`SegurancaTokensReaisKeycloakHttpTest`, Etapa 5B, 20 testes): Authorization Code com PKCE `S256`, usuários sintéticos, validação do access token pelo `NimbusJwtDecoder` e pelos validadores de produção, e `204`/`403`/`401` no endpoint exclusivo de teste, com MockMvc.
 
 **Testes de integração com Spring e PostgreSQL descartável**, com contexto completo da aplicação (`@SpringBootTest`) e banco real criado pelo Testcontainers:
 
@@ -683,12 +703,39 @@ Como a falha técnica é distinguida: o `JwtDecoder` lança `BadJwtException` pa
 
 **Limitações desta etapa:**
 
-- **MFA não comprovado.** `acr` é apenas comparado a um nível mínimo numérico configurável. Um `acr` aceito **não comprova MFA**: o Keycloak só o garante com mapeamento ACR→LoA e um fluxo de autenticação com condição de nível, nada disso existe no realm atual e nenhum fluxo real foi executado. A validação do fluxo real fica para a Etapa 5.
-- **Perfil do access token do Keycloak não verificado com token real**: `typ` JOSE `JWT` e `typ` de payload `Bearer` seguem o comportamento padrão esperado; `at+jwt` não é aceito.
+- **MFA não comprovado.** `acr` é apenas comparado a um nível mínimo numérico configurável. Um `acr` aceito **não comprova MFA**: o Keycloak só o garante com mapeamento ACR→LoA e um fluxo de autenticação com condição de nível, e nada disso existe no realm atual. A autenticação apenas com senha produziu `acr=1` com um token real, aceito pela política `minimum-acr=1` usada nos testes. O MFA obrigatório não está implementado nem validado e fica **pendente** para a Etapa 5C.
+- **Perfil do access token do Keycloak:** `typ` JOSE `JWT` e `typ` de payload `Bearer` foram observados em um token real (Etapa 5B); `at+jwt` não é aceito.
 - RBAC **não** é isolamento por instituição, central ou unidade.
-- **Sem Keycloak real.** A assinatura, a seleção por `kid`, a rotação, o cache e as falhas do JWKS são verificados com chaves e um JWKS **sintéticos** (Etapa 4); a conferência de tokens emitidos pelo Keycloak e do fluxo de MFA fica para a Etapa 5. Os testes da política HTTP (`SegurancaHttpPoliticaTest`, `SegurancaRbacHttpTest`) continuam usando um `JwtDecoder` simulado.
+- **Keycloak real somente em testes.** A assinatura, a seleção por `kid`, a rotação, o cache e as falhas do JWKS são verificados com chaves e um JWKS **sintéticos** (Etapa 4); tokens emitidos por um Keycloak real foram validados na Etapa 5B (veja a seção seguinte). Os testes da política HTTP (`SegurancaHttpPoliticaTest`, `SegurancaRbacHttpTest`) continuam usando um `JwtDecoder` simulado.
 - Cache do JWKS: TTL de 5 minutos, sem revogação imediata de chave retirada, sem limitação de taxa para `kid` desconhecido e sem tolerância a indisponibilidade após a expiração do cache (veja a seção anterior).
 - O cliente HTTP do JWKS segue redirecionamentos e não limita o tamanho da resposta (comportamento padrão do cliente do Spring; o endpoint é configuração confiável).
+
+### Integração com tokens reais do Keycloak
+
+Etapas 5A e 5B, **somente em testes**, com Keycloak 26.8.1 e PostgreSQL 17.11 de identidade descartáveis (Testcontainers). Detalhes, claims e limites em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md).
+
+- **Etapa 5A (17 testes):** importação real do realm versionado `pre-hospitalar`; clients `pre-hospitalar-api` e `pre-hospitalar-bff`; roles `CENTRAL` e `REGULADOR`; nenhum usuário nem grupo no realm importado; autorregistro desabilitado; OIDC Discovery e JWKS (somente chaves públicas, uma chave de assinatura `RS256`); isolamento e remoção dos containers e da rede. A configuração do realm é consultada somente para leitura.
+- **Etapa 5B (20 testes):** Authorization Code com PKCE `S256` e usuários sintéticos produzem access tokens reais, validados pelo `NimbusJwtDecoder` e pelos validadores de produção. Os papéis de `resource_access.pre-hospitalar-api.roles` são convertidos em authorities. No endpoint **exclusivo de teste**: token válido com `CENTRAL` → `204`; token válido sem papel autorizado → `403`; token ausente, adulterado ou malformado → `401`. O Keycloak rejeitou Direct Access Grants e Client Credentials no client BFF e autorizações sem PKCE `S256` válido.
+
+| Claim ou propriedade | Resultado observado |
+| --- | --- |
+| Algoritmo | `RS256` |
+| Header `typ` | `JWT` |
+| Payload `typ` | `Bearer` |
+| Audience | `pre-hospitalar-api` |
+| Authorized party | `pre-hospitalar-bff` |
+| Tempo de vida do token | 300 segundos |
+| ACR após autenticação por senha | `"1"` |
+| Roles | `resource_access.pre-hospitalar-api.roles` |
+
+Valores dinâmicos dos testes (porta, `sub`, usuários e segredos sintéticos) não são configuração permanente. A configuração temporária feita pela Etapa 5B (client BFF habilitado, redirect URI de teste, segredo, usuários e papel) existe **apenas** no Keycloak descartável: o client BFF permanece **desabilitado** no realm versionado.
+
+**Contratos e limites preservados:**
+
+- `POST /api/v1/ocorrencias` permanece **público**, e a indisponibilidade do JWKS não impede o registro.
+- As demais rotas profissionais de produção permanecem bloqueadas (`denyAll`); a rota autorizada nos testes não é uma rota operacional, e **nenhum endpoint `GET` profissional foi publicado**.
+- `acr=1` **não comprova MFA**; os profissionais **não** estão protegidos por MFA, e a política `minimum-acr=1` aceita esse nível. A Etapa 5C é a responsável por configurar e comprovar TOTP obrigatório e a associação entre ACR/LoA e o segundo fator.
+- A aplicação ainda **não** possui fluxo profissional completo pronto para produção: não há login profissional nem BFF.
 
 ## Limitações conhecidas
 
@@ -696,7 +743,7 @@ Como a falha técnica é distinguida: o `JwtDecoder` lança `BadJwtException` pa
 - Não há idempotência: repetir o `POST` cria outra ocorrência.
 - Não há rate limiting nem HTTPS. O CORS é restritivo: nenhuma origem está autorizada (veja [Segurança HTTP da API](#segurança-http-da-api)).
 - O isolamento de rede depende de o endereço de escuta continuar em loopback: um override explícito de `SERVER_ADDRESS` ou `--server.address` para uma interface externa expõe a API (veja [Endereço de escuta HTTP](#endereço-de-escuta-http)).
-- O Resource Server JWT, a validação de claims e a conversão de papéis `CENTRAL`/`REGULADOR` estão implementados, mas nenhum endpoint de produção exige identidade ou papel (a política `acessoConsultaOcorrencias` não é aplicada a nenhuma rota). A validação criptográfica foi exercitada somente com chaves e JWKS sintéticos; a integração com um Keycloak real e o MFA não foram exercitados.
+- O Resource Server JWT, a validação de claims e a conversão de papéis `CENTRAL`/`REGULADOR` estão implementados, mas nenhum endpoint de produção exige identidade ou papel (a política `acessoConsultaOcorrencias` não é aplicada a nenhuma rota). A validação criptográfica foi exercitada com chaves e JWKS sintéticos (Etapa 4) e a integração com tokens de um Keycloak real foi exercitada somente em testes (Etapas 5A e 5B, veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)). O MFA **não** foi implementado nem validado (Etapa 5C pendente).
 - Não há Row-Level Security (RLS) no PostgreSQL.
 - Não há integrações externas (SAMU, Bombeiros, hospitais).
 - Não há endpoint HTTP de consulta nem de listagem de ocorrências. A consulta individual e a listagem paginada existem apenas como contrato interno da aplicação, sem chamador de produção (veja [Consultas internas de ocorrências](#consultas-internas-de-ocorrências)).
@@ -723,6 +770,6 @@ Proteções existentes:
 
 O que **não** existe: autorização por perfil aplicada às rotas de produção, RLS, rate limiting, HTTPS e controle de acesso aos dados. O endpoint de registro é público (sem credencial) e deve ser usado apenas localmente, em loopback.
 
-Sobre as consultas internas: elas **não** são expostas por HTTP e não há autorização nem isolamento por instituição. Nenhum dado de saúde deve ser exposto publicamente pela futura API. O Resource Server JWT, a validação de claims e o conversor de papéis estão implementados (veja [Segurança HTTP da API](#segurança-http-da-api)), mas o RBAC ainda não protege nenhuma rota de produção, e a validação com um Keycloak real e o frontend Next.js (BFF com cookies seguros) **não existem hoje**.
+Sobre as consultas internas: elas **não** são expostas por HTTP e não há autorização nem isolamento por instituição. Nenhum dado de saúde deve ser exposto publicamente pela futura API. O Resource Server JWT, a validação de claims e o conversor de papéis estão implementados (veja [Segurança HTTP da API](#segurança-http-da-api)), mas o RBAC ainda não protege nenhuma rota de produção. A validação com um Keycloak real existe somente em testes (veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)), e o MFA e o frontend Next.js (BFF com cookies seguros) **não existem hoje**.
 
 Esta versão não está pronta para processar informações reais de forma pública e não afirma conformidade integral com a LGPD. Use somente dados fictícios ou anonimizados, e não versione segredos nem dados de pacientes.
