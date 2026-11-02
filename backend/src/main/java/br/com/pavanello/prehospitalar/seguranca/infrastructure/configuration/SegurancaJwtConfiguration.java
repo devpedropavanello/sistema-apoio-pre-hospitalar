@@ -15,6 +15,7 @@ import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
 import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.validation.Validator;
 import org.springframework.web.client.RestOperations;
 import org.springframework.web.client.RestTemplate;
 
@@ -23,6 +24,11 @@ import org.springframework.web.client.RestTemplate;
 public class SegurancaJwtConfiguration {
 
     private static final String CLIENT_DA_API = "pre-hospitalar-api";
+
+    @Bean(EnableConfigurationProperties.VALIDATOR_BEAN_NAME)
+    static Validator validadorDePropriedadesOperacionais() {
+        return new PisoDeAcrOperacionalValidator();
+    }
 
     @Bean
     JwtDecoder jwtDecoder(

@@ -8,6 +8,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -39,7 +40,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
@@ -66,7 +70,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({
         SegurancaHttpConfiguration.class,
         SegurancaAcessoProfissionalTestConfiguration.class,
-        SegurancaVariantesDePoliticaTestConfiguration.class})
+        SegurancaVariantesDePoliticaTestConfiguration.class,
+        SegurancaTokensReaisKeycloakHttpTest.DecoderSinteticoDeNivelUmDeTeste.class})
 class SegurancaTokensReaisKeycloakHttpTest {
 
     private static final Logger LOG = LoggerFactory.getLogger(SegurancaTokensReaisKeycloakHttpTest.class);
@@ -77,6 +82,7 @@ class SegurancaTokensReaisKeycloakHttpTest {
     private static final String CLIENT_BFF = "pre-hospitalar-bff";
     private static final String REDIRECT_URI_DE_TESTE = "http://127.0.0.1:1/callback-de-teste";
     private static final String ROTA = SegurancaAcessoProfissionalTestConfiguration.ROTA;
+    private static final int NIVEL_ACR_SINTETICO = 1;
     private static final String INVALID_TOKEN = "Bearer error=\"invalid_token\"";
 
     private static final IdentidadeDescartavel IDENTIDADE = IdentidadeDescartavel.iniciar();
@@ -108,7 +114,23 @@ class SegurancaTokensReaisKeycloakHttpTest {
                 () -> IDENTIDADE.urlPublica("/realms/" + REALM + "/protocol/openid-connect/certs"));
         registro.add("app.security.jwt.audiences", () -> CLIENT_API);
         registro.add("app.security.jwt.authorized-party", () -> CLIENT_BFF);
-        registro.add("app.security.jwt.minimum-acr", () -> "1");
+        registro.add("app.security.jwt.minimum-acr", () -> "2");
+        registro.add(SegurancaVariantesDePoliticaTestConfiguration.PROPRIEDADE_NIVEL_BASE_SINTETICO,
+                () -> String.valueOf(NIVEL_ACR_SINTETICO));
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class DecoderSinteticoDeNivelUmDeTeste {
+
+        @Bean
+        @Primary
+        JwtDecoder decoderSinteticoDeNivelUm(SegurancaJwtProperties operacional, SegurancaJwksProperties jwks) {
+            SegurancaJwtProperties politica = new SegurancaJwtProperties(
+                    operacional.issuerUri(), operacional.jwkSetUri(), operacional.audiences(),
+                    operacional.authorizedParty(), NIVEL_ACR_SINTETICO, operacional.clockSkew());
+            return new SegurancaJwtConfiguration().jwtDecoder(
+                    politica, jwks, SegurancaJwtConfiguration.validadorDeAccessToken(politica, Clock.systemUTC()));
+        }
     }
 
     @BeforeAll
@@ -253,7 +275,7 @@ class SegurancaTokensReaisKeycloakHttpTest {
         String acr = claims.getStringClaim("acr");
         assertNotNull(acr);
         assertTrue(acr.matches("[0-9]{1,9}"));
-        assertTrue(Integer.parseInt(acr) >= politica.minimumAcr());
+        assertTrue(Integer.parseInt(acr) >= NIVEL_ACR_SINTETICO);
 
         LOG.info("Token real observado: alg={} typ(header)={} kid=presente iss={} aud={} azp={} typ(payload)={} "
                         + "acr={} nbf={} ttl={}s roles({})={} claims={}",

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
 import org.springframework.boot.test.context.assertj.AssertableApplicationContext;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -47,7 +48,7 @@ class SegurancaJwtConfigurationTest {
     private static final String ISSUER = "https://emissor.teste.invalid/realms/sintetico";
     private static final String JWKS = "https://emissor.teste.invalid/realms/sintetico/protocol/openid-connect/certs";
     private static final String AZP = "app.security.jwt.authorized-party=cliente-sintetico";
-    private static final String ACR = "app.security.jwt.minimum-acr=1";
+    private static final String ACR = "app.security.jwt.minimum-acr=2";
     private static final String SEGREDO_SINTETICO = "segredo-sintetico-somente-para-teste-0123456789";
 
     private final ApplicationContextRunner executor = new ApplicationContextRunner()
@@ -74,6 +75,7 @@ class SegurancaJwtConfigurationTest {
             assertFalse(validador.validate(JwtsSinteticos.valido()
                     .issuer(ISSUER)
                     .claim("azp", "cliente-sintetico")
+                    .claim("acr", "2")
                     .issuedAt(Instant.now().minusSeconds(10))
                     .expiresAt(Instant.now().plusSeconds(290))
                     .build()).hasErrors());
@@ -108,6 +110,55 @@ class SegurancaJwtConfigurationTest {
                 .run(contexto -> assertEquals(
                         List.of("api-a", "api-b"),
                         contexto.getBean(SegurancaJwtProperties.class).audiences()));
+    }
+
+    @ParameterizedTest(name = "minimum-acr operacional abaixo do piso: {0}")
+    @ValueSource(strings = {"1", "0", "-1", "alto", "2.5", "99999999999"})
+    void falhaNaInicializacaoQuandoMinimumAcrOperacionalEstaAbaixoDoPiso(String valor) {
+        executor.withPropertyValues(
+                        "app.security.jwt.issuer-uri=" + ISSUER,
+                        "app.security.jwt.jwk-set-uri=" + JWKS,
+                        "app.security.jwt.audiences=api-sintetica",
+                        AZP,
+                        "app.security.jwt.minimum-acr=" + valor)
+                .run(contexto -> {
+                    assertNotNull(contexto.getStartupFailure());
+                    assertTrue(causas(contexto.getStartupFailure()).contains("minimum-acr")
+                            || causas(contexto.getStartupFailure()).contains("minimumAcr"),
+                            causas(contexto.getStartupFailure()));
+                });
+    }
+
+    @ParameterizedTest(name = "minimum-acr operacional aceito: {0}")
+    @ValueSource(ints = {2, 3})
+    void iniciaQuandoMinimumAcrOperacionalAtendeOPiso(int valor) {
+        executor.withPropertyValues(
+                        "app.security.jwt.issuer-uri=" + ISSUER,
+                        "app.security.jwt.jwk-set-uri=" + JWKS,
+                        "app.security.jwt.audiences=api-sintetica",
+                        AZP,
+                        "app.security.jwt.minimum-acr=" + valor)
+                .run(contexto -> {
+                    assertNull(contexto.getStartupFailure());
+                    assertEquals(valor, contexto.getBean(SegurancaJwtProperties.class).minimumAcr());
+                });
+    }
+
+    @Test
+    void mensagemDeFalhaComMinimumAcrUmIndicaAPropriedadeEOPiso() {
+        executor.withPropertyValues(
+                        "app.security.jwt.issuer-uri=" + ISSUER,
+                        "app.security.jwt.jwk-set-uri=" + JWKS,
+                        "app.security.jwt.audiences=api-sintetica",
+                        AZP,
+                        "app.security.jwt.minimum-acr=1")
+                .run(contexto -> {
+                    assertNotNull(contexto.getStartupFailure());
+                    assertTrue(causas(contexto.getStartupFailure())
+                            .contains("app.security.jwt.minimum-acr"), causas(contexto.getStartupFailure()));
+                    assertTrue(causas(contexto.getStartupFailure()).contains("maior ou igual a 2"),
+                            causas(contexto.getStartupFailure()));
+                });
     }
 
     @ParameterizedTest(name = "{0}")
