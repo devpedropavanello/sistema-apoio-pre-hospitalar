@@ -31,7 +31,7 @@ final class JwtsAssinados {
                 .audience(JwtsSinteticos.AUDIENCIA)
                 .claim("azp", JwtsSinteticos.AZP)
                 .claim("typ", "Bearer")
-                .claim("acr", "1")
+                .claim("acr", "2")
                 .issueTime(Date.from(agora.minusSeconds(10)))
                 .expirationTime(Date.from(agora.plusSeconds(290)));
     }

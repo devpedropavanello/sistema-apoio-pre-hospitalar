@@ -218,6 +218,8 @@ class SegurancaJwtCriptograficoHttpTest {
                         JwtsAssinados.claimsValidasComPapeis("CENTRAL").claim("typ", "ID")),
                 claim("typ do payload ausente", JwtsAssinados.claimsValidasComPapeis("CENTRAL").claim("typ", null)),
                 claim("acr abaixo do mínimo", JwtsAssinados.claimsValidasComPapeis("CENTRAL").claim("acr", "0")),
+                claim("acr nível 1 de autenticação somente com senha",
+                        JwtsAssinados.claimsValidasComPapeis("CENTRAL").claim("acr", "1")),
                 claim("acr ausente", JwtsAssinados.claimsValidasComPapeis("CENTRAL").claim("acr", null)),
                 claim("acr não numérico", JwtsAssinados.claimsValidasComPapeis("CENTRAL").claim("acr", "alto")),
                 Arguments.of("typ do cabeçalho diferente de JWT",

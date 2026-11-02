@@ -118,6 +118,7 @@ class SegurancaTokensReaisKeycloakHttpTest {
                 "-s", "enabled=true",
                 "-s", "redirectUris[0]=" + REDIRECT_URI_DE_TESTE,
                 "-s", "secret=" + SEGREDO_DO_CLIENT);
+        reduzirNivelMinimoDeAcrDoBffParaUmParaDemonstrarLoginSomenteComSenha(idBff);
 
         idCentral = criarUsuarioSintetico("central.sintetico", SENHA_CENTRAL);
         criarUsuarioSintetico("sem.papel.sintetico", SENHA_SEM_PAPEL);
@@ -357,6 +358,10 @@ class SegurancaTokensReaisKeycloakHttpTest {
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .header("Authorization", "Basic " + basico)
                 .POST(HttpRequest.BodyPublishers.ofString(corpo)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static void reduzirNivelMinimoDeAcrDoBffParaUmParaDemonstrarLoginSomenteComSenha(String idBff) {
+        IDENTIDADE.kcadm("update", "clients/" + idBff, "-r", REALM, "-s", "attributes.\"minimum.acr.value\"=1");
     }
 
     private static String criarUsuarioSintetico(String usuario, String senha) {

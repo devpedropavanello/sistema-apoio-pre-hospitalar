@@ -231,6 +231,81 @@ class KeycloakRealmImportacaoRealTest {
     }
 
     @Test
+    void realmUsaFluxoBrowserComSenhaNoNivelUmETotpObrigatorioNoNivelDois() {
+        assertEquals("browser-mfa", JsonPath.read(identidade.kcadm("get", "realms/" + REALM), "$.browserFlow"));
+
+        String json = identidade.kcadm("get", "authentication/flows/browser-mfa/executions", "-r", REALM);
+        List<Map<String, Object>> passos = JsonPath.read(json, "$");
+        List<String> sequencia = passos.stream()
+                .map(passo -> passo.get("level") + ":" + passo.get("requirement") + ":"
+                        + (Boolean.TRUE.equals(passo.get("authenticationFlow"))
+                                ? "fluxo " + passo.get("displayName")
+                                : passo.get("providerId")))
+                .toList();
+        assertEquals(List.of(
+                "0:ALTERNATIVE:auth-cookie",
+                "0:ALTERNATIVE:fluxo browser-mfa-forms",
+                "1:CONDITIONAL:fluxo browser-mfa-nivel1",
+                "2:REQUIRED:conditional-level-of-authentication",
+                "2:REQUIRED:auth-username-password-form",
+                "1:CONDITIONAL:fluxo browser-mfa-nivel2",
+                "2:REQUIRED:conditional-level-of-authentication",
+                "2:REQUIRED:auth-otp-form"), sequencia);
+    }
+
+    @Test
+    void condicoesDeNivelDoFluxoBrowserMapeiamSenhaParaNivelUmEOtpParaNivelDois() {
+        String json = identidade.kcadm("get", "authentication/flows/browser-mfa/executions", "-r", REALM);
+        List<String> idsDasConfiguracoes = JsonPath.read(json,
+                "$[?(@.providerId == 'conditional-level-of-authentication')].authenticationConfig");
+
+        assertEquals(2, idsDasConfiguracoes.size());
+        List<String> niveis = idsDasConfiguracoes.stream()
+                .map(id -> (String) JsonPath.read(
+                        identidade.kcadm("get", "authentication/config/" + id, "-r", REALM),
+                        "$.config['loa-condition-level']"))
+                .toList();
+        assertEquals(List.of("1", "2"), niveis);
+    }
+
+    @Test
+    void politicaOtpDoRealmContinuaTotpDeSeisDigitosEmJanelaDeTrintaSegundos() {
+        String json = identidade.kcadm("get", "realms/" + REALM);
+
+        assertEquals("totp", JsonPath.read(json, "$.otpPolicyType"));
+        assertEquals("HmacSHA1", JsonPath.read(json, "$.otpPolicyAlgorithm"));
+        assertEquals(6, (int) JsonPath.read(json, "$.otpPolicyDigits"));
+        assertEquals(30, (int) JsonPath.read(json, "$.otpPolicyPeriod"));
+        assertEquals(1, (int) JsonPath.read(json, "$.otpPolicyLookAheadWindow"));
+    }
+
+    @Test
+    void clientDoBffExigeNivelMinimoDeAutenticacaoDoisEContinuaDesabilitado() {
+        String json = cliente("pre-hospitalar-bff");
+
+        assertEquals("2", JsonPath.read(json, "$.attributes['minimum.acr.value']"));
+        assertEquals(Boolean.FALSE, JsonPath.read(json, "$.enabled"));
+    }
+
+    @Test
+    void claimAcrVemDoMapeadorNativoDoKeycloakENenhumMapeadorFixoDefineAcr() {
+        String bff = cliente("pre-hospitalar-bff");
+        List<String> escopos = JsonPath.read(bff, "$.defaultClientScopes");
+        assertTrue(escopos.contains("acr"));
+        List<Map<String, Object>> mapeadoresFixosDoBff = JsonPath.read(bff,
+                "$.protocolMappers[?(@.protocolMapper != 'oidc-audience-mapper')]");
+        assertTrue(mapeadoresFixosDoBff.isEmpty(), "O client BFF não deve definir outros mapeadores");
+
+        String escoposDoRealm = identidade.kcadm("get", "client-scopes", "-r", REALM);
+        List<String> idsDoEscopoAcr = JsonPath.read(escoposDoRealm, "$[?(@.name == 'acr')].id");
+        assertEquals(1, idsDoEscopoAcr.size());
+        String mapeadores = identidade.kcadm("get",
+                "client-scopes/" + idsDoEscopoAcr.get(0) + "/protocol-mappers/models", "-r", REALM);
+        assertEquals(List.of("oidc-acr-mapper"), JsonPath.read(mapeadores, "$[*].protocolMapper"));
+        assertEquals("true", JsonPath.read(mapeadores, "$[0].config['access.token.claim']"));
+    }
+
+    @Test
     void realmNaoTemUsuariosGruposNemPapeisAtribuidosPorPadrao() {
         assertEquals(0, tamanho(identidade.kcadm("get", "users", "-r", REALM)), "Realm não deve ter usuários");
         assertEquals(0, tamanho(identidade.kcadm("get", "groups", "-r", REALM)), "Realm não deve ter grupos");

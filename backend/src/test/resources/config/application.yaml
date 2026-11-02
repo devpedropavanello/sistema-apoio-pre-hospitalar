@@ -5,5 +5,5 @@ app:
       jwk-set-uri: https://emissor.teste.invalid/realms/sintetico/protocol/openid-connect/certs
       audiences: api-sintetica
       authorized-party: cliente-sintetico
-      minimum-acr: 1
+      minimum-acr: 2
       clock-skew: 60s

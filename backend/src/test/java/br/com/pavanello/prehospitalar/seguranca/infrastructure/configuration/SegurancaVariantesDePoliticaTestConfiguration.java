@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 class SegurancaVariantesDePoliticaTestConfiguration {
 
     static final String PREFIXO = "/__test__/variante/";
+    static final String CLIENT_SEM_EXIGENCIA_DE_ACR = "cliente-loa1-teste";
 
     @Bean
     @Order(-2)
@@ -73,6 +74,30 @@ class SegurancaVariantesDePoliticaTestConfiguration {
                 base.issuerUri(), base.jwkSetUri(), base.audiences(), base.authorizedParty(),
                 base.minimumAcr() + 1, base.clockSkew());
         return cadeia(http, "acr-minimo-maior", politica, jwks, conversor, Clock.systemUTC());
+    }
+
+    @Bean
+    @Order(-2)
+    SecurityFilterChain varianteClienteSemExigenciaDeAcrComPoliticaBase(
+            HttpSecurity http, SegurancaJwtProperties base, SegurancaJwksProperties jwks,
+            JwtAuthenticationConverter conversor) {
+        SegurancaJwtProperties politica = new SegurancaJwtProperties(
+                base.issuerUri(), base.jwkSetUri(), base.audiences(), CLIENT_SEM_EXIGENCIA_DE_ACR,
+                base.minimumAcr(), base.clockSkew());
+        return cadeia(http, "cliente-sem-exigencia-de-acr-politica-base", politica, jwks, conversor,
+                Clock.systemUTC());
+    }
+
+    @Bean
+    @Order(-2)
+    SecurityFilterChain varianteClienteSemExigenciaDeAcrComNivelMinimoUm(
+            HttpSecurity http, SegurancaJwtProperties base, SegurancaJwksProperties jwks,
+            JwtAuthenticationConverter conversor) {
+        SegurancaJwtProperties politica = new SegurancaJwtProperties(
+                base.issuerUri(), base.jwkSetUri(), base.audiences(), CLIENT_SEM_EXIGENCIA_DE_ACR,
+                1, base.clockSkew());
+        return cadeia(http, "cliente-sem-exigencia-de-acr-nivel-minimo-um", politica, jwks, conversor,
+                Clock.systemUTC());
     }
 
     @Bean
