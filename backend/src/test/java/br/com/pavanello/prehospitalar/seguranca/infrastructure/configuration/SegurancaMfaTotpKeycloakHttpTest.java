@@ -9,13 +9,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.text.ParseException;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Base64;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -329,7 +326,7 @@ class SegurancaMfaTotpKeycloakHttpTest {
         return Stream.of(
                 Arguments.of("código incorreto",
                         (Function<UsuarioSintetico, String>) usuario ->
-                                codigoIncorreto(usuario.segredoTotp())),
+                                totp.codigoIncorreto(usuario.segredoTotp())),
                 Arguments.of("código ausente",
                         (Function<UsuarioSintetico, String>) usuario -> ""),
                 Arguments.of("código expirado",
@@ -360,7 +357,7 @@ class SegurancaMfaTotpKeycloakHttpTest {
         Sessao sessao = fluxoDoBff().iniciar();
         sessao.enviarCredenciais(usuario.nome(), SENHA);
         for (int tentativa = 0; tentativa < falhasAteBloqueio && sessao.etapa().tipo() == Tipo.OTP; tentativa++) {
-            sessao.enviarOtp(codigoIncorreto(usuario.segredoTotp()));
+            sessao.enviarOtp(totp.codigoIncorreto(usuario.segredoTotp()));
         }
 
         Sessao posterior = fluxoDoBff().iniciar();
@@ -381,7 +378,7 @@ class SegurancaMfaTotpKeycloakHttpTest {
         assertEquals(Tipo.CONFIGURAR_OTP, sessao.etapa().tipo(), "Senha correta não pode bastar sem OTP configurado");
 
         String segredo = sessao.segredoDeOtpEmConfiguracao();
-        sessao.enviarConfiguracaoDeOtp(codigoIncorreto(segredo));
+        sessao.enviarConfiguracaoDeOtp(totp.codigoIncorreto(segredo));
         assertEquals(Tipo.CONFIGURAR_OTP, sessao.etapa().tipo(), "Cadastro com código inválido não pode concluir");
 
         sessao.enviarConfiguracaoDeOtp(totp.codigoAtual(segredo));
@@ -473,20 +470,6 @@ class SegurancaMfaTotpKeycloakHttpTest {
         assertEquals(Tipo.OTP, sessao.etapa().tipo());
         sessao.enviarOtp(totp.codigoAtual(usuario.segredoTotp()));
         return sessao.obterAccessToken();
-    }
-
-    private static String codigoIncorreto(String segredo) {
-        Instant agora = Instant.now();
-        Set<String> aceitaveis = new HashSet<>();
-        for (int janela = -totp.janelaDeTolerancia() - 1; janela <= totp.janelaDeTolerancia() + 1; janela++) {
-            aceitaveis.add(totp.codigo(segredo, agora.plusSeconds((long) janela * totp.periodoEmSegundos())));
-        }
-        for (int candidato = 0; ; candidato++) {
-            String codigo = String.format("%0" + totp.digitos() + "d", candidato);
-            if (!aceitaveis.contains(codigo)) {
-                return codigo;
-            }
-        }
     }
 
     @SuppressWarnings("unchecked")

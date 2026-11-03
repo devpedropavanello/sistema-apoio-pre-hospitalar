@@ -26,7 +26,7 @@ import com.jayway.jsonpath.JsonPath;
 public final class FluxoAuthorizationCodePkce {
 
     public enum Tipo {
-        LOGIN, OTP, CONFIGURAR_OTP, CODIGO, ERRO_NO_REDIRECIONAMENTO, OUTRA
+        LOGIN, OTP, CONFIGURAR_OTP, ATUALIZAR_SENHA, CODIGO, ERRO_NO_REDIRECIONAMENTO, OUTRA
     }
 
     public record Etapa(Tipo tipo, String detalhe) {
@@ -40,6 +40,7 @@ public final class FluxoAuthorizationCodePkce {
     private static final Pattern FORMULARIO_DE_LOGIN = formulario("kc-form-login");
     private static final Pattern FORMULARIO_DE_OTP = formulario("kc-otp-login-form");
     private static final Pattern FORMULARIO_DE_CONFIGURACAO_DE_OTP = formulario("kc-totp-settings-form");
+    private static final Pattern FORMULARIO_DE_ATUALIZACAO_DE_SENHA = formulario("kc-passwd-update-form");
     private static final Pattern ACAO_DO_FORMULARIO = Pattern.compile("action=\"([^\"]+)\"");
     private static final Pattern CAMPO_SEGREDO_DE_OTP = Pattern.compile("<input[^>]*name=\"totpSecret\"[^>]*>");
     private static final Pattern VALOR_DO_CAMPO = Pattern.compile("value=\"([^\"]*)\"");
@@ -127,6 +128,11 @@ public final class FluxoAuthorizationCodePkce {
         public Etapa enviarConfiguracaoDeOtp(String codigo) {
             exigirEtapa(Tipo.CONFIGURAR_OTP);
             return enviar(Map.of("totp", codigo, "totpSecret", segredoDeOtpEmConfiguracao, "userLabel", "teste"));
+        }
+
+        public Etapa enviarNovaSenha(String novaSenha, String confirmacao) {
+            exigirEtapa(Tipo.ATUALIZAR_SENHA);
+            return enviar(Map.of("password-new", novaSenha, "password-confirm", confirmacao));
         }
 
         public String obterAccessToken() {
@@ -238,6 +244,9 @@ public final class FluxoAuthorizationCodePkce {
             if (acaoDe(FORMULARIO_DE_CONFIGURACAO_DE_OTP, corpo) != null) {
                 segredoDeOtpEmConfiguracao = segredoDoFormularioDeOtp(corpo);
                 return new Etapa(Tipo.CONFIGURAR_OTP, acaoDe(FORMULARIO_DE_CONFIGURACAO_DE_OTP, corpo));
+            }
+            if (acaoDe(FORMULARIO_DE_ATUALIZACAO_DE_SENHA, corpo) != null) {
+                return new Etapa(Tipo.ATUALIZAR_SENHA, acaoDe(FORMULARIO_DE_ATUALIZACAO_DE_SENHA, corpo));
             }
             return new Etapa(Tipo.OUTRA, "página desconhecida do Keycloak");
         }

@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.HashSet;
+import java.util.Set;
 
 import com.jayway.jsonpath.JsonPath;
 import javax.crypto.Mac;
@@ -46,6 +48,20 @@ public record TotpDeTeste(String algoritmo, int digitos, int periodoEmSegundos, 
 
     public String codigoExpirado(String segredo, Instant agora) {
         return codigo(segredo, agora.minusSeconds((long) periodoEmSegundos * (janelaDeTolerancia + 2)));
+    }
+
+    public String codigoIncorreto(String segredo) {
+        Instant agora = Instant.now();
+        Set<String> aceitaveis = new HashSet<>();
+        for (int janela = -janelaDeTolerancia - 1; janela <= janelaDeTolerancia + 1; janela++) {
+            aceitaveis.add(codigo(segredo, agora.plusSeconds((long) janela * periodoEmSegundos)));
+        }
+        for (int candidato = 0; ; candidato++) {
+            String codigo = String.format("%0" + digitos + "d", candidato);
+            if (!aceitaveis.contains(codigo)) {
+                return codigo;
+            }
+        }
     }
 
     public String codigo(String segredo, Instant instante) {

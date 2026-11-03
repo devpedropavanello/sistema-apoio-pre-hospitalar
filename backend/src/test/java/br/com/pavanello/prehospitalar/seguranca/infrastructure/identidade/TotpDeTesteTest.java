@@ -92,6 +92,20 @@ class TotpDeTesteTest {
     }
 
     @Test
+    void codigoIncorretoTemOsDigitosDaPoliticaEFicaForaDeTodaAJanelaAceitavel() {
+        TotpDeTeste totp = new TotpDeTeste("HmacSHA1", 6, 30, 1);
+        Instant agora = Instant.now();
+
+        String incorreto = totp.codigoIncorreto(SEGREDO_RFC_6238_SHA1);
+
+        assertTrue(incorreto.matches("[0-9]{6}"));
+        for (int janela = -2; janela <= 2; janela++) {
+            assertNotEquals(incorreto, totp.codigo(SEGREDO_RFC_6238_SHA1, agora.plusSeconds(30L * janela)),
+                    "Código incorreto coincide com um código aceitável na janela " + janela);
+        }
+    }
+
+    @Test
     void segredoAleatorioTemTamanhoDoKeycloakEEhDiferenteACadaChamada() {
         TotpDeTeste totp = new TotpDeTeste("HmacSHA1", 6, 30, 1);
 
