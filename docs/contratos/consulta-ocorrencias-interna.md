@@ -2,7 +2,7 @@
 
 Este documento descreve o comportamento **efetivamente implementado** na feature `feat/consulta-ocorrencias`, incluindo a consulta individual, a listagem paginada, a persistência JPA e a composição Spring. Quando houve diferença entre o planejamento e o código, vale o código. As referências a classes, métodos, constantes, códigos de erro e limites foram conferidas diretamente nas classes de `ocorrencia/application/`, `ocorrencia/infrastructure/` e nos testes correspondentes. O que não existe no código aparece apenas nas seções [Segurança e limites de acesso](#12-segurança-e-limites-de-acesso) e [Funcionalidades não integradas](#13-funcionalidades-não-integradas), identificado como **não implementado**.
 
-> **Escopo.** É um contrato **interno** de um protótipo acadêmico: duas operações de leitura (consulta individual e listagem paginada) disponíveis somente para outros componentes da própria aplicação, sobre a tabela `ocorrencias`. **Não existe nenhum endpoint HTTP `GET`**, nenhuma autenticação, nenhuma autorização e nenhum isolamento por instituição. Os dados lidos são os mesmos gravados pelo `POST /api/v1/ocorrencias` público e podem ser sensíveis. Todos os exemplos usam dados fictícios.
+> **Escopo.** É um contrato **interno** de um protótipo acadêmico: duas operações de leitura (consulta individual e listagem paginada) disponíveis somente para outros componentes da própria aplicação, sobre a tabela `ocorrencias`. **Não existe nenhum endpoint HTTP `GET`**, nenhuma autenticação ou autorização aplicada a essas consultas e nenhum isolamento por instituição. Os dados lidos são os mesmos gravados pelo `POST /api/v1/ocorrencias` público e podem ser sensíveis. Todos os exemplos usam dados fictícios.
 
 ## Sumário
 
@@ -315,23 +315,29 @@ Os testes **não** cobrem: escritas concorrentes durante a listagem, grandes vol
 
 ## 12. Segurança e limites de acesso
 
-> **Leia antes de expor qualquer consulta.** As consultas descritas aqui leem dados que podem ser **pessoais e sensíveis** (descrição de emergência, telefone, localização), e hoje **não existe nenhum controle de acesso** na aplicação.
+> **Leia antes de expor qualquer consulta.** As consultas descritas aqui leem dados que podem ser **pessoais e sensíveis** (descrição de emergência, telefone, localização), e hoje **nenhum controle de acesso protege essas consultas** na aplicação (a infraestrutura OIDC/JWT existe, mas não é aplicada a elas; veja abaixo).
 
 Situação atual, verificada no código:
 
 - **Não existem endpoints `GET` nesta feature.** O único mapeamento HTTP é `POST /api/v1/ocorrencias`, verificado por teste.
-- **A API ainda não possui autenticação** e **não há autorização** nem controle por perfil (RBAC) implementados.
+- **Nenhuma rota de produção exige autenticação ou autorização**, e o controle por perfil (RBAC) não é aplicado a essas consultas. A infraestrutura de segurança existe (veja abaixo), mas as rotas profissionais de produção continuam bloqueadas (`denyAll`) e o `POST` público não exige credencial.
 - **Não existe isolamento por instituição**: a tabela `ocorrencias` não tem coluna de instituição ou tenant, e as consultas não filtram por quem as solicita. A listagem retorna as ocorrências de **todas** as origens; o detalhe é obtido apenas pelo identificador.
 - **As consultas são internas à aplicação.** A porta de entrada é uma interface Java; nenhum chamador de produção a utiliza. Quem a invocar no futuro terá acesso aos dados completos de qualquer ocorrência cujo identificador conheça.
 - **O `POST` público existente permanece** como está, sem autenticação, apenas para uso local em loopback (veja o `README.md`).
 - **Nenhum dado de saúde deve ser exposto publicamente** pela futura API. A projeção mínima da listagem reduz o conteúdo devolvido, mas não substitui autenticação, autorização e isolamento.
 - Esta feature **não afirma conformidade integral com a LGPD**. Os testes não a comprovam.
 
-Planejado, **não implementado nesta feature**:
+Implementado em **outra feature** (`feat/seguranca-oidc`), sem alterar este contrato de consulta e **sem aplicação às rotas de produção**:
 
-- Keycloak, OIDC, JWT e RBAC serão implementados em **outra feature**.
-- O futuro frontend utilizará **Next.js como BFF** (*backend for frontend*), com cookies seguros.
-- Endpoints HTTP de consulta, DTOs de resposta, tradução das exceções em `ProblemDetail`, OpenAPI e controle de acesso por instituição dependem dessa feature e **não existem**.
+- Infraestrutura OIDC e validação JWT da API (Resource Server, validação de claims e conversão dos papéis `CENTRAL` e `REGULADOR`).
+- MFA com TOTP e `acr=2` no realm Keycloak versionado, comprovados **somente em testes** com Keycloak real descartável, e exigência de `OIDC_MINIMUM_ACR >= 2` na configuração operacional da API.
+- Detalhes em [`../seguranca/oidc-api.md`](../seguranca/oidc-api.md) e no `README.md`.
+
+Planejado, **não implementado**:
+
+- Autorização por papel e exposição das rotas profissionais de produção (nenhum endpoint `GET` foi publicado); isolamento por instituição, central ou unidade; Keycloak implantado fora dos testes.
+- O futuro frontend utilizará **Next.js como BFF** (*backend for frontend*), com cookies seguros; o BFF e o frontend **não existem**.
+- Endpoints HTTP de consulta, DTOs de resposta, tradução das exceções em `ProblemDetail`, OpenAPI e controle de acesso por instituição dependem de uma feature futura e **não existem**.
 
 Recomendações para a feature futura (decisões ainda não tomadas): definir o contrato HTTP e o mapeamento de `ParametrosConsultaInvalidosException`, `OcorrenciaNaoEncontradaException` e `DadosPersistidosInconsistentesException` (esta última não deve vazar detalhes internos, e a mensagem atual já omite dados pessoais); decidir o tratamento do identificador inexistente de modo a não permitir enumeração de ocorrências; e avaliar paginação por cursor se a listagem for exposta.
 

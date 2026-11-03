@@ -1,0 +1,515 @@
+# Identidade OIDC da API — infraestrutura Keycloak e integração com tokens reais
+
+Este documento descreve a infraestrutura de identidade da API. Distingue o que foi **criado** (arquivos versionados), o que foi **testado** e o que permanece **pendente**.
+
+- A configuração versionada (Compose, realm e exemplo de variáveis) foi criada e validada estaticamente na Etapa 1.
+- As Etapas 5A e 5B validaram, **somente em testes automatizados** e em containers descartáveis (Testcontainers), a importação do realm versionado e a integração da API com tokens emitidos por um Keycloak real (veja [Etapa 5A](#etapa-5a--infraestrutura-keycloak-real) e [Etapa 5B](#etapa-5b--tokens-reais-e-integração-com-a-api)).
+- A Etapa 5C e a correção 5C-R1 comprovaram, também **somente em testes automatizados** com Keycloak real descartável, o fluxo Browser `browser-mfa` (senha no nível 1, senha e TOTP no nível 2), a emissão de `acr=2` e a exigência operacional de nível mínimo 2 na API (veja [Etapa 5C](#etapa-5c--mfa-com-totp-e-nível-de-autenticação-2) e [Correção 5C-R1](#correção-5c-r1--piso-operacional-de-acr-2)).
+- As Etapas 5D-A1 e 5D-A2 caracterizaram, **também somente em testes automatizados** com Keycloak real descartável e contas sintéticas, a ausência de autorização profissional sem papel, a concessão administrativa **simulada** de `CENTRAL` e a ativação inicial de uma conta (senha temporária, troca de senha e TOTP). Não representam um processo institucional real (veja [Etapa 5D-A1](#etapa-5d-a1--provisionamento-profissional-sintético) e [Etapa 5D-A2](#etapa-5d-a2--ativação-inicial-de-conta-sintética)).
+- Nenhum Keycloak está implantado ou operando em produção, e a aplicação **não** possui fluxo profissional completo pronto para produção.
+
+## Estado atual
+
+| Item | Estado |
+| --- | --- |
+| Compose, realm e exemplo de variáveis | Criados e validados **estaticamente** (Etapa 1) |
+| Importação do realm pelo Keycloak 26.8.1 | **Validada em teste** (Etapa 5A), em container descartável |
+| Inicialização dos containers (PostgreSQL e Keycloak) | **Validada em teste** (Etapa 5A) via Testcontainers, com imagens, comandos e healthcheck conferidos contra o Compose. O `infra/compose.oidc.yaml` em si **não** é executado pelos testes |
+| Emissão de tokens, claims `iss`, `aud`, `azp`, `typ`, `acr` e papéis | **Validada em teste** (Etapa 5B), com tokens reais de usuários sintéticos |
+| MFA (senha + TOTP) | **Configurado no realm versionado e validado em teste** (Etapa 5C), com Keycloak real descartável: fluxo `browser-mfa`, `acr=2` somente após o TOTP e `acr=1` somente com senha em client de teste sem exigência de nível (veja [MFA](#mfa-senha--totp)). **Não habilitado operacionalmente**: o client BFF está desabilitado, não há Keycloak implantado e o provisionamento inicial do TOTP está pendente |
+| Provisionamento e ativação de contas profissionais | **Caracterizados somente em testes** (Etapas 5D-A1 e 5D-A2), com contas sintéticas: sem papel não há autorização profissional, `CENTRAL` só aparece em token emitido após uma concessão administrativa simulada, e a ativação inicial segue a ordem de ações obrigatórias do realm. **Processo institucional de ativação e aprovação: não definido nem implementado** |
+| Piso operacional de `OIDC_MINIMUM_ACR` | **Implementado e testado** (correção 5C-R1): a configuração operacional exige inteiro `>= 2`; `1`, `0`, negativos, valores inválidos e ausência da propriedade impedem a inicialização (veja [Correção 5C-R1](#correção-5c-r1--piso-operacional-de-acr-2)) |
+| Spring Security, `JwtDecoder`, validação de claims e conversão de papéis | Implementados; testados com configuração sintética (Etapas 3 e 4) e com tokens reais do Keycloak em ambiente de testes (Etapas 5B e 5C) |
+| RBAC aplicado a rotas de produção | **Não aplicado**: a cadeia protegida continua `denyAll`. O `204` para `CENTRAL` ocorre apenas em um endpoint exclusivo de teste |
+| Frontend/BFF Next.js | **Não existe**; o client do BFF permanece **desabilitado** no realm versionado (os testes o habilitam apenas no Keycloak descartável) |
+
+Nada aqui comprova conformidade com a LGPD nem adequação a produção.
+
+## Arquitetura de identidade
+
+```text
+Navegador ──► (futuro) Next.js BFF ──► Keycloak (realm pre-hospitalar) ──► PostgreSQL de identidade
+                      │
+                      └── access token (aud=pre-hospitalar-api) ──► API Java (valida JWT via JWKS)
+```
+
+- O Keycloak é o provedor de identidade; a API apenas **valida** tokens (exercitado com um Keycloak real somente em testes; nenhuma rota profissional de produção exige token). O BFF Next.js ainda não existe. Não há banco de usuários próprio nem login na API.
+- O PostgreSQL de identidade é **exclusivo** do Keycloak e independente do PostgreSQL da aplicação (`infra/compose.yaml`).
+
+## Serviços e isolamento
+
+Arquivo: `infra/compose.oidc.yaml` (projeto Compose `pre-hospitalar-identidade`).
+
+| Aspecto | Configuração |
+| --- | --- |
+| Imagens | `quay.io/keycloak/keycloak:26.8.1` e `postgres:17.11` (tags fixadas, sem `latest`) |
+| Digest | **Pendente**: nenhum digest foi registrado. Antes de uso fora do ambiente acadêmico, resolver e fixar o digest das duas imagens (`docker buildx imagetools inspect <imagem:tag>`) |
+| PostgreSQL | **Sem porta publicada** no host; acessível apenas na rede Docker `pre-hospitalar-identidade-rede` |
+| Keycloak | Publicado somente em `127.0.0.1:${KEYCLOAK_HOST_PORT}`; porta de gerenciamento (9000) não publicada |
+| Volume | `pre-hospitalar-identidade-postgres-data` (próprio; não reutiliza `pre-hospitalar_postgres_data`) |
+| Rede | `pre-hospitalar-identidade-rede` (própria) |
+| Realm | Montado como **somente leitura** em `/opt/keycloak/data/import/` |
+| Dependência | Keycloak aguarda o healthcheck do PostgreSQL (`service_healthy`) |
+| Reinício | `unless-stopped` |
+| Privilégios | `no-new-privileges`; `cap_drop: ALL`; PostgreSQL recebe apenas `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID` |
+
+Portas do host: não usar **5432** (em uso no ambiente de desenvolvimento) nem **5433** (PostgreSQL da aplicação). O exemplo sugere `8180` para o Keycloak, mas essa porta **não foi presumida livre**: verifique antes de iniciar (por exemplo, `ss -ltn | grep ':8180'`) e altere `KEYCLOAK_HOST_PORT` se necessário.
+
+O healthcheck do Keycloak usa o comando documentado oficialmente pelo projeto (guia *Health checks*): a imagem não traz cliente HTTP de linha de comando, então o teste abre a porta de gerenciamento por `/dev/tcp` do Bash, envia `HEAD /health/ready` e exige a linha de status `HTTP/1.0 200`. Isso não depende da formatação do corpo JSON. O Bash é invocado explicitamente (`CMD bash -c`), porque `/dev/tcp` é recurso do Bash e `CMD-SHELL` usa `/bin/sh`. A porta 9000 é acessada **de dentro do container** e **não é publicada** no host; o healthcheck exige `KC_HEALTH_ENABLED=true`, já definido.
+
+> O endurecimento (`cap_drop`, `no-new-privileges`) e o healthcheck foram exercitados nos containers de teste da Etapa 5A, que reproduzem as mesmas opções via Testcontainers. O próprio `infra/compose.oidc.yaml` **não** é executado pelos testes automatizados. Os testes também diferem do Compose no armazenamento: usam `tmpfs` para os dados do PostgreSQL, sem volume.
+
+> O Compose usa `start-dev`, destinado **somente** a desenvolvimento. Não é configuração de produção.
+
+## Realm `pre-hospitalar`
+
+Arquivo: `infra/keycloak/pre-hospitalar-realm.json`.
+
+- Autorregistro desativado; recuperação de senha por e-mail e login por e-mail desativados.
+- Proteção contra força bruta habilitada (bloqueio temporário após 5 falhas).
+- `sslRequired: external`: aceita HTTP apenas em endereços locais/privados. Em produção, usar `all`.
+- Sem usuários, sem credenciais, sem chaves privadas e sem concessão automática de papéis. As chaves de assinatura são geradas pelo Keycloak ao criar o realm.
+- Fluxo Browser `browser-mfa` (Etapa 5C): senha no nível 1 e senha mais TOTP no nível 2, com os mecanismos nativos de LoA do Keycloak (veja [MFA](#mfa-senha--totp)).
+
+Esta é a configuração **versionada**. A Etapa 5A confirmou, por consulta administrativa somente leitura a um Keycloak real, que o realm importado mantém essas propriedades, e a Etapa 5C confirmou o fluxo `browser-mfa`. As alterações feitas pelas Etapas 5B e 5C (client BFF habilitado, usuários, papel atribuído e client de teste) existem **apenas** no Keycloak descartável dos testes e não alteram este arquivo (veja [Etapa 5B](#etapa-5b--tokens-reais-e-integração-com-a-api) e [Etapa 5C](#etapa-5c--mfa-com-totp-e-nível-de-autenticação-2)).
+
+### Clients
+
+| Client | Estado | Função |
+| --- | --- | --- |
+| `pre-hospitalar-api` | Habilitado | **Audience** dos access tokens e **namespace** dos papéis. Todos os fluxos desabilitados: sem Authorization Code, Implicit, password grant e service account; sem redirect URIs |
+| `pre-hospitalar-bff` | **Desabilitado** | Futuro BFF Next.js: cliente confidencial, Authorization Code com PKCE `S256`, nível mínimo de autenticação 2 (`minimum.acr.value=2`), sem Implicit, sem password grant, sem service account, **redirect URIs vazias** |
+
+Redirect URIs, web origins e logout URIs do BFF **não foram inventados**. Serão definidos, exatas e sem curingas, quando existir o callback do BFF.
+
+**Segredos de client:** o JSON **não contém** `secret`. A Etapa 5B define um segredo sintético aleatório apenas no Keycloak descartável. **Não foi verificado** se o Keycloak gera automaticamente um segredo ao importar um client confidencial sem `secret`. Antes de habilitar o BFF, o segredo deverá ser confirmado ou gerado/rotacionado e disponibilizado por variável de ambiente ou gestor de segredos, sem versioná-lo.
+
+**Login real de teste:** a Etapa 5B reutiliza o client `pre-hospitalar-bff` do realm importado, habilitado temporariamente em ambiente descartável, com redirect URI e segredo exclusivos do teste. Nenhum client adicional foi criado, e nenhuma dessas alterações faz parte do realm versionado. Como a Etapa 5B demonstrava o login apenas com senha, ela reduz, **somente no Keycloak descartável**, o `minimum.acr.value` desse client para `1`; o realm versionado mantém `2` (veja [Etapa 5C](#etapa-5c--mfa-com-totp-e-nível-de-autenticação-2)).
+
+### Papéis
+
+Client roles de `pre-hospitalar-api`: `CENTRAL` e `REGULADOR`.
+
+- São papéis de **negócio**, não conferem acesso ao Admin Console do Keycloak.
+- Não são atribuídos a nenhum usuário nem a papéis compostos/padrão.
+- `fullScopeAllowed: false` nos dois clients e `clientScopeMappings` restringem o escopo do BFF a esses dois papéis; papéis administrativos ou de outros clients não devem entrar no access token. (Configuração e propriedade dos papéis confirmadas na Etapa 5A; nos tokens reais da Etapa 5B, `resource_access` continha apenas `pre-hospitalar-api`.)
+- Semântica de `clientScopeMappings`, verificada no código-fonte do Keycloak 26.8.1: a **chave** do mapa é o client **dono das roles** e o campo `client` de cada entrada é o client que **recebe** o escopo. No import (`DefaultExportImportManager.createClientScopeMappings`), as roles são buscadas no client da chave (`clientModel.getRole(...)`) e aplicadas ao container devolvido por `getScopeContainerHavingScope`, que resolve o campo `client`. O export (`ExportUtils`) é simétrico. Por isso a chave aqui é `pre-hospitalar-api` e o `client` é `pre-hospitalar-bff`. Inverter os dois não falharia de forma visível: o import **criaria** `CENTRAL` e `REGULADOR` como roles do BFF (`clientModel.addRole`) e ampliaria o escopo da API.
+- O conversor e a política RBAC da API consideram apenas `resource_access["pre-hospitalar-api"].roles`; essa política ainda não está aplicada às rotas de produção.
+
+## Contrato JWT
+
+| Item | Valor | Estado |
+| --- | --- | --- |
+| Algoritmo | `RS256` (`defaultSignatureAlgorithm` do realm e atributos do client BFF) | Configurado (5A); `RS256` observado em token real, com assinatura conferida pela chave pública do JWKS (5B) |
+| Issuer | `http://<KEYCLOAK_HOSTNAME>:<KEYCLOAK_HOST_PORT>/realms/pre-hospitalar` (fixado via `KC_HOSTNAME`) | O Discovery devolve o issuer fixo, independentemente do `Host` da requisição (5A); `iss` do token real igual ao issuer configurado (5B). Nos testes, o host é `localhost` e a porta é dinâmica |
+| JWKS | Fornecido pelo Keycloak em `<issuer>/protocol/openid-connect/certs` | Somente chaves públicas, com uma chave de assinatura `RS256` (5A); consultado pelo `NimbusJwtDecoder` de produção (5B). A resiliência a falhas foi testada com JWKS sintético (Etapa 4) |
+| Audience | `pre-hospitalar-api`, por mapper **explícito** (`oidc-audience-mapper`) no client BFF, somente no access token | Configuração confirmada (5A); `aud` observado em token real (5B) |
+| Authorized party | `pre-hospitalar-bff` (`azp`) | Observado em token real (5B) |
+| Papéis | Client roles da API em `resource_access` | Observados com o escopo padrão `roles`: `["CENTRAL"]` para o usuário com o papel; ausentes para o usuário sem papel (5B) |
+| `acr` | `"2"` após senha e TOTP no client BFF; `"1"` apenas com senha em um client de teste sem exigência de nível | Observado em tokens reais (5C). A claim vem do escopo nativo `acr` (`oidc-acr-mapper`); nenhum mapper fixo a define |
+| Duração do access token | 300 s (cinco minutos), no realm e no client BFF | Configurada (5A); `exp - iat` = 300 s em token real (5B) |
+| Access token × ID token | O ID token **não** é credencial para a API; o mapper de audience não é aplicado a ele | Configuração confirmada (5A); os testes da 5B **não** submeteram um ID token à API |
+
+A API não emite JWT. O issuer varia com host e porta locais; a validação compara exatamente o issuer configurado. Valores dinâmicos observados nos testes (porta, `sub` e identificadores sintéticos) **não** são configuração permanente.
+
+## MFA (senha + TOTP)
+
+**Configurado no realm versionado e validado em teste (Etapa 5C):**
+
+- Fluxo Browser `browser-mfa` (definido como `browserFlow` do realm), com os mecanismos **nativos** de LoA do Keycloak 26.8.1 (condição `conditional-level-of-authentication`):
+    - nível **1**: usuário e senha (`auth-username-password-form`);
+    - nível **2**: senha e TOTP obrigatório (`auth-otp-form`), com cadastro inicial do OTP quando o usuário ainda não o configurou (veja [pendências](#pendências-de-segurança-da-etapa-5c)).
+- O client `pre-hospitalar-bff` exige nível mínimo **2** (`minimum.acr.value=2`) e permanece **desabilitado** no realm versionado.
+- A claim `acr` é emitida pelo escopo nativo `acr` (`oidc-acr-mapper`). **Nenhum mapper fixo** atribui `acr=2` sem que o fluxo correspondente tenha sido cumprido; o único mapper próprio do client BFF é o de audience.
+- Política OTP do realm: `totp`, `HmacSHA1`, 6 dígitos, período de 30 s e janela de tolerância (`otpPolicyLookAheadWindow`) igual a `1`. Os códigos TOTP e os segredos usados nos testes são **sintéticos**, gerados somente em `src/test` (`TotpDeTeste`); nenhum segredo TOTP ou credencial consta do realm versionado.
+
+**Separação de responsabilidades:** o **Keycloak** decide qual autenticação é exigida e, só após cumpri-la, emite `acr`; a **API** apenas valida a assinatura e compara `acr` com o piso numérico configurado (`OIDC_MINIMUM_ACR`, que deve ser `>= 2`; veja [Correção 5C-R1](#correção-5c-r1--piso-operacional-de-acr-2)). Um `acr` aceito pela API só tem valor como evidência de MFA porque o fluxo do Keycloak foi comprovado; a API não verifica o TOTP.
+
+**Observação histórica da Etapa 5B:** a autenticação apenas com senha produziu `acr` = `"1"`. Isso ocorreu porque, naquela etapa, o realm ainda não tinha o fluxo `browser-mfa`. A Etapa 5C substituiu esse comportamento no realm versionado: com o fluxo e o `minimum.acr.value=2` do client BFF, o login apenas com senha **não** produz authorization code (veja os cenários da [Etapa 5C](#etapa-5c--mfa-com-totp-e-nível-de-autenticação-2)).
+
+**Não afirmado:** MFA **não está habilitado em produção**. Não há Keycloak implantado, o client BFF está desabilitado e o processo de ativação das contas profissionais não foi definido. Os cenários foram exercitados em containers descartáveis; não se declara ausência absoluta de caminhos de bypass, apenas a rejeição dos cenários listados na Etapa 5C.
+
+## Provisionamento futuro (administrativo)
+
+1. Criar o usuário no realm `pre-hospitalar` (sem autorregistro), com senha temporária.
+2. Garantir que o cadastro inicial do TOTP ocorra de forma confiável (processo **ainda não definido**; veja [pendências](#pendências-de-segurança-da-etapa-5c)).
+3. Atribuir **explicitamente** `CENTRAL` e/ou `REGULADOR` (client roles de `pre-hospitalar-api`).
+4. Revisar periodicamente usuários e papéis. Remover o administrador temporário de bootstrap após criar um administrador nominal com MFA.
+
+Usar apenas dados fictícios no ambiente acadêmico.
+
+## Variáveis externas e segredos
+
+Exemplo versionado: `infra/keycloak/.env.example` (somente nomes e valores não secretos; senhas e usuário administrador **vazios**).
+
+| Variável | Uso |
+| --- | --- |
+| `IDENTITY_DB_NAME`, `IDENTITY_DB_USER`, `IDENTITY_DB_PASSWORD` | Banco e credenciais do PostgreSQL de identidade |
+| `KEYCLOAK_BOOTSTRAP_ADMIN_USERNAME`, `KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD` | Administrador temporário (apenas no primeiro start com banco vazio) |
+| `KEYCLOAK_HOSTNAME`, `KEYCLOAK_HOST_PORT` | Hostname exposto e porta local em `127.0.0.1` |
+
+Todas são obrigatórias; o Compose falha se alguma estiver ausente ou vazia. Não existem valores padrão para senhas nem para o administrador.
+
+Como fornecer os segredos **sem versioná-los**:
+
+- Copie `infra/keycloak/.env.example` para `infra/keycloak/.env` e preencha com segredos gerados localmente. O `.gitignore` atual já ignora `**/.env` (confirmado com `git check-ignore`), mas **confirme antes de criar o arquivo real** e não o inclua em commits; ou
+- Exporte as variáveis no shell da sessão (por exemplo, com `read -r -s`), sem gravá-las em arquivo.
+
+Sempre passe `--env-file` explicitamente: sem ele, o Compose carregaria o `infra/.env` da aplicação (outro conjunto de variáveis).
+
+Nunca versionar `.env` operacional, senhas, tokens, client secrets, chaves privadas ou credenciais de administrador.
+
+## Como validar a configuração (estática)
+
+Sem iniciar containers. Use variáveis sintéticas e transitórias, fora do repositório:
+
+```bash
+jq empty infra/keycloak/pre-hospitalar-realm.json
+
+# arquivo temporário FORA do repositório, apenas com valores sintéticos
+docker compose --env-file /caminho/temporario/sintetico.env \
+  -f infra/compose.oidc.yaml config --quiet
+```
+
+Conferir também: ausência de `latest`; nenhuma chave `ports` no serviço `identity-postgres`; Keycloak publicado apenas em `127.0.0.1` (porta 9000 não publicada); ausência de segredos no JSON e no `.env.example`.
+
+Direção dos `clientScopeMappings` (chave = dono das roles, `client` = quem recebe o escopo):
+
+```bash
+jq '.clientScopeMappings' infra/keycloak/pre-hospitalar-realm.json
+# esperado: {"pre-hospitalar-api": [{"client": "pre-hospitalar-bff", "roles": ["CENTRAL","REGULADOR"]}]}
+```
+
+## Como iniciar o Compose
+
+Os testes automatizados (Etapas 5A e 5B) usam Testcontainers e **não** executam `infra/compose.oidc.yaml`. Após definir os segredos (seção anterior) e confirmar a porta livre:
+
+```bash
+docker compose --env-file infra/keycloak/.env -f infra/compose.oidc.yaml up -d
+docker compose --env-file infra/keycloak/.env -f infra/compose.oidc.yaml ps
+```
+
+Parar sem apagar dados:
+
+```bash
+docker compose --env-file infra/keycloak/.env -f infra/compose.oidc.yaml down
+```
+
+**Não use `down -v`** nem remova o volume de identidade para aplicar mudanças no realm.
+
+## Importação do realm e volumes
+
+- O `--import-realm` lê `/opt/keycloak/data/import/*.json` na inicialização e **ignora a importação se o realm já existir** (confirmado na documentação oficial do Keycloak). Alterar `pre-hospitalar-realm.json` **não** atualiza um realm já importado.
+- Para aplicar mudanças a um realm existente: usar o Admin Console ou o Admin API/ferramentas de importação com `--override` seguindo o procedimento oficial, **após backup** do banco de identidade. Apagar o volume **não** é o procedimento e destruiria usuários, credenciais TOTP e chaves.
+- O volume `pre-hospitalar-identidade-postgres-data` guarda a identidade; trate-o como dado a preservar e faça backup.
+- Variáveis `${...}` em JSON de realm são resolvidas pelo Keycloak; por isso nenhum segredo deve ser escrito no arquivo versionado.
+
+## Desenvolvimento acadêmico × produção
+
+| Aspecto | Acadêmico (esta etapa) | Produção (requisitos, não implementados) |
+| --- | --- | --- |
+| Execução | Local, `start-dev`, Compose | Modo `start` otimizado, orquestração adequada |
+| Dados | Sintéticos | Dados reais somente com base legal e governança definidas |
+| Rede/TLS | HTTP em `127.0.0.1` | HTTPS obrigatório, hostname confiável, TLS entre componentes conforme a topologia, `sslRequired: all` |
+| Segredos | `.env` local ignorado ou variáveis de sessão | Gestor de segredos, rotação, nenhum bootstrap admin persistente |
+| Admin | Console no loopback | Interface administrativa protegida e isolada, MFA para administradores |
+| Operação | — | Backups testados, gestão de certificados, monitoramento, política de retenção e de logs/eventos |
+
+## Limitações e pendências
+
+- A importação do realm, a inicialização dos containers e a emissão de tokens foram validadas **somente em testes**, com recursos descartáveis. O `infra/compose.oidc.yaml` não é exercitado pelos testes, e o ambiente **não deve ser considerado pronto para produção**.
+- Digest das imagens pendente.
+- Comportamento da importação para segredos de client ausentes **não verificado** (os testes definem um segredo explicitamente).
+- **MFA validado somente em testes**: o fluxo `browser-mfa` existe no realm versionado e foi comprovado com Keycloak real descartável (Etapa 5C), mas não está habilitado operacionalmente (veja [MFA](#mfa-senha--totp) e [pendências da Etapa 5C](#pendências-de-segurança-da-etapa-5c)).
+- Política de senha, eventos/auditoria e retenção não definidos.
+- Redirect URIs e segredo do BFF reais dependem da existência do frontend; o client BFF permanece desabilitado no realm versionado.
+- Nenhum fluxo profissional completo existe: não há login profissional, BFF nem endpoint `GET` profissional, e a cadeia protegida de produção continua `denyAll`.
+- Os testes criptográficos com chaves e JWKS controlados foram feitos na Etapa 4; a conferência dos claims em tokens do Keycloak real foi feita na Etapa 5B (veja a seção correspondente).
+
+## Etapa 3 — claims JWT e RBAC
+
+Implementado na API (`seguranca/infrastructure/configuration`); detalhes e tabela de validadores no `README.md`, seção *Segurança HTTP da API*.
+
+| Item | Estado |
+| --- | --- |
+| Validação de `iss`, `aud`, `exp` (obrigatória), `nbf` (quando presente), `iat`, `sub`, `azp`, `typ` e `acr` | Implementada; testada **isoladamente e em composição com relógio fixo** |
+| Tolerância temporal | 60 s por padrão (`OIDC_CLOCK_SKEW`, máximo 5 min) |
+| Conversão de `resource_access["pre-hospitalar-api"].roles` (`CENTRAL`, `REGULADOR`) | Implementada; estruturas inválidas resultam em nenhuma authority |
+| Política `acessoConsultaOcorrencias` | Implementada; **não aplicada a nenhuma rota de produção** |
+| Endpoint de teste `POST /__test__/acesso-profissional` | Existe **somente em `src/test`** |
+| Variáveis novas | `OIDC_AUTHORIZED_PARTY` e `OIDC_MINIMUM_ACR` (obrigatórias), `OIDC_CLOCK_SKEW` (opcional) |
+
+Valores que dependiam de um token real foram conferidos na Etapa 5B: `azp` = `pre-hospitalar-bff`, cabeçalho JOSE `typ` = `JWT`, claim `typ` = `Bearer` no access token e `resource_access` com o papel esperado (veja [Etapa 5B](#etapa-5b--tokens-reais-e-integração-com-a-api)); o `acr` real foi conferido nas Etapas 5B (`"1"`, antes do fluxo `browser-mfa`) e 5C (`"2"`). O ID token **não** foi submetido à API pelos testes; sua recusa (`typ` = `ID`) segue verificada apenas com tokens sintéticos.
+
+### Limitação de MFA (`acr`)
+
+- A API apenas compara `acr` com um nível numérico mínimo (`OIDC_MINIMUM_ACR`). Nomes de nível não numéricos são recusados porque nenhum mapeamento de nomes de ACR foi aprovado. Desde a correção 5C-R1, a **configuração operacional** exige valor `>= 2` (veja [Correção 5C-R1](#correção-5c-r1--piso-operacional-de-acr-2)); o construtor de `SegurancaJwtProperties` ainda admite `>= 1` para permitir políticas sintéticas nos testes.
+- Um token com `acr` aceito só evidencia segundo fator porque o fluxo `browser-mfa` do Keycloak associa o nível 2 a senha e TOTP, comprovado na Etapa 5C. A API não verifica o TOTP.
+- Os testes desta etapa e da Etapa 4 com `acr` ausente, não numérico, `0` ou `1` usam tokens **sintéticos** e a política de teste vigente; a rejeição de `acr=1` com token real é tratada na Etapa 5C.
+
+### Fora de escopo e riscos remanescentes
+
+- RBAC **não** é isolamento por instituição, central ou unidade.
+- Nenhum endpoint `GET` foi criado, e não há auditoria de acessos.
+- Sem lista de revogação: um access token permanece válido até `exp` (300 s no realm).
+
+## Etapa 4 — validação criptográfica e resiliência do JWKS
+
+Verificada com o `NimbusJwtDecoder` e a configuração Spring de produção, JWTs `RS256` assinados por chaves RSA **sintéticas** (em memória) e um servidor JWKS local controlado (`127.0.0.1`, porta dinâmica, somente chaves públicas). **Nenhum Keycloak real foi usado.** Detalhes e tabela de resultados no `README.md`, seção *Validação criptográfica, cache e indisponibilidade do JWKS*.
+
+| Item | Estado |
+| --- | --- |
+| Assinatura `RS256`, seleção de chave por `kid`, rejeição de assinatura adulterada, payload alterado, chave não confiável, `HS256`, `none` e `RS384`/`RS512`/`PS256` | Testado (`401`) |
+| Claims fora da política (`iss`, `aud`, `exp`, `sub`, `iat`, `nbf`, `azp`, `typ`, `acr`) com assinatura válida | Testado (`401`) |
+| Papéis `CENTRAL`/`REGULADOR` pela cadeia real; token válido sem papel; headers de identidade falsificados | Testado (`204`/`403`) |
+| Rotação de chaves e cache | Testado por contagem de requisições ao JWKS; **TTL de 5 min não exercitado** |
+| Falhas do JWKS (HTTP 404/500/502/503, JSON inválido, conexão recusada, timeout) | Testado: `503` genérico, sem sessão, `no-store`, sem vazamento; token nunca aceito sem assinatura validada |
+| `POST /api/v1/ocorrencias` com JWKS indisponível, `Bearer` inválido ou sem token | Testado em HTTP real com PostgreSQL descartável: `201` e nenhuma requisição ao JWKS |
+| Timeouts do JWKS | `2s` de conexão e `3s` de leitura por padrão (antes: 30 s/30 s), configuráveis de `1ms` a `10s` |
+| Variáveis novas | `OIDC_JWK_SET_CONNECT_TIMEOUT` e `OIDC_JWK_SET_READ_TIMEOUT` (opcionais) |
+
+Mudança de comportamento em produção: falha técnica ao obter ou interpretar o JWKS passou a responder `503` (antes, a exceção era relançada pelo Spring Security e resultava em erro `500`).
+
+### Limites do cache e riscos desta etapa
+
+- Cache de chaves do Nimbus: TTL de 5 minutos, sem tolerância a indisponibilidade após a expiração. Chave retirada do JWKS **continua válida enquanto estiver no cache**: não é revogação imediata.
+- `kid` desconhecido força uma consulta ao JWKS por requisição, sem limitação de taxa. Mitigação (por exemplo, limitar a taxa de atualização) **não** foi implementada por não ter sido aprovada.
+- O cliente HTTP do JWKS segue redirecionamentos e não limita o tamanho da resposta.
+- O timeout de conexão não tem teste de comportamento (somente de configuração).
+- O formato real do JWKS do Keycloak e os claims dos tokens emitidos foram verificados nas Etapas 5A e 5B. Permanecem sem verificação com Keycloak real: rotação de chaves, indisponibilidade do JWKS e comportamento do cache, exercitados somente com JWKS sintético (esta etapa).
+
+## Etapa 5A — infraestrutura Keycloak real
+
+Classe `KeycloakRealmImportacaoRealTest`, com a infraestrutura de `IdentidadeDescartavel`. Um Keycloak e um PostgreSQL de identidade são iniciados em containers descartáveis (Testcontainers), o realm versionado é importado e a configuração resultante é consultada **somente para leitura** (`kcadm` e HTTP). A Etapa 5A **não altera** o realm importado. São **17 testes de integração**, todos aprovados segundo o resultado informado.
+
+| Item | Evidência |
+| --- | --- |
+| Versões | Keycloak 26.8.1 (versão confirmada nos logs) e PostgreSQL 17.11 (`SHOW server_version`), exclusivo de identidade |
+| Importação | Logs com `Realm 'pre-hospitalar' imported` e `Import finished successfully`, sem `ERROR`; realm persistido no PostgreSQL de identidade |
+| Aderência ao Compose | O texto de `infra/compose.oidc.yaml` contém as mesmas imagens, os comandos `start-dev` e `--import-realm` e o mesmo healthcheck usados no teste. O Compose não é executado |
+| Prontidão | O healthcheck usado no teste responde com sucesso dentro do container do Keycloak |
+| Exposição de portas | PostgreSQL sem porta publicada; Keycloak com somente a porta HTTP publicada em `127.0.0.1`, em porta dinâmica; porta de gerenciamento (9000) não publicada |
+| Rede e armazenamento | Rede `bridge` dedicada (não a padrão) com somente os dois containers; sem volumes nem bind mounts; dados do PostgreSQL em `tmpfs` |
+| Endurecimento | Containers rotulados pelo Testcontainers, com `cap_drop: ALL` e `no-new-privileges` |
+| Realm | `sslRequired: external`, autorregistro e recuperação de senha desabilitados, proteção contra força bruta, token de 300 s, `RS256` e política OTP `totp` |
+| Usuários e papéis | Nenhum usuário nem grupo no realm importado (consulta administrativa e SQL); `CENTRAL` e `REGULADOR` não são concedidos por padrão |
+| Client `pre-hospitalar-api` | Habilitado, sem Authorization Code, Implicit, Direct Access Grants nem service account; `fullScopeAllowed: false`; sem redirect URIs |
+| Client `pre-hospitalar-bff` | **Desabilitado**; PKCE `S256`; sem redirect URIs nem web origins; audience somente no access token; escopo `roles` presente; sem Implicit, Direct Access Grants nem service account |
+| Roles | `CENTRAL` e `REGULADOR` pertencem ao client da API (não são compostas); o BFF não é dono de papéis e recebe apenas o escopo desses dois |
+| OIDC Discovery | `issuer`, `jwks_uri` e endpoints derivados do issuer fixo, **independentemente do `Host` da requisição**; `RS256` anunciado |
+| JWKS | Somente chaves RSA públicas (sem campos privados); exatamente uma chave de assinatura `RS256`, com módulo de pelo menos 2048 bits |
+| Encerramento | Ao final, os containers e a rede são removidos (verificado), e uma falha ao parar um recurso não impede a tentativa de encerrar os demais |
+
+**Não afirmado:** o Keycloak não está implantado nem operando em produção. A importação foi exercitada com `start-dev`, em banco descartável.
+
+## Etapa 5B — tokens reais e integração com a API
+
+Classe `SegurancaTokensReaisKeycloakHttpTest`: um Keycloak real e descartável emite access tokens, e a API os valida pela cadeia de segurança de produção. São **20 novos testes** (contando cada caso parametrizado), todos aprovados segundo o resultado informado.
+
+> **Contexto histórico.** Esta seção descreve a Etapa 5B no momento em que foi concluída: realm sem fluxo `browser-mfa` e política de teste com nível mínimo `1`. A Etapa 5C e a correção 5C-R1 alteraram esse cenário: o realm versionado exige nível 2 e a configuração operacional exige `OIDC_MINIMUM_ACR >= 2`. Na classe atual, o nível `1` só aparece como decoder e variantes **sintéticos** de teste e o `minimum.acr.value` do client BFF é reduzido a `1` apenas no Keycloak descartável. Nenhum deles é a política operacional.
+
+**Fluxo:** Authorization Code com PKCE `S256`. O teste (`FluxoAuthorizationCodePkce`) usa um cliente HTTP, **sem navegador**, que abre o formulário de login, autentica um usuário sintético, valida o `state`, captura o código no redirecionamento e o troca por um access token com `code_verifier` e o segredo do client confidencial.
+
+**Lado da API:** `@WebMvcTest` (MockMvc) com as cadeias de `SegurancaHttpConfiguration`, o `NimbusJwtDecoder` de produção, os validadores e o conversor de papéis de produção, **sem simulação** (verificado no teste). O issuer, o JWKS, a audience e o `azp` são obtidos do Keycloak descartável. A configuração principal dos testes exige ACR mínimo `2`; a comparação com mínimo `1` utiliza um decoder com política sintética exclusivo dos testes. A autorização é exercitada em um endpoint **exclusivo de teste** (`POST /__test__/acesso-profissional`, definido em `src/test`).
+
+**Configuração temporária feita pelos testes** (somente no Keycloak descartável; o realm versionado não é modificado):
+
+- habilita o client `pre-hospitalar-bff` e define uma redirect URI de teste (`http://127.0.0.1:1/callback-de-teste`, que nunca é acessada) e um segredo sintético aleatório;
+- cria dois usuários sintéticos com senha aleatória, sem MFA: um com o papel `CENTRAL` e outro sem papel.
+
+### Resultados HTTP
+
+| Situação | Resultado |
+| --- | --- |
+| Token real válido, usuário com `CENTRAL` | `204`, `Cache-Control: no-store`, sem `Set-Cookie`, sem sessão |
+| Token real válido, usuário sem papel autorizado | `403`, sem `Set-Cookie` |
+| Token ausente | `401`, `WWW-Authenticate: Bearer` |
+| Token real com assinatura adulterada, com payload `CENTRAL` e assinatura de outro usuário, sem assinatura, ou malformado | `401`, `WWW-Authenticate: Bearer error="invalid_token"` |
+| Token real avaliado por variantes de política com issuer, audience, `azp`, `acr` mínimo (`2`) ou relógio (+10 min) incompatíveis | `401` em cada variante; a variante de controle, sem alteração, devolve `204` |
+| Direct Access Grants (`grant_type=password`) no client BFF | `400`, `unauthorized_client`, sem `access_token` |
+| Client Credentials no client BFF | `401`, `unauthorized_client`, sem `access_token` |
+| Authorization Code sem `code_challenge` ou com `code_challenge_method=plain` | Rejeitado na autorização: redirecionamento com `error=invalid_request`, sem `code` |
+
+A rota de teste autorizada **não** é uma rota operacional: nenhum endpoint profissional de produção foi liberado, e nenhum endpoint `GET` profissional foi publicado.
+
+### Header `WWW-Authenticate` por tipo de resposta
+
+O comportamento **não é uniforme** e depende de quem trata a resposta:
+
+| Resposta | Tratada por | `WWW-Authenticate` | Evidência |
+| --- | --- | --- | --- |
+| `401` sem credencial | `BearerEntryPointSemDetalhes` (entry point customizado) | `Bearer` | Testado |
+| `401` com token inválido | `BearerEntryPointSemDetalhes` | `Bearer error="invalid_token"`, sem `error_description`, `error_uri` nem `resource_metadata` | Testado. O código `invalid_request` também é tratado pelo entry point, mas não há teste dedicado |
+| `401` em `/.well-known/**` | `HttpStatusEntryPoint` (cadeia 0) | Ausente | Testado (HTTP real) |
+| `503` por indisponibilidade do JWKS | `BearerEntryPointSemDetalhes` | Ausente, sem corpo | Testado |
+| `403` com token válido e sem papel autorizado | `BearerTokenAccessDeniedHandler`, padrão do Spring Security 7.1.1 registrado pelo Resource Server (a API não define `AccessDeniedHandler` próprio) | Segundo o código-fonte inspecionado: `Bearer error="insufficient_scope"` com `error_description` e `error_uri` fixos do Spring, sem dados do token | Status, `Cache-Control: no-store`, ausência de `Set-Cookie` e corpo vazio são testados. **Nenhum teste verifica o valor do header no `403`** |
+
+O `POST` público de ocorrências não emite o header (testado). Não se deve afirmar que todo `403` tenha `WWW-Authenticate` vazio, nem que o header nunca contenha descrição de erro.
+
+### Claims e propriedades observadas
+
+| Claim ou propriedade | Resultado observado |
+| --- | --- |
+| Algoritmo | `RS256`, com `kid` e assinatura conferida pela chave pública do JWKS |
+| Header `typ` | `JWT` |
+| Payload `typ` | `Bearer` |
+| `iss` | Igual ao issuer configurado |
+| `aud` | Contém `pre-hospitalar-api` |
+| `azp` | `pre-hospitalar-bff` |
+| `sub` | UUID igual ao identificador do usuário sintético |
+| `iat` e `exp` | Presentes; `exp - iat` = 300 s; `nbf` é verificado quando presente |
+| `acr` após autenticação por senha | `"1"` (nos dois usuários) |
+| Papéis | `resource_access.pre-hospitalar-api.roles` = `["CENTRAL"]` (e somente esse client em `resource_access`); sem a entrada da API para o usuário sem papel |
+
+Os tokens reais foram validados pelo `NimbusJwtDecoder` e pelos validadores de produção, e os papéis do Keycloak foram convertidos pelo conversor de produção em authorities da API. Autenticação (login no Keycloak), validação criptográfica (assinatura e claims) e autorização por papel permanecem etapas distintas.
+
+**Limites desta etapa:**
+
+- `acr=1` não comprova MFA (veja [MFA](#mfa-senha--totp)); o fluxo com TOTP foi comprovado na [Etapa 5C](#etapa-5c--mfa-com-totp-e-nível-de-autenticação-2).
+- A API não foi iniciada em servidor HTTP real nestes testes (MockMvc).
+- Usuários, credenciais, segredo, redirect URI e habilitação do BFF são **exclusivos dos testes** e não existem no realm versionado.
+- Não foram exercitados: logout, refresh token, expiração real de token (a expiração foi simulada por relógio adiantado) e rotação de chaves do Keycloak real.
+
+## Etapa 5C — MFA com TOTP e nível de autenticação 2
+
+Classes: `KeycloakRealmImportacaoRealTest` (configuração do realm importado, somente leitura), `SegurancaMfaTotpKeycloakHttpTest` (login real, tokens e HTTP) e `TotpDeTeste`/`TotpDeTesteTest` (gerador de códigos **sintéticos**, em `src/test`). Keycloak 26.8.1 e PostgreSQL 17.11 em containers descartáveis; o `infra/compose.oidc.yaml` **não** é executado. O fluxo de login usa Authorization Code com PKCE `S256` por cliente HTTP, **sem navegador**. Resultados informados no commit `49700f8`.
+
+### Configuração versionada comprovada
+
+| Item | Evidência |
+| --- | --- |
+| Fluxo Browser | `browserFlow` = `browser-mfa`; sequência verificada: cookie SSO (`ALTERNATIVE`) ou subfluxo de formulários (`ALTERNATIVE`), com nível 1 (LoA 1 + `auth-username-password-form`) e nível 2 (LoA 2 + `auth-otp-form`), ambos `CONDITIONAL` e nessa ordem |
+| ACR → LoA | Condições `conditional-level-of-authentication` com `loa-condition-level` `1` e `2` (mecanismo nativo do Keycloak) |
+| Client BFF | `minimum.acr.value` = `2` e `enabled` = `false` (permanece desabilitado no realm versionado) |
+| Origem de `acr` | Escopo `acr` com o mapper nativo `oidc-acr-mapper` (claim no access token); o client BFF não define mapper fixo além do de audience |
+| Política OTP | `totp`, `HmacSHA1`, 6 dígitos, período 30 s, `otpPolicyLookAheadWindow` = 1 |
+
+### Cenários validados
+
+Todos os cenários abaixo são **testes automatizados** com Keycloak real descartável. Nenhum comportamento é registrado aqui com base apenas em exploração manual.
+
+| Cenário | Resultado |
+| --- | --- |
+| Senha e TOTP válido no client BFF | Authorization code emitido; access token com `acr=2`; `iss`, `aud` e `azp` conforme a política |
+| Login apenas com senha em client de teste sem exigência de nível (`cliente-loa1-teste`, criado só no Keycloak descartável) | `acr=1`; a API com política de nível 2 responde `401`. Com uma política sintética de nível mínimo 1, o token passa da autenticação (resposta `403`, sem `invalid_token`) |
+| Usuário sem TOTP configurado | O Keycloak apresenta o cadastro de OTP; o authorization code só é emitido após um código válido de cadastro (`acr=2`); no login seguinte, o OTP cadastrado passa a ser exigido |
+| TOTP incorreto, ausente ou expirado | O fluxo não avança; o código correto fornecido em seguida é aceito |
+| Reutilização de um código TOTP já consumido | Rejeitada em outra autenticação |
+| Falhas repetidas de TOTP | Acionam o bloqueio temporário; mesmo o código correto depois não gera authorization code |
+| Autenticação interrompida antes do segundo fator (com e sem OTP configurado) | Não cria sessão reutilizável: `prompt=none` resulta em `login_required` e um novo fluxo volta ao login |
+| Sessão SSO que alcançou apenas o nível 1 solicitando o nível 2 | O OTP é exigido; após o código válido, `acr=2` |
+| Sessão SSO que alcançou o nível 2 | Reutilizada sem novo TOTP, mantendo `acr=2` (inclusive com `acr_values=1`) |
+| Sem `acr_values`, `acr_values=1`, `acr_values=2` e `claims` com `acr=1` não essencial | Em todos, a senha não basta: o TOTP é exigido e o token sai com `acr=2` |
+| Password grant (com TOTP) e Client Credentials no BFF | Rejeitados com `unauthorized_client` (`400` e `401`), sem `access_token` |
+| Token real `acr=2` com `CENTRAL` | `204` no endpoint de teste |
+| Token real `acr=2` sem papel autorizado | `403` |
+| Token ausente, com assinatura adulterada, payload `acr=2` sobre assinatura de token `acr=1`, sem assinatura ou malformado | `401` com `invalid_token` (ou desafio `Bearer` quando ausente) |
+| Política com issuer, audience, `azp` ou nível mínimo incompatíveis, ou relógio adiantado (+10 min) | `401`; a variante de controle devolve `204` |
+
+Observações:
+
+- Os resultados protegidos (`204`, `403`, `401`) foram observados em **endpoints exclusivos de teste** (`src/test`). Nenhum endpoint profissional de produção foi liberado.
+- `acr` ausente ou inválido gera `401` em testes com tokens **sintéticos** (Etapas 3 e 4), não com tokens do Keycloak real.
+- A expiração é simulada por relógio adiantado; a expiração real de um token do Keycloak não foi exercitada.
+- Não se declara ausência absoluta de bypass: apenas os cenários acima têm evidência. Logout, refresh token e rotação de chaves seguem sem teste.
+
+### Pendências de segurança da Etapa 5C
+
+- **Provisionamento inicial de TOTP.** Uma conta sem OTP que se autentica apenas com senha pode cadastrar o segundo fator no primeiro acesso (comportamento confirmado no teste acima). O processo de ativação das contas profissionais deverá garantir que esse cadastro ocorra de forma confiável. O cadastro inicial **não** deve ser considerado totalmente seguro enquanto esse processo não for definido e validado. A sequência técnica de ativação foi caracterizada posteriormente na [Etapa 5D-A2](#etapa-5d-a2--ativação-inicial-de-conta-sintética), sem que isso defina ou valide o processo institucional.
+- **Validade do nível de autenticação.** Ambas as condições de LoA usam `loa-max-age` = `36000` (10 horas). Esse valor influencia por quanto tempo o nível alcançado na sessão SSO pode ser reutilizado sem novo TOTP; **não** é a duração do access token (300 s). O prazo deve ser avaliado conforme os requisitos de segurança e **não foi alterado** nesta etapa.
+- **Fluxo Browser.** O fluxo `browser-mfa` não inclui os autenticadores `IdentityProviderRedirector` e `Organization` do fluxo Browser padrão. Se integrações futuras (provedores de identidade externos, organizações) dependerem deles, será necessário avaliá-los.
+- Permanecem as demais pendências: produção, homologação, gerenciamento de contas, BFF e frontend (veja [Limitações e pendências](#limitações-e-pendências)).
+
+## Correção 5C-R1 — piso operacional de ACR 2
+
+Commit `746a099`. A Etapa 5C deixava o nível mínimo configurável com `OIDC_MINIMUM_ACR` a partir de `1`, o que permitiria iniciar a API aceitando `acr=1` (apenas senha). A correção impõe o piso na **configuração operacional**:
+
+| Item | Comportamento |
+| --- | --- |
+| `OIDC_MINIMUM_ACR` | Continua **obrigatória**, sem valor padrão |
+| Piso | Valor numérico inteiro `>= 2` |
+| Rejeitados | `1`, `0`, negativos, valores não numéricos ou inválidos (`alto`, `2.5`, `99999999999`) e ausência da propriedade: a API **não inicia** |
+| Aceitos nos testes | `2` e `3` |
+| Mecanismo | `PisoDeAcrOperacionalValidator`, registrado como validador de propriedades de configuração (`configurationPropertiesValidator`) e executado durante o *binding* das propriedades pelo Spring Boot (falha na inicialização do contexto) |
+| Mensagem de falha | Indica a propriedade `app.security.jwt.minimum-acr` e o piso (`maior ou igual a 2`) |
+
+Não utilizar `OIDC_MINIMUM_ACR=1`: esse valor equivale a aceitar autenticação apenas com senha.
+
+**Políticas operacional e sintéticas.** O construtor de `SegurancaJwtProperties` ainda admite mínimo `1` **intencionalmente**, para que os testes construam políticas sintéticas (por exemplo, o decoder de nível 1 da Etapa 5B e a variante de client sem exigência de ACR). A validação do piso é aplicada pelo Spring ao processar `SegurancaJwtProperties` no contexto, inclusive quando registrada como `@Bean` de teste. Instâncias construídas diretamente com `new` fora desse processamento preservam apenas a validação do construtor. Os resultados dessas variantes não representam a política operacional. A configuração de testes (`src/test/resources/config/application.yaml`) usa `minimum-acr: 2`.
+
+Evidências: testes de `SegurancaJwtConfiguration` (falha de inicialização para `1`, `0`, `-1`, `alto`, `2.5` e `99999999999`; inicialização com `2` e `3`; mensagem de falha) e adaptação dos testes com Keycloak real (a política operacional dos testes passou a `2`).
+
+**Valor de `OIDC_MINIMUM_ACR` por ambiente:** este documento não define valores para homologação ou produção. A API exige o piso 2; a coerência com o fluxo do Keycloak implantado deverá ser confirmada quando o ambiente existir.
+
+## Etapa 5D-A1 — provisionamento profissional sintético
+
+Classe `SegurancaProvisionamentoProfissionalKeycloakHttpTest` (7 testes; commit `284c3c5`). Keycloak 26.8.1 e PostgreSQL 17.11 descartáveis; API validada por MockMvc com as cadeias de produção e o endpoint **exclusivo de teste** (`POST /__test__/acesso-profissional`). Todos os cenários são **testes automatizados** com contas **sintéticas**; a concessão de papel é uma operação administrativa **simulada** pelo próprio teste (`add-roles` via `kcadm`), e não um processo institucional.
+
+| Cenário | Resultado |
+| --- | --- |
+| Conta nova, sem concessão | Sem grupos nem papéis do client `pre-hospitalar-api` (diretos ou efetivos) nem do `realm-management`; ninguém no realm possui `CENTRAL` ou `REGULADOR` |
+| Conta criada pelo caminho administrativo padrão | Recebe apenas o papel default do realm; nenhum papel profissional |
+| Conta autenticada com senha e TOTP (`acr=2`), sem papel | Token real válido (`RS256`, assinatura conferida no JWKS, `iss`, `aud`, `azp` corretos), sem `roles` do client da API e sem authorities profissionais; endpoint de teste responde `403` |
+| Concessão administrativa simulada de `CENTRAL` | Somente `CENTRAL`, somente ao usuário esperado; `REGULADOR` e papéis do `realm-management` não são concedidos; a conta de controle não é afetada |
+| Token emitido **antes** da concessão | Não ganha o papel retroativamente; continua `403` |
+| Novo token emitido **depois** da concessão | `acr=2`, mesmo `sub`, `resource_access` somente com `pre-hospitalar-api` e `roles` = `["CENTRAL"]`; endpoint de teste responde `204` |
+| Conta de controle sem concessão | `acr=2`, sem papel; `403` |
+
+Observação: nesta etapa, as contas de teste foram criadas com senha definitiva e credencial TOTP **importada** pelo teste. A ativação inicial real pelos formulários do Keycloak é o objeto da Etapa 5D-A2.
+
+**Limites:** não existe aprovação institucional automatizada; o endpoint `204`/`403` é de teste e nenhuma rota profissional de produção foi liberada (`denyAll`); o BFF versionado permanece desabilitado.
+
+## Etapa 5D-A2 — ativação inicial de conta sintética
+
+Classe `SegurancaAtivacaoInicialKeycloakHttpTest` (9 testes na suíte, contando os casos parametrizados; commit `b7514b0`). O total informado passou de 1.461 para **1.471**. Os formulários reais do Keycloak são percorridos por cliente HTTP, sem navegador. Os resultados são **testes automatizados** com contas sintéticas, não um processo institucional.
+
+| Cenário | Resultado |
+| --- | --- |
+| Criação administrativa da conta com senha temporária | Sem papéis, sem grupos, sem TOTP; credencial `password` e ação obrigatória `UPDATE_PASSWORD` pendente |
+| Ordem das ações obrigatórias no realm | `CONFIGURE_TOTP` tem prioridade menor (executa antes) que `UPDATE_PASSWORD` |
+| Primeiro acesso no **client BFF** (nível 2), com e sem `CONFIGURE_TOTP` atribuído explicitamente | Senha temporária → **configuração de TOTP** → **troca obrigatória de senha** → authorization code. Código TOTP inválido e confirmação de senha divergente não concluem a etapa. Token com `acr=2`, sem papel profissional; endpoint de teste responde `403` |
+| Após a ativação | A senha temporária deixa de valer; novo login com a nova senha exige o TOTP cadastrado e emite `acr=2` |
+| Sequência inversa (senha primeiro, TOTP depois) | Demonstrada **somente** com um client descartável de nível 1: a primeira fase emite `acr=1`, e o login seguinte no BFF ainda exige o TOTP, resultando em `acr=2` sem papel (`403`). Esse client existe apenas no Keycloak descartável e **não** é a política operacional |
+| Senha inicial inválida | Não avança para as ações obrigatórias nem consome a troca pendente |
+| Ações obrigatórias pendentes (na etapa do TOTP e na da troca de senha) | Não são contornadas por `prompt=none` (`login_required`), `acr_values=1` nem pela reutilização da sessão interrompida; nenhum authorization code é emitido |
+| Concessão administrativa posterior de `CENTRAL` | O token emitido antes continua `403`; o emitido depois traz `CENTRAL` e recebe `204` no endpoint de teste |
+
+**Limites preservados (Etapas 5D-A1 e 5D-A2):**
+
+- Nenhum teste prova um processo institucional de ativação ou de aprovação de contas; **não existe aprovação institucional automatizada**, e o provisionamento operacional de contas profissionais **não está concluído**.
+- A **recuperação e a substituição seguras de TOTP** (por exemplo, perda do dispositivo) permanecem **pendentes**.
+- Os JWTs emitidos **não** têm revogação imediata por usuário: um token permanece válido até `exp` (300 s no realm).
+- O BFF versionado permanece **desabilitado**, as rotas profissionais de produção continuam bloqueadas por `denyAll` e o `POST` público de ocorrências permanece independente do JWKS.
+- O protótipo **não** está pronto para operação profissional real.
+
+## Ambiente de testes
+
+Os testes das Etapas 5A, 5B, 5C, 5D-A1 e 5D-A2 exigem um daemon Docker acessível ao Testcontainers com as imagens `postgres:17.11` e `quay.io/keycloak/keycloak:26.8.1` **já disponíveis**: `IdentidadeDescartavel` verifica a presença das imagens e **não as baixa**, falhando com mensagem explícita se estiverem ausentes. No ambiente local usado, que possui Docker Desktop e um daemon Docker nativo, as imagens estavam no Docker Desktop, e a execução usou:
+
+```bash
+DOCKER_HOST="unix://${HOME}/.docker/desktop/docker.sock" \
+    ./backend/mvnw -f backend/pom.xml clean verify
+```
+
+- `DOCKER_HOST` apenas seleciona o daemon utilizado pelo Testcontainers. O caminho do socket do Docker Desktop é específico deste ambiente local e **não** é requisito do projeto: em outro ambiente, basta um daemon acessível que possua as imagens.
+- Nenhuma alteração global de Docker ou de Testcontainers foi necessária.
+- Os recursos de identidade dos testes (containers, rede e dados do PostgreSQL em `tmpfs`) são descartáveis e removidos ao final de cada classe de teste.
+
+## Resultados e rastreabilidade
+
+Resultados **informados** (não foram reexecutados na atualização desta documentação; nenhum teste, Maven ou Docker foi executado para escrevê-la):
+
+| Marco | Testes aprovados |
+| --- | ---: |
+| Baseline antes da Etapa 5B | 1.374 |
+| Final da Etapa 5B (commit `99e17ef`) | 1.394 |
+| Final da Etapa 5C (commit `49700f8`) | 1.445 |
+| Final da correção 5C-R1 (commit `746a099`) | 1.454 |
+| Final da Etapa 5D-A1 (commit `284c3c5`) | 1.461 |
+| Final da Etapa 5D-A2 (commit `b7514b0`) | **1.471** |
+
+Etapa 5A: 17 testes de integração. Etapa 5B: 20 testes novos. Etapa 5D-A1: 7 testes (1.454 → 1.461). Etapa 5D-A2: 1.461 → 1.471. Resultado informado do `clean verify` da correção 5C-R1: `Tests run: 1454, Failures: 0, Errors: 0, Skipped: 0` e `BUILD SUCCESS`.
+
+**Verificação da auditoria AF-01 (commit `b7514b0`):** os relatórios Surefire existentes em `target` somam **59 suítes e 1.471 testes, com 0 falhas, 0 erros e 0 ignorados**. O `clean verify` completo foi reportado como `BUILD SUCCESS` anteriormente, mas **não foi reexecutado** na auditoria; os relatórios Surefire, isoladamente, não comprovam as demais fases do Maven.
+
+Commits: `aa66f4f` (Etapa 5A), `99e17ef` (Etapa 5B), `49700f8` (Etapa 5C), `746a099` (correção 5C-R1), `284c3c5` (Etapa 5D-A1) e `b7514b0` (Etapa 5D-A2).

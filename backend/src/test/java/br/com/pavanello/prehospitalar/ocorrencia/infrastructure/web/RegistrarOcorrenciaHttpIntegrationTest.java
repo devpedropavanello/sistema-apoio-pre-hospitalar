@@ -321,6 +321,77 @@ class RegistrarOcorrenciaHttpIntegrationTest {
         );
     }
 
+    @Test
+    void postComBearerInvalidoPersisteSemConsultarOProvedorDeIdentidadeIndisponivel() throws Exception {
+        HttpRequest requisicao = HttpRequest.newBuilder(URI.create("http://" + LOOPBACK + ":" + porta + ROTA))
+                .timeout(Duration.ofSeconds(15))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer token.invalido.sintetico")
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        corpo("\"" + DESCRICAO + "\"", "\"" + TELEFONE + "\"",
+                                "{\"enderecoInformado\":\"" + ENDERECO + "\"}"),
+                        StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<String> resposta = cliente.send(
+                requisicao, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        rastrearSeCriada(resposta);
+
+        assertEquals(201, resposta.statusCode());
+        assertEquals("no-store", resposta.headers().firstValue("Cache-Control").orElseThrow());
+        assertTrue(resposta.headers().firstValue("Set-Cookie").isEmpty());
+        assertTrue(resposta.headers().firstValue("WWW-Authenticate").isEmpty());
+        LinhaBanco linha = lerLinha(UUID.fromString(JsonPath.read(resposta.body(), "$.id")));
+        assertNotNull(linha);
+        assertEquals(DESCRICAO, linha.descricao());
+        assertEquals("RECEBIDA", linha.status());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("requisicoesNegadasPeloHttpReal")
+    void negaRequisicoesNaoPermitidasSemTocarNoBancoNemCriarSessao(
+            String nome, String metodo, String caminho, String authorization) throws Exception {
+        long totalAntes = contarTodas();
+        HttpRequest.Builder construtor = HttpRequest.newBuilder(URI.create("http://" + LOOPBACK + ":" + porta + caminho))
+                .timeout(Duration.ofSeconds(15))
+                .method(metodo, HttpRequest.BodyPublishers.noBody());
+        if (authorization != null) {
+            construtor.header("Authorization", authorization);
+        }
+
+        HttpResponse<String> resposta = cliente.send(
+                construtor.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+
+        assertEquals(401, resposta.statusCode());
+        if (caminho.startsWith("/.well-known/")) {
+            assertTrue(resposta.headers().firstValue("WWW-Authenticate").isEmpty());
+        } else {
+            String desafio = resposta.headers().firstValue("WWW-Authenticate").orElseThrow();
+            assertTrue(desafio.startsWith("Bearer"));
+            assertFalse(desafio.contains("resource_metadata"));
+            assertFalse(desafio.contains(".well-known"));
+        }
+        assertEquals("no-store", resposta.headers().firstValue("Cache-Control").orElseThrow());
+        assertTrue(resposta.headers().firstValue("Set-Cookie").isEmpty());
+        assertTrue(resposta.headers().firstValue("Location").isEmpty());
+        assertEquals("", resposta.body());
+        assertEquals(totalAntes, contarTodas());
+    }
+
+    static Stream<Arguments> requisicoesNegadasPeloHttpReal() {
+        return Stream.of(
+                Arguments.of("GET sem credencial", "GET", ROTA, null),
+                Arguments.of("PUT sem credencial", "PUT", ROTA, null),
+                Arguments.of("DELETE sem credencial", "DELETE", ROTA, null),
+                Arguments.of("GET com Bearer inválido", "GET", ROTA, "Bearer token.invalido.sintetico"),
+                Arguments.of("GET por identificador", "GET", ROTA + "/" + UUID.randomUUID(), null),
+                Arguments.of("metadados OAuth", "GET", "/.well-known/oauth-protected-resource", null),
+                Arguments.of("login", "GET", "/login", null),
+                Arguments.of("actuator", "GET", "/actuator/health", null)
+        );
+    }
+
     private HttpResponse<String> postar(String corpoJson) throws IOException, InterruptedException {
         HttpRequest requisicao = HttpRequest.newBuilder(URI.create("http://" + LOOPBACK + ":" + porta + ROTA))
                 .timeout(Duration.ofSeconds(15))
