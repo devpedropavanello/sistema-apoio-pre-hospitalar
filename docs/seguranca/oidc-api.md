@@ -5,6 +5,7 @@ Este documento descreve a infraestrutura de identidade da API. Distingue o que f
 - A configuração versionada (Compose, realm e exemplo de variáveis) foi criada e validada estaticamente na Etapa 1.
 - As Etapas 5A e 5B validaram, **somente em testes automatizados** e em containers descartáveis (Testcontainers), a importação do realm versionado e a integração da API com tokens emitidos por um Keycloak real (veja [Etapa 5A](#etapa-5a--infraestrutura-keycloak-real) e [Etapa 5B](#etapa-5b--tokens-reais-e-integração-com-a-api)).
 - A Etapa 5C e a correção 5C-R1 comprovaram, também **somente em testes automatizados** com Keycloak real descartável, o fluxo Browser `browser-mfa` (senha no nível 1, senha e TOTP no nível 2), a emissão de `acr=2` e a exigência operacional de nível mínimo 2 na API (veja [Etapa 5C](#etapa-5c--mfa-com-totp-e-nível-de-autenticação-2) e [Correção 5C-R1](#correção-5c-r1--piso-operacional-de-acr-2)).
+- As Etapas 5D-A1 e 5D-A2 caracterizaram, **também somente em testes automatizados** com Keycloak real descartável e contas sintéticas, a ausência de autorização profissional sem papel, a concessão administrativa **simulada** de `CENTRAL` e a ativação inicial de uma conta (senha temporária, troca de senha e TOTP). Não representam um processo institucional real (veja [Etapa 5D-A1](#etapa-5d-a1--provisionamento-profissional-sintético) e [Etapa 5D-A2](#etapa-5d-a2--ativação-inicial-de-conta-sintética)).
 - Nenhum Keycloak está implantado ou operando em produção, e a aplicação **não** possui fluxo profissional completo pronto para produção.
 
 ## Estado atual
@@ -16,6 +17,7 @@ Este documento descreve a infraestrutura de identidade da API. Distingue o que f
 | Inicialização dos containers (PostgreSQL e Keycloak) | **Validada em teste** (Etapa 5A) via Testcontainers, com imagens, comandos e healthcheck conferidos contra o Compose. O `infra/compose.oidc.yaml` em si **não** é executado pelos testes |
 | Emissão de tokens, claims `iss`, `aud`, `azp`, `typ`, `acr` e papéis | **Validada em teste** (Etapa 5B), com tokens reais de usuários sintéticos |
 | MFA (senha + TOTP) | **Configurado no realm versionado e validado em teste** (Etapa 5C), com Keycloak real descartável: fluxo `browser-mfa`, `acr=2` somente após o TOTP e `acr=1` somente com senha em client de teste sem exigência de nível (veja [MFA](#mfa-senha--totp)). **Não habilitado operacionalmente**: o client BFF está desabilitado, não há Keycloak implantado e o provisionamento inicial do TOTP está pendente |
+| Provisionamento e ativação de contas profissionais | **Caracterizados somente em testes** (Etapas 5D-A1 e 5D-A2), com contas sintéticas: sem papel não há autorização profissional, `CENTRAL` só aparece em token emitido após uma concessão administrativa simulada, e a ativação inicial segue a ordem de ações obrigatórias do realm. **Processo institucional de ativação e aprovação: não definido nem implementado** |
 | Piso operacional de `OIDC_MINIMUM_ACR` | **Implementado e testado** (correção 5C-R1): a configuração operacional exige inteiro `>= 2`; `1`, `0`, negativos, valores inválidos e ausência da propriedade impedem a inicialização (veja [Correção 5C-R1](#correção-5c-r1--piso-operacional-de-acr-2)) |
 | Spring Security, `JwtDecoder`, validação de claims e conversão de papéis | Implementados; testados com configuração sintética (Etapas 3 e 4) e com tokens reais do Keycloak em ambiente de testes (Etapas 5B e 5C) |
 | RBAC aplicado a rotas de produção | **Não aplicado**: a cadeia protegida continua `denyAll`. O `204` para `CENTRAL` ocorre apenas em um endpoint exclusivo de teste |
@@ -330,6 +332,20 @@ Classe `SegurancaTokensReaisKeycloakHttpTest`: um Keycloak real e descartável e
 
 A rota de teste autorizada **não** é uma rota operacional: nenhum endpoint profissional de produção foi liberado, e nenhum endpoint `GET` profissional foi publicado.
 
+### Header `WWW-Authenticate` por tipo de resposta
+
+O comportamento **não é uniforme** e depende de quem trata a resposta:
+
+| Resposta | Tratada por | `WWW-Authenticate` | Evidência |
+| --- | --- | --- | --- |
+| `401` sem credencial | `BearerEntryPointSemDetalhes` (entry point customizado) | `Bearer` | Testado |
+| `401` com token inválido | `BearerEntryPointSemDetalhes` | `Bearer error="invalid_token"`, sem `error_description`, `error_uri` nem `resource_metadata` | Testado. O código `invalid_request` também é tratado pelo entry point, mas não há teste dedicado |
+| `401` em `/.well-known/**` | `HttpStatusEntryPoint` (cadeia 0) | Ausente | Testado (HTTP real) |
+| `503` por indisponibilidade do JWKS | `BearerEntryPointSemDetalhes` | Ausente, sem corpo | Testado |
+| `403` com token válido e sem papel autorizado | `BearerTokenAccessDeniedHandler`, padrão do Spring Security 7.1.1 registrado pelo Resource Server (a API não define `AccessDeniedHandler` próprio) | Segundo o código-fonte inspecionado: `Bearer error="insufficient_scope"` com `error_description` e `error_uri` fixos do Spring, sem dados do token | Status, `Cache-Control: no-store`, ausência de `Set-Cookie` e corpo vazio são testados. **Nenhum teste verifica o valor do header no `403`** |
+
+O `POST` público de ocorrências não emite o header (testado). Não se deve afirmar que todo `403` tenha `WWW-Authenticate` vazio, nem que o header nunca contenha descrição de erro.
+
 ### Claims e propriedades observadas
 
 | Claim ou propriedade | Resultado observado |
@@ -399,7 +415,7 @@ Observações:
 
 ### Pendências de segurança da Etapa 5C
 
-- **Provisionamento inicial de TOTP.** Uma conta sem OTP que se autentica apenas com senha pode cadastrar o segundo fator no primeiro acesso (comportamento confirmado no teste acima). O processo de ativação das contas profissionais deverá garantir que esse cadastro ocorra de forma confiável. O cadastro inicial **não** deve ser considerado totalmente seguro enquanto esse processo não for definido e validado.
+- **Provisionamento inicial de TOTP.** Uma conta sem OTP que se autentica apenas com senha pode cadastrar o segundo fator no primeiro acesso (comportamento confirmado no teste acima). O processo de ativação das contas profissionais deverá garantir que esse cadastro ocorra de forma confiável. O cadastro inicial **não** deve ser considerado totalmente seguro enquanto esse processo não for definido e validado. A sequência técnica de ativação foi caracterizada posteriormente na [Etapa 5D-A2](#etapa-5d-a2--ativação-inicial-de-conta-sintética), sem que isso defina ou valide o processo institucional.
 - **Validade do nível de autenticação.** Ambas as condições de LoA usam `loa-max-age` = `36000` (10 horas). Esse valor influencia por quanto tempo o nível alcançado na sessão SSO pode ser reutilizado sem novo TOTP; **não** é a duração do access token (300 s). O prazo deve ser avaliado conforme os requisitos de segurança e **não foi alterado** nesta etapa.
 - **Fluxo Browser.** O fluxo `browser-mfa` não inclui os autenticadores `IdentityProviderRedirector` e `Organization` do fluxo Browser padrão. Se integrações futuras (provedores de identidade externos, organizações) dependerem deles, será necessário avaliá-los.
 - Permanecem as demais pendências: produção, homologação, gerenciamento de contas, BFF e frontend (veja [Limitações e pendências](#limitações-e-pendências)).
@@ -425,9 +441,50 @@ Evidências: testes de `SegurancaJwtConfiguration` (falha de inicialização par
 
 **Valor de `OIDC_MINIMUM_ACR` por ambiente:** este documento não define valores para homologação ou produção. A API exige o piso 2; a coerência com o fluxo do Keycloak implantado deverá ser confirmada quando o ambiente existir.
 
+## Etapa 5D-A1 — provisionamento profissional sintético
+
+Classe `SegurancaProvisionamentoProfissionalKeycloakHttpTest` (7 testes; commit `284c3c5`). Keycloak 26.8.1 e PostgreSQL 17.11 descartáveis; API validada por MockMvc com as cadeias de produção e o endpoint **exclusivo de teste** (`POST /__test__/acesso-profissional`). Todos os cenários são **testes automatizados** com contas **sintéticas**; a concessão de papel é uma operação administrativa **simulada** pelo próprio teste (`add-roles` via `kcadm`), e não um processo institucional.
+
+| Cenário | Resultado |
+| --- | --- |
+| Conta nova, sem concessão | Sem grupos nem papéis do client `pre-hospitalar-api` (diretos ou efetivos) nem do `realm-management`; ninguém no realm possui `CENTRAL` ou `REGULADOR` |
+| Conta criada pelo caminho administrativo padrão | Recebe apenas o papel default do realm; nenhum papel profissional |
+| Conta autenticada com senha e TOTP (`acr=2`), sem papel | Token real válido (`RS256`, assinatura conferida no JWKS, `iss`, `aud`, `azp` corretos), sem `roles` do client da API e sem authorities profissionais; endpoint de teste responde `403` |
+| Concessão administrativa simulada de `CENTRAL` | Somente `CENTRAL`, somente ao usuário esperado; `REGULADOR` e papéis do `realm-management` não são concedidos; a conta de controle não é afetada |
+| Token emitido **antes** da concessão | Não ganha o papel retroativamente; continua `403` |
+| Novo token emitido **depois** da concessão | `acr=2`, mesmo `sub`, `resource_access` somente com `pre-hospitalar-api` e `roles` = `["CENTRAL"]`; endpoint de teste responde `204` |
+| Conta de controle sem concessão | `acr=2`, sem papel; `403` |
+
+Observação: nesta etapa, as contas de teste foram criadas com senha definitiva e credencial TOTP **importada** pelo teste. A ativação inicial real pelos formulários do Keycloak é o objeto da Etapa 5D-A2.
+
+**Limites:** não existe aprovação institucional automatizada; o endpoint `204`/`403` é de teste e nenhuma rota profissional de produção foi liberada (`denyAll`); o BFF versionado permanece desabilitado.
+
+## Etapa 5D-A2 — ativação inicial de conta sintética
+
+Classe `SegurancaAtivacaoInicialKeycloakHttpTest` (9 testes na suíte, contando os casos parametrizados; commit `b7514b0`). O total informado passou de 1.461 para **1.471**. Os formulários reais do Keycloak são percorridos por cliente HTTP, sem navegador. Os resultados são **testes automatizados** com contas sintéticas, não um processo institucional.
+
+| Cenário | Resultado |
+| --- | --- |
+| Criação administrativa da conta com senha temporária | Sem papéis, sem grupos, sem TOTP; credencial `password` e ação obrigatória `UPDATE_PASSWORD` pendente |
+| Ordem das ações obrigatórias no realm | `CONFIGURE_TOTP` tem prioridade menor (executa antes) que `UPDATE_PASSWORD` |
+| Primeiro acesso no **client BFF** (nível 2), com e sem `CONFIGURE_TOTP` atribuído explicitamente | Senha temporária → **configuração de TOTP** → **troca obrigatória de senha** → authorization code. Código TOTP inválido e confirmação de senha divergente não concluem a etapa. Token com `acr=2`, sem papel profissional; endpoint de teste responde `403` |
+| Após a ativação | A senha temporária deixa de valer; novo login com a nova senha exige o TOTP cadastrado e emite `acr=2` |
+| Sequência inversa (senha primeiro, TOTP depois) | Demonstrada **somente** com um client descartável de nível 1: a primeira fase emite `acr=1`, e o login seguinte no BFF ainda exige o TOTP, resultando em `acr=2` sem papel (`403`). Esse client existe apenas no Keycloak descartável e **não** é a política operacional |
+| Senha inicial inválida | Não avança para as ações obrigatórias nem consome a troca pendente |
+| Ações obrigatórias pendentes (na etapa do TOTP e na da troca de senha) | Não são contornadas por `prompt=none` (`login_required`), `acr_values=1` nem pela reutilização da sessão interrompida; nenhum authorization code é emitido |
+| Concessão administrativa posterior de `CENTRAL` | O token emitido antes continua `403`; o emitido depois traz `CENTRAL` e recebe `204` no endpoint de teste |
+
+**Limites preservados (Etapas 5D-A1 e 5D-A2):**
+
+- Nenhum teste prova um processo institucional de ativação ou de aprovação de contas; **não existe aprovação institucional automatizada**, e o provisionamento operacional de contas profissionais **não está concluído**.
+- A **recuperação e a substituição seguras de TOTP** (por exemplo, perda do dispositivo) permanecem **pendentes**.
+- Os JWTs emitidos **não** têm revogação imediata por usuário: um token permanece válido até `exp` (300 s no realm).
+- O BFF versionado permanece **desabilitado**, as rotas profissionais de produção continuam bloqueadas por `denyAll` e o `POST` público de ocorrências permanece independente do JWKS.
+- O protótipo **não** está pronto para operação profissional real.
+
 ## Ambiente de testes
 
-Os testes das Etapas 5A, 5B e 5C exigem um daemon Docker acessível ao Testcontainers com as imagens `postgres:17.11` e `quay.io/keycloak/keycloak:26.8.1` **já disponíveis**: `IdentidadeDescartavel` verifica a presença das imagens e **não as baixa**, falhando com mensagem explícita se estiverem ausentes. No ambiente local usado, que possui Docker Desktop e um daemon Docker nativo, as imagens estavam no Docker Desktop, e a execução usou:
+Os testes das Etapas 5A, 5B, 5C, 5D-A1 e 5D-A2 exigem um daemon Docker acessível ao Testcontainers com as imagens `postgres:17.11` e `quay.io/keycloak/keycloak:26.8.1` **já disponíveis**: `IdentidadeDescartavel` verifica a presença das imagens e **não as baixa**, falhando com mensagem explícita se estiverem ausentes. No ambiente local usado, que possui Docker Desktop e um daemon Docker nativo, as imagens estavam no Docker Desktop, e a execução usou:
 
 ```bash
 DOCKER_HOST="unix://${HOME}/.docker/desktop/docker.sock" \
@@ -447,8 +504,12 @@ Resultados **informados** (não foram reexecutados na atualização desta docume
 | Baseline antes da Etapa 5B | 1.374 |
 | Final da Etapa 5B (commit `99e17ef`) | 1.394 |
 | Final da Etapa 5C (commit `49700f8`) | 1.445 |
-| Final da correção 5C-R1 (commit `746a099`) | **1.454** |
+| Final da correção 5C-R1 (commit `746a099`) | 1.454 |
+| Final da Etapa 5D-A1 (commit `284c3c5`) | 1.461 |
+| Final da Etapa 5D-A2 (commit `b7514b0`) | **1.471** |
 
-Etapa 5A: 17 testes de integração. Etapa 5B: 20 testes novos. Resultado informado do último `clean verify` (correção 5C-R1): `Tests run: 1454, Failures: 0, Errors: 0, Skipped: 0` e `BUILD SUCCESS`.
+Etapa 5A: 17 testes de integração. Etapa 5B: 20 testes novos. Etapa 5D-A1: 7 testes (1.454 → 1.461). Etapa 5D-A2: 1.461 → 1.471. Resultado informado do `clean verify` da correção 5C-R1: `Tests run: 1454, Failures: 0, Errors: 0, Skipped: 0` e `BUILD SUCCESS`.
 
-Commits: `aa66f4f` (Etapa 5A), `99e17ef` (Etapa 5B), `49700f8` (Etapa 5C) e `746a099` (correção 5C-R1).
+**Verificação da auditoria AF-01 (commit `b7514b0`):** os relatórios Surefire existentes em `target` somam **59 suítes e 1.471 testes, com 0 falhas, 0 erros e 0 ignorados**. O `clean verify` completo foi reportado como `BUILD SUCCESS` anteriormente, mas **não foi reexecutado** na auditoria; os relatórios Surefire, isoladamente, não comprovam as demais fases do Maven.
+
+Commits: `aa66f4f` (Etapa 5A), `99e17ef` (Etapa 5B), `49700f8` (Etapa 5C), `746a099` (correção 5C-R1), `284c3c5` (Etapa 5D-A1) e `b7514b0` (Etapa 5D-A2).

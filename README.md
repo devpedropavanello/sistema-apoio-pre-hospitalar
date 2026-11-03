@@ -595,7 +595,9 @@ DOCKER_HOST="unix://${HOME}/.docker/desktop/docker.sock" \
 
 `DOCKER_HOST` apenas seleciona o daemon utilizado pelo Testcontainers. O caminho do socket do Docker Desktop é específico desse ambiente e **não** é requisito do projeto: basta um daemon acessível com as imagens necessárias. Nenhuma alteração global de Docker ou de Testcontainers foi necessária, e os recursos de identidade criados pelos testes são descartáveis.
 
-Resultado informado para o commit `746a099` (correção 5C-R1), **não reexecutado** na atualização desta documentação: `Tests run: 1454, Failures: 0, Errors: 0, Skipped: 0` e `BUILD SUCCESS`. Marcos informados: 1.394 testes ao final da Etapa 5B, 1.445 ao final da Etapa 5C e 1.454 ao final da correção 5C-R1 (detalhes em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md)).
+Resultados **informados** nos marcos de cada etapa, **não reexecutados** na atualização desta documentação (nenhum Maven, Docker ou teste foi executado para escrevê-la): 1.394 testes ao final da Etapa 5B, 1.445 ao final da Etapa 5C, 1.454 ao final da correção 5C-R1 (commit `746a099`, `BUILD SUCCESS`), 1.461 ao final da Etapa 5D-A1 (commit `284c3c5`) e 1.471 ao final da Etapa 5D-A2 (commit `b7514b0`). Detalhes em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md).
+
+Verificação posterior (auditoria AF-01, sobre o commit `b7514b0`): os relatórios Surefire existentes no diretório `target` somam **59 suítes e 1.471 testes, com 0 falhas, 0 erros e 0 ignorados**. Esses relatórios comprovam apenas a execução dos testes; o `clean verify` completo foi reportado como `BUILD SUCCESS` em execução anterior e **não foi reexecutado** na auditoria, e os relatórios, isoladamente, não comprovam as demais fases do Maven.
 
 ### Tipos de teste
 
@@ -620,6 +622,8 @@ Resultado informado para o commit `746a099` (correção 5C-R1), **não reexecuta
 - Tokens reais e API (`SegurancaTokensReaisKeycloakHttpTest`, Etapa 5B, 20 testes): Authorization Code com PKCE `S256`, usuários sintéticos, validação do access token pelo `NimbusJwtDecoder` e pelos validadores de produção, e `204`/`403`/`401` no endpoint exclusivo de teste, com MockMvc.
 - MFA e TOTP (`SegurancaMfaTotpKeycloakHttpTest`, `TotpDeTeste` e as verificações do realm em `KeycloakRealmImportacaoRealTest`, Etapa 5C): fluxo `browser-mfa`, `acr=2` após senha e TOTP, rejeição dos cenários de TOTP inválido, ausente, expirado ou reutilizado, sessões SSO e `acr_values`, com códigos TOTP sintéticos gerados apenas nos testes.
 - Piso operacional de `OIDC_MINIMUM_ACR` (`SegurancaJwtConfigurationTest`, correção 5C-R1): falha de inicialização para valores abaixo de `2`.
+- Provisionamento profissional (`SegurancaProvisionamentoProfissionalKeycloakHttpTest`, Etapa 5D-A1, 7 testes): conta sintética com `acr=2` sem papel profissional (`403`), concessão administrativa **simulada** de `CENTRAL` e novo token com o papel (`204`), no endpoint exclusivo de teste.
+- Ativação inicial de conta (`SegurancaAtivacaoInicialKeycloakHttpTest`, Etapa 5D-A2, 9 testes): senha temporária, ações obrigatórias do Keycloak, configuração inicial de TOTP e `acr=2` sem papel profissional (`403`), pelos formulários reais do Keycloak.
 
 **Testes de integração com Spring e PostgreSQL descartável**, com contexto completo da aplicação (`@SpringBootTest`) e banco real criado pelo Testcontainers:
 
@@ -658,7 +662,19 @@ A API usa Spring Security com OAuth2 Resource Server (JWT). Há três cadeias, a
 | 1 | somente `POST /api/v1/ocorrencias` (caminho exato, sem barra final) | `permitAll`, **sem Resource Server**: o header `Authorization` nem é lido, e o registro não depende do Keycloak. |
 | 2 | todo o resto | Resource Server JWT ativo e `denyAll`. Sem credencial ou com token inválido: `401`; token válido, porém sem autorização: `403`. |
 
-Em todas: sem sessão HTTP (stateless), sem formulário de login, HTTP Basic, logout local, cache de requisição ou CSRF; token aceito **somente** no header `Authorization: Bearer` (nunca por query string, formulário ou cookie); `Cache-Control: no-store`; CORS sem nenhuma origem autorizada (uma requisição de outra origem, inclusive o `POST` público, é recusada com `403`; chamadas sem `Origin`, como as de um BFF no servidor, não são afetadas); `WWW-Authenticate` sem descrição de erro nem `resource_metadata`; o `StrictHttpFirewall` rejeita `TRACE` com `400`.
+Em todas: sem sessão HTTP (stateless), sem formulário de login, HTTP Basic, logout local, cache de requisição ou CSRF; token aceito **somente** no header `Authorization: Bearer` (nunca por query string, formulário ou cookie); `Cache-Control: no-store`; CORS sem nenhuma origem autorizada (uma requisição de outra origem, inclusive o `POST` público, é recusada com `403`; chamadas sem `Origin`, como as de um BFF no servidor, não são afetadas); o `StrictHttpFirewall` rejeita `TRACE` com `400`.
+
+**Header `WWW-Authenticate` por tipo de resposta** (cadeia 2, salvo indicação). O comportamento **não é uniforme**:
+
+| Resposta | Tratada por | `WWW-Authenticate` | Evidência |
+| --- | --- | --- | --- |
+| `401` sem credencial | `BearerEntryPointSemDetalhes` (entry point customizado) | `Bearer` | Testado |
+| `401` com token inválido | `BearerEntryPointSemDetalhes` | `Bearer error="invalid_token"`, sem `error_description`, `error_uri` nem `resource_metadata` | Testado. O código `invalid_request` também é tratado pelo entry point, mas não há teste dedicado |
+| `401` em `/.well-known/**` (cadeia 0) | `HttpStatusEntryPoint` | Ausente | Testado (HTTP real) |
+| `503` por indisponibilidade do JWKS | `BearerEntryPointSemDetalhes` | Ausente (sem corpo) | Testado |
+| `403` com token válido e sem `CENTRAL`/`REGULADOR` | `BearerTokenAccessDeniedHandler`, padrão do Spring Security 7.1.1 registrado pelo Resource Server (a API não define `AccessDeniedHandler` próprio) | Segundo o código-fonte inspecionado: `Bearer error="insufficient_scope"` com `error_description` e `error_uri` fixos do Spring, sem dados do token | Status, `Cache-Control: no-store`, ausência de `Set-Cookie` e corpo vazio são testados. **Nenhum teste verifica o valor do header no `403`** |
+
+No `POST` público de ocorrências (cadeia 1), o header também não é emitido (testado). Portanto, não se deve afirmar que todo `403` tenha `WWW-Authenticate` vazio, nem que o header nunca contenha descrição de erro. Nenhuma dessas respostas contém token, URL interna ou mensagem técnica.
 
 O `JwtDecoder` aceita somente `RS256`, é criado sem consultar o JWKS e aplica estes validadores (todos devem passar; a falha devolve `401` sem revelar o motivo; a indisponibilidade do JWKS devolve `503`, veja [Validação criptográfica, cache e indisponibilidade do JWKS](#validação-criptográfica-cache-e-indisponibilidade-do-jwks)):
 
@@ -714,12 +730,16 @@ Como a falha técnica é distinguida: o `JwtDecoder` lança `BadJwtException` pa
 
 ### Integração com tokens reais do Keycloak
 
-Etapas 5A, 5B e 5C (com a correção 5C-R1), **somente em testes**, com Keycloak 26.8.1 e PostgreSQL 17.11 de identidade descartáveis (Testcontainers). Detalhes, claims e limites em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md).
+Etapas 5A, 5B e 5C (com a correção 5C-R1) e 5D-A1 e 5D-A2, **somente em testes**, com Keycloak 26.8.1 e PostgreSQL 17.11 de identidade descartáveis (Testcontainers). Detalhes, claims e limites em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md).
 
 - **Etapa 5A (17 testes):** importação real do realm versionado `pre-hospitalar`; clients `pre-hospitalar-api` e `pre-hospitalar-bff`; roles `CENTRAL` e `REGULADOR`; nenhum usuário nem grupo no realm importado; autorregistro desabilitado; OIDC Discovery e JWKS (somente chaves públicas, uma chave de assinatura `RS256`); isolamento e remoção dos containers e da rede. A configuração do realm é consultada somente para leitura.
 - **Etapa 5B (20 testes):** Authorization Code com PKCE `S256` e usuários sintéticos produzem access tokens reais, validados pelo `NimbusJwtDecoder` e pelos validadores de produção. Os papéis de `resource_access.pre-hospitalar-api.roles` são convertidos em authorities. No endpoint **exclusivo de teste**: token válido com `CENTRAL` → `204`; token válido sem papel autorizado → `403`; token ausente, adulterado ou malformado → `401`. O Keycloak rejeitou Direct Access Grants e Client Credentials no client BFF e autorizações sem PKCE `S256` válido. Naquela etapa, o login apenas com senha produziu `acr=1`, antes de o realm ter o fluxo `browser-mfa`.
 - **Etapa 5C — MFA com TOTP:** o realm versionado define o fluxo Browser `browser-mfa` com os mecanismos nativos de LoA do Keycloak (nível 1 = senha; nível 2 = senha e TOTP) e o client `pre-hospitalar-bff` exige nível mínimo 2 (e continua desabilitado). O `acr` vem do escopo nativo `acr`, sem mapper fixo. Com Keycloak real descartável, o login com senha e TOTP emite `acr=2` (`204` no endpoint de teste para `CENTRAL`; `403` sem papel); o login apenas com senha em um client de teste sem exigência de nível emite `acr=1` e é rejeitado (`401`) pela política de nível 2. TOTP incorreto, ausente, expirado ou reutilizado, falhas repetidas, sessões SSO de nível 1 e `acr_values` inferior ao exigido não produzem token de nível 2 sem o segundo fator. Os códigos TOTP são sintéticos e existem somente nos testes.
 - **Correção 5C-R1 — piso operacional de ACR:** `OIDC_MINIMUM_ACR` continua obrigatória e deve ser um inteiro `>= 2`; `1`, `0`, negativos, valores inválidos e ausência impedem a inicialização (`PisoDeAcrOperacionalValidator`, no *binding* das propriedades). Valores `2` e `3` foram aceitos nos testes.
+- **Etapa 5D-A1 — provisionamento profissional (7 testes; 1.454 → 1.461):** testes automatizados com contas **sintéticas**. Uma conta autenticada com `acr=2` (senha e TOTP) permanece **sem** autorização profissional enquanto não houver papel: o token não traz `CENTRAL` nem `REGULADOR`, e o endpoint exclusivo de teste responde `403`. Contas novas não recebem papéis profissionais por default, grupos ou composites (o caminho administrativo padrão aplica apenas o papel default do realm). `CENTRAL` só aparece depois de uma **operação administrativa sintética** feita pelo próprio teste (`add-roles`): o token emitido **antes** da concessão continua sem permissão (`403`), e um **novo** token traz somente `CENTRAL` (`204`). Uma conta de controle sem concessão segue em `403`. Nesta etapa, as contas de teste foram criadas com senha definitiva e credencial TOTP importada; a ativação inicial pelos formulários do Keycloak é a Etapa 5D-A2.
+- **Etapa 5D-A2 — ativação inicial (9 testes na suíte; 1.461 → 1.471 no total):** testes automatizados com conta **sintética** criada administrativamente com senha temporária e sem papéis, nem TOTP. Pelos formulários reais do Keycloak: senha temporária → troca obrigatória de senha → configuração inicial de TOTP → token com `acr=2`, sem papel profissional (`403`). **No client BFF de nível 2, a configuração de TOTP ocorre antes da troca de senha**, conforme a ordem de ações obrigatórias do realm; a sequência inversa (senha primeiro, TOTP depois) foi demonstrada **somente** com um client descartável de nível 1 (`acr=1` na primeira fase), que não representa a política operacional. A senha temporária deixa de valer depois da troca, ações obrigatórias pendentes não geram authorization code por contornos testados (`prompt=none`, `acr_values=1`, sessão reutilizada), e uma concessão posterior de `CENTRAL` só aparece no token emitido depois dela.
+
+Estas etapas são **testes automatizados** com Keycloak descartável. **Não** representam um processo institucional real: não existe aprovação institucional automatizada, a concessão de papel é apenas simulada no teste, e o provisionamento operacional de contas profissionais **não** está concluído.
 
 | Claim ou propriedade | Resultado observado |
 | --- | --- |
@@ -744,7 +764,11 @@ Valores dinâmicos dos testes (porta, `sub`, usuários e segredos sintéticos) n
 
 **Pendências de segurança do MFA** (detalhes em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md#pendências-de-segurança-da-etapa-5c)):
 
-- **Provisionamento inicial de TOTP:** uma conta sem OTP autenticada apenas com senha pode cadastrar o segundo fator no primeiro acesso. O processo de ativação das contas profissionais deve garantir que esse cadastro seja confiável; não está definido nem validado.
+- **Provisionamento inicial de TOTP:** uma conta sem OTP autenticada apenas com senha pode cadastrar o segundo fator no primeiro acesso. A sequência técnica de ativação foi caracterizada em testes com Keycloak descartável (Etapa 5D-A2), mas o **processo institucional** de ativação das contas profissionais, que deve garantir que esse cadastro seja confiável, **não está definido nem validado**.
+- **Recuperação e substituição segura de TOTP:** pendentes (por exemplo, perda do dispositivo); não definidas nem testadas.
+- **Sem revogação imediata por usuário:** os JWTs emitidos permanecem válidos até `exp` (300 s no realm); não há revogação imediata por usuário nem lista de revogação na API.
+- **Sem aprovação institucional automatizada:** a concessão de `CENTRAL`/`REGULADOR` é uma operação administrativa no Keycloak (simulada nos testes), sem fluxo de aprovação implementado.
+- **Estado do protótipo:** o BFF versionado permanece **desabilitado**, as rotas profissionais de produção continuam bloqueadas por `denyAll`, o `POST` público de ocorrências segue independente do JWKS, e o protótipo **não** está pronto para operação profissional real.
 - **Validade do nível de autenticação:** `loa-max-age=36000` (10 horas) influencia a reutilização do nível na sessão SSO, não a duração do access token (300 s). O prazo deve ser avaliado conforme os requisitos de segurança.
 - **Fluxo Browser:** `browser-mfa` não inclui `IdentityProviderRedirector` nem `Organization`; avaliar caso integrações futuras dependam deles.
 
