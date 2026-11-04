@@ -705,6 +705,56 @@ describe("RegistrarOcorrenciaForm — sem novo envio automático em situações 
   });
 });
 
+async function recuperarConectividade(): Promise<void> {
+  await act(async () => {
+    window.dispatchEvent(new Event("online"));
+    await new Promise((resolver) => setTimeout(resolver, 0));
+  });
+}
+
+describe("RegistrarOcorrenciaForm — recuperação de conectividade (PWA-02-A3)", () => {
+  it("R01: após falha de comunicação, o evento online não reenvia nem confirma o registro", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<RegistrarOcorrenciaForm />);
+
+    await enviarComDadosPreenchidos(usuario);
+    await esperarResultadoIncerto();
+    esperarCamposPreservados();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const textoAntes = regiaoStatus().textContent;
+
+    await recuperarConectividade();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    esperarCamposPreservados();
+    expect(regiaoStatus().textContent).toBe(textoAntes);
+    expect(regiaoStatus().textContent).not.toMatch(/sucesso|recebid[ao] pelo protótipo/i);
+    expect(regiaoStatus().textContent).not.toContain(ID);
+  });
+
+  it("R02: após HTTP 504 TEMPO_ESGOTADO com registroIncerto, o evento online não reenvia nem confirma o registro", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(resposta(504, { codigo: "TEMPO_ESGOTADO", registroIncerto: true }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await enviarComDadosPreenchidos(usuario);
+    await esperarResultadoIncerto();
+    esperarCamposPreservados();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const textoAntes = regiaoStatus().textContent;
+
+    await recuperarConectividade();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    esperarCamposPreservados();
+    expect(regiaoStatus().textContent).toBe(textoAntes);
+    expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i);
+    expect(regiaoStatus().textContent).not.toMatch(/sucesso|recebid[ao] pelo protótipo/i);
+    expect(regiaoStatus().textContent).not.toContain(ID);
+  });
+});
+
 describe("RegistrarOcorrenciaForm — privacidade", () => {
   it("não escreve dados da ocorrência no console nem em armazenamento do navegador", async () => {
     const usuario = userEvent.setup();

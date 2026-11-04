@@ -787,6 +787,37 @@ describe("Geolocalização — desfechos do envio", () => {
     });
   });
 
+  it.each([
+    ["falha de rede", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["HTTP 504 com registroIncerto", () => Promise.resolve(resposta(504, { codigo: "TEMPO_ESGOTADO", registroIncerto: true }))],
+  ])("R03: %s seguido do evento online não solicita nova localização, não reenvia e preserva as coordenadas", async (_nome, desfecho) => {
+    const usuario = userEvent.setup();
+    fetchMock.mockImplementationOnce(desfecho);
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencherObrigatorios(usuario);
+    await capturarEntregando(usuario);
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada|não foi possível confirmar/i));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await new Promise((resolver) => setTimeout(resolver, 0));
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+    expect(watchPosition).not.toHaveBeenCalled();
+    expect(textoDaLocalizacao()).toContain("-22,12346");
+    expect(botaoRemover().disabled).toBe(false);
+    expect(campoDescricao().value).toBe(DESCRICAO);
+    expect(campoTelefone().value).toBe(TELEFONE);
+    expect(campoEndereco().value).toBe(ENDERECO);
+    expect(regiaoStatus().textContent).not.toMatch(/sucesso|recebid[ao] pelo protótipo/i);
+  });
+
   it("preserva as coordenadas em falha de rede", async () => {
     const usuario = userEvent.setup();
     fetchMock.mockRejectedValueOnce(new TypeError("falha de rede"));
