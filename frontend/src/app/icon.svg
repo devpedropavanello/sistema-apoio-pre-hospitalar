@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="APH">
+  <rect width="512" height="512" rx="96" fill="#0b57d0"/>
+  <g transform="translate(256 256) scale(0.88) translate(-202 -85)">
+    <path fill="#fff" fill-rule="evenodd" d="M0 170 L47 0 H83 L130 170 H94 L83.5 132 H46.5 L36 170 Z M65 65 L74.65 100 H55.35 Z"/>
+    <g fill="none" stroke="#fff" stroke-width="34">
+      <path d="M177 0 V170"/>
+      <path d="M177 17 H212 A35.5 35.5 0 0 1 212 88 H177"/>
+      <path d="M311 0 V170"/>
+      <path d="M387 0 V170"/>
+      <path d="M311 85 H387"/>
+    </g>
+  </g>
+</svg>
