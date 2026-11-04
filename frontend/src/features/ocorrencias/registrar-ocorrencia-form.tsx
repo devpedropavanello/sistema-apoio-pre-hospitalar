@@ -2,13 +2,20 @@
 
 import { useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 
-import type { ErroValidacao, RegistroOcorrenciaPayload } from "../../lib/ocorrencias/tipos";
+import type {
+  ErroValidacao,
+  LocalizacaoRegistro,
+  RegistroOcorrenciaPayload,
+} from "../../lib/ocorrencias/tipos";
 import {
   TAMANHO_MAXIMO_DESCRICAO,
   TAMANHO_MAXIMO_ENDERECO,
+  removerEspacosComoJava,
   validarRegistro,
 } from "../../lib/ocorrencias/validacao";
+import { LocalizacaoAtual } from "./localizacao-atual";
 import estilos from "./registrar-ocorrencia-form.module.css";
+import { useLocalizacaoAtual, type Coordenadas } from "./use-localizacao-atual";
 
 /** Rota relativa do BFF (Route Handler do Next.js); o navegador nunca chama o backend diretamente. */
 const ROTA_BFF = "/api/v1/ocorrencias";
@@ -16,7 +23,8 @@ const ROTA_BFF = "/api/v1/ocorrencias";
 const TEMPO_LIMITE_CLIENTE_MS = 15_000;
 
 type Campo = "descricao" | "telefone" | "endereco";
-type ErrosPorCampo = Partial<Record<Campo, string>>;
+type ErroDoCampo = { codigo: string; mensagem: string };
+type ErrosPorCampo = Partial<Record<Campo, ErroDoCampo>>;
 
 const ORDEM_DOS_CAMPOS: readonly Campo[] = ["descricao", "telefone", "endereco"];
 
@@ -49,7 +57,10 @@ function mensagemDoCampo(campo: Campo, codigo: string): string {
       return "O telefone deve estar no formato internacional (E.164), como +5500000000000.";
     case "endereco":
       if (codigo === "OBRIGATORIO" || codigo === "LOCALIZACAO_INSUFICIENTE") {
-        return "Informe o endereço da ocorrência.";
+        return "Informe o endereço da ocorrência ou use a localização atual do dispositivo.";
+      }
+      if (codigo === "FORA_DO_INTERVALO" || codigo === "COORDENADAS_INCOMPLETAS") {
+        return "A localização do dispositivo não foi aceita. Remova-a e informe o endereço da ocorrência.";
       }
       if (codigo === "TAMANHO_EXCEDIDO") {
         return `O endereço deve ter no máximo ${TAMANHO_MAXIMO_ENDERECO} caracteres.`;
@@ -76,12 +87,37 @@ function campoDoContrato(campo: string): Campo | undefined {
   }
 }
 
+function erroDoCampo(campo: Campo, codigo: string): ErroDoCampo {
+  return { codigo, mensagem: mensagemDoCampo(campo, codigo) };
+}
+
+/** Erros do endereço que só existem enquanto não há coordenadas selecionadas. */
+const ERROS_DE_LOCALIZACAO_AUSENTE: ReadonlySet<string> = new Set(["OBRIGATORIO", "LOCALIZACAO_INSUFICIENTE"]);
+/** Erros do endereço que descrevem as coordenadas selecionadas (rejeitadas pela validação ou pelo backend). */
+const ERROS_DE_COORDENADAS: ReadonlySet<string> = new Set(["FORA_DO_INTERVALO", "COORDENADAS_INCOMPLETAS"]);
+
+/**
+ * Descarta apenas os erros de localização que ficaram obsoletos com a mudança da seleção de coordenadas.
+ * Ao selecionar coordenadas, a ausência de localização e a rejeição de coordenadas anteriores deixam de valer;
+ * ao removê-las, deixa de valer a rejeição das coordenadas removidas. Erros reais do endereço (tamanho,
+ * formato) e dos demais campos permanecem.
+ */
+function sincronizarErrosComLocalizacao(atuais: ErrosPorCampo, haCoordenadas: boolean): ErrosPorCampo {
+  const codigo = atuais.endereco?.codigo;
+  if (codigo === undefined) return atuais;
+  const obsoleto = ERROS_DE_COORDENADAS.has(codigo) || (haCoordenadas && ERROS_DE_LOCALIZACAO_AUSENTE.has(codigo));
+  if (!obsoleto) return atuais;
+  const restantes = { ...atuais };
+  delete restantes.endereco;
+  return restantes;
+}
+
 function errosPorCampo(erros: readonly ErroValidacao[]): ErrosPorCampo {
   const resultado: ErrosPorCampo = {};
   for (const { campo, codigo } of erros) {
     const controle = campoDoContrato(campo);
     if (controle !== undefined && resultado[controle] === undefined) {
-      resultado[controle] = mensagemDoCampo(controle, codigo);
+      resultado[controle] = erroDoCampo(controle, codigo);
     }
   }
   return resultado;
@@ -138,7 +174,7 @@ async function interpretarResposta(resposta: Response): Promise<Desfecho> {
     if (ehObjeto(corpo) && typeof corpo.campo === "string" && typeof corpo.codigo === "string") {
       const controle = campoDoContrato(corpo.campo);
       if (controle !== undefined) {
-        return { tipo: "campos", erros: { [controle]: mensagemDoCampo(controle, corpo.codigo) } };
+        return { tipo: "campos", erros: { [controle]: erroDoCampo(controle, corpo.codigo) } };
       }
     }
     return {
@@ -183,6 +219,16 @@ async function interpretarResposta(resposta: Response): Promise<Desfecho> {
   }
 }
 
+function montarLocalizacao(endereco: string, coordenadas: Coordenadas | undefined): LocalizacaoRegistro {
+  if (coordenadas === undefined) {
+    return { enderecoInformado: endereco };
+  }
+  const { latitude, longitude } = coordenadas;
+  return removerEspacosComoJava(endereco) === ""
+    ? { latitude, longitude }
+    : { enderecoInformado: endereco, latitude, longitude };
+}
+
 function descreverCampo(base: string, campo: Campo, temErro: boolean): string {
   return temErro ? `${base}-${campo}-dica ${base}-${campo}-erro` : `${base}-${campo}-dica`;
 }
@@ -195,6 +241,23 @@ export function RegistrarOcorrenciaForm() {
   const [erros, setErros] = useState<ErrosPorCampo>({});
   const [mensagem, setMensagem] = useState<Mensagem | null>(null);
   const [enviando, setEnviando] = useState(false);
+  const localizacao = useLocalizacaoAtual();
+  const coordenadas = localizacao.estado.situacao === "obtida" ? localizacao.estado.coordenadas : undefined;
+  const enderecoObrigatorio = coordenadas === undefined;
+
+  // Ajuste de estado derivado durante a renderização: quando a seleção de coordenadas muda, os erros de
+  // localização obsoletos saem junto. Não revalida o formulário nem envia: só descarta o que deixou de valer.
+  const [coordenadasVistas, setCoordenadasVistas] = useState(coordenadas);
+  if (coordenadasVistas !== coordenadas) {
+    setCoordenadasVistas(coordenadas);
+    const sincronizados = sincronizarErrosComLocalizacao(erros, coordenadas !== undefined);
+    if (sincronizados !== erros) {
+      setErros(sincronizados);
+      if (Object.keys(sincronizados).length === 0) {
+        setMensagem((atual) => (atual?.tipo === "validacao" ? null : atual));
+      }
+    }
+  }
 
   // Trava síncrona: o estado do React só muda no próximo render e não basta contra envios concorrentes.
   const envioEmAndamento = useRef(false);
@@ -232,7 +295,7 @@ export function RegistrarOcorrenciaForm() {
     const payload: RegistroOcorrenciaPayload = {
       descricao,
       telefoneContato: telefone,
-      localizacao: { enderecoInformado: endereco },
+      localizacao: montarLocalizacao(endereco, coordenadas),
     };
 
     const invalidos = errosPorCampo(validarRegistro(payload));
@@ -244,6 +307,7 @@ export function RegistrarOcorrenciaForm() {
     }
 
     envioEmAndamento.current = true;
+    localizacao.cancelarCapturaPendente();
     setErros({});
     setEnviando(true);
     setMensagem({ tipo: "enviando", texto: TEXTO_ENVIANDO });
@@ -266,6 +330,7 @@ export function RegistrarOcorrenciaForm() {
         setDescricao("");
         setTelefone("");
         setEndereco("");
+        localizacao.descartar();
         setMensagem({ tipo: "sucesso", texto: TEXTO_SUCESSO, identificador: desfecho.identificador });
       } else if (desfecho.tipo === "campos") {
         setErros(desfecho.erros);
@@ -307,7 +372,7 @@ export function RegistrarOcorrenciaForm() {
         {erros.descricao !== undefined ? (
           <p id={`${base}-descricao-erro`} className={estilos.erroCampo}>
             <span aria-hidden="true">⚠ </span>
-            {erros.descricao}
+            {erros.descricao.mensagem}
           </p>
         ) : null}
       </div>
@@ -336,7 +401,7 @@ export function RegistrarOcorrenciaForm() {
         {erros.telefone !== undefined ? (
           <p id={`${base}-telefone-erro`} className={estilos.erroCampo}>
             <span aria-hidden="true">⚠ </span>
-            {erros.telefone}
+            {erros.telefone.mensagem}
           </p>
         ) : null}
       </div>
@@ -344,7 +409,10 @@ export function RegistrarOcorrenciaForm() {
       <div className={estilos.campo}>
         <label htmlFor={`${base}-endereco`}>Endereço da ocorrência</label>
         <p id={`${base}-endereco-dica`} className={estilos.dica}>
-          Informe rua, número, bairro e cidade. Máximo de {TAMANHO_MAXIMO_ENDERECO} caracteres.
+          Informe rua, número, bairro e cidade. Máximo de {TAMANHO_MAXIMO_ENDERECO} caracteres.{" "}
+          {enderecoObrigatorio
+            ? "Obrigatório, a menos que você use a localização atual do dispositivo."
+            : "Opcional, pois a localização do dispositivo foi selecionada."}
         </p>
         <input
           id={`${base}-endereco`}
@@ -355,18 +423,25 @@ export function RegistrarOcorrenciaForm() {
           value={endereco}
           onChange={aoAlterar("endereco", setEndereco)}
           readOnly={enviando}
-          required
-          aria-required="true"
+          required={enderecoObrigatorio}
+          aria-required={enderecoObrigatorio}
           aria-invalid={erros.endereco !== undefined}
           aria-describedby={descreverCampo(base, "endereco", erros.endereco !== undefined)}
         />
         {erros.endereco !== undefined ? (
           <p id={`${base}-endereco-erro`} className={estilos.erroCampo}>
             <span aria-hidden="true">⚠ </span>
-            {erros.endereco}
+            {erros.endereco.mensagem}
           </p>
         ) : null}
       </div>
+
+      <LocalizacaoAtual
+        estado={localizacao.estado}
+        desabilitado={enviando}
+        aoCapturar={localizacao.capturar}
+        aoDescartar={localizacao.descartar}
+      />
 
       <button type="submit" className={estilos.botao} disabled={enviando}>
         {enviando ? "Enviando…" : "Registrar ocorrência"}

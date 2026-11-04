@@ -43,7 +43,7 @@ function textoDoErro(campo: HTMLElement): string {
   return document.getElementById(idErro ?? "")?.textContent ?? "";
 }
 function botaoEnviar(): HTMLButtonElement {
-  return screen.getByRole("button") as HTMLButtonElement;
+  return screen.getByRole("button", { name: /registrar ocorrência|enviando/i }) as HTMLButtonElement;
 }
 function regiaoStatus(): HTMLElement {
   return screen.getByRole("status");
