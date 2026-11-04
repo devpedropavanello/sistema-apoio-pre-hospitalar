@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
@@ -11,7 +10,6 @@ const ROTA_BFF = "/api/v1/ocorrencias";
 const ID = "6f1c1e0a-3b7d-4c1e-9a52-0d4f3c2b1a90";
 const REGISTRADA_EM = "2026-10-20T15:00:00Z";
 
-// Dados exclusivamente fictícios.
 const DESCRICAO = "Ocorrência sintética para demonstração.";
 const TELEFONE = "+5500000000000";
 const ENDERECO = "Rua Fictícia, 100, Cidade Exemplo";
@@ -59,7 +57,6 @@ async function preencher(
   await usuario.type(campoEndereco(), endereco);
 }
 
-/** Preenche por colagem (mais rápido) valores longos. */
 async function colar(usuario: ReturnType<typeof userEvent.setup>, campo: HTMLElement, texto: string) {
   await usuario.click(campo);
   await usuario.paste(texto);
@@ -157,7 +154,6 @@ describe("RegistrarOcorrenciaForm — validação antes do envio", () => {
     render(<RegistrarOcorrenciaForm />);
 
     await preencher(usuario, { descricao: "x" });
-    // 😀 ocupa 2 unidades UTF-16 e 1 ponto de código: no limite exato, é válido.
     await usuario.clear(campoDescricao());
     await colar(usuario, campoDescricao(), "😀".repeat(TAMANHO_MAXIMO_DESCRICAO + 1));
     await usuario.click(botaoEnviar());
@@ -477,7 +473,6 @@ describe("RegistrarOcorrenciaForm — erros do BFF/backend", () => {
   });
 });
 
-/** Resposta sem corpo JSON reconhecível (ex.: página HTML de um intermediário). */
 function respostaHtml(status: number): Response {
   return new Response("<html><body>Bad Gateway http://interno:8080/x</body></html>", {
     status,
@@ -497,7 +492,6 @@ function esperarCamposPreservados(): void {
   expect(botaoEnviar().disabled).toBe(false);
 }
 
-/** Resultado incerto: nega sucesso, não afirma ausência de registro e não incentiva novo envio. */
 async function esperarResultadoIncerto(): Promise<void> {
   await waitFor(() => expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i));
   const texto = regiaoStatus().textContent ?? "";

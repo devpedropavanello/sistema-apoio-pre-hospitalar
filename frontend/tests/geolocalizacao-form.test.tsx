@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
@@ -1067,7 +1066,6 @@ describe("Geolocalização — sincronização dos erros de localização", () =
     await usuario.click(botaoRemover());
     await new Promise((resolver) => setTimeout(resolver, 50));
     expect(fetchMock).not.toHaveBeenCalled();
-    // Nenhuma validação nova: o campo vazio não ganha erro até o próximo envio explícito.
     expect(campoEndereco().getAttribute("aria-invalid")).toBe("false");
   });
 
