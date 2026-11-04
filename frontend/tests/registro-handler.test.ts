@@ -434,7 +434,6 @@ describe("falhas de comunicação", () => {
 
   it("responde 504 em timeout, sem retry e sem afirmar que a ocorrência não foi registrada", async () => {
     const upstream = await subir(() => {
-      // Nunca responde: simula interrupção após o envio.
     });
 
     const inicio = Date.now();
@@ -455,7 +454,6 @@ describe("falhas de comunicação", () => {
     const upstream = await subir((_req, resposta) => {
       resposta.writeHead(201, { "Content-Type": "application/json" });
       resposta.write("{\"id\":");
-      // Não termina o corpo.
     });
 
     const resposta = await handlerPara(upstream.origem, 150)(requisicao());

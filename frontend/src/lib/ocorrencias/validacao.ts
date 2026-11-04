@@ -9,13 +9,8 @@ import type {
 export const TAMANHO_MAXIMO_DESCRICAO = 4000;
 export const TAMANHO_MAXIMO_ENDERECO = 500;
 
-// Mesma expressão do backend (Ocorrencia.TELEFONE), aplicada após o strip.
 const TELEFONE_E164 = /^\+[1-9][0-9]{1,14}$/;
 
-// Character.isWhitespace do Java (usado por String.strip()): separadores Unicode
-// (Zs/Zl/Zp) exceto os não separáveis U+00A0, U+2007 e U+202F, mais \t \n \u000B \f \r \u001C-\u001F.
-// String.prototype.trim() do JavaScript difere: remove U+00A0, U+2007, U+202F e U+FEFF
-// e não remove \u001C-\u001F.
 const ESPACOS_JAVA = "\\t\\n\\u000B\\f\\r\\u001C-\\u001F \\u1680\\u2000-\\u2006\\u2008-\\u200A\\u2028\\u2029\\u205F\\u3000";
 const ESPACOS_INICIAIS = new RegExp(`^[${ESPACOS_JAVA}]+`);
 const ESPACOS_FINAIS = new RegExp(`[${ESPACOS_JAVA}]+$`);
@@ -27,7 +22,6 @@ export function removerEspacosComoJava(texto: string): string {
   return texto.replace(ESPACOS_INICIAIS, "").replace(ESPACOS_FINAIS, "");
 }
 
-/** Equivale a String.codePointCount do Java; um surrogate isolado conta como um ponto de código. */
 export function contarPontosDeCodigo(texto: string): number {
   return Array.from(texto).length;
 }
@@ -47,12 +41,6 @@ function primeiraChaveDesconhecida(
   return Object.keys(objeto).find((chave) => !permitidas.includes(chave));
 }
 
-/**
- * Valida somente a estrutura do corpo (objeto, tipos, números finitos, propriedades
- * permitidas) e monta um payload apenas com as propriedades do contrato. Não aplica
- * trim, máscara nem outra normalização: os valores seguem exatamente como recebidos.
- * Regras de domínio ficam com o backend (e com `validarRegistro`, para uso em formulários).
- */
 export function montarPayloadRegistro(entrada: unknown): ResultadoMontagem {
   if (!ehObjetoSimples(entrada)) {
     return { ok: false, campo: "corpo" };
@@ -82,8 +70,6 @@ export function montarPayloadRegistro(entrada: unknown): ResultadoMontagem {
   const { enderecoInformado, latitude, longitude } = localizacao;
   const montada: LocalizacaoRegistro = {};
 
-  // No backend, enderecoInformado, latitude e longitude são opcionais: ausente e null são
-  // equivalentes (DTO com Double/String anuláveis). O null é omitido do payload encaminhado.
   if (enderecoInformado !== undefined && enderecoInformado !== null) {
     if (typeof enderecoInformado !== "string") {
       return { ok: false, campo: "localizacao.enderecoInformado" };
@@ -131,10 +117,6 @@ function validarIntervalo(campo: string, valor: number, limite: number): ErroVal
     : undefined;
 }
 
-/**
- * Espelha as regras de domínio do backend para feedback antecipado (por exemplo, em um
- * formulário). Não substitui a validação do servidor, que continua sendo a autoridade final.
- */
 export function validarRegistro(payload: RegistroOcorrenciaPayload): ErroValidacao[] {
   const erros: ErroValidacao[] = [];
 

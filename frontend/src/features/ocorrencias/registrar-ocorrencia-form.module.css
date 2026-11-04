@@ -42,7 +42,6 @@
   border-radius: 0.5rem;
   background: transparent;
   color: inherit;
-  /* 16px evita ampliação automática ao focar o campo em navegadores móveis. */
   font: inherit;
   font-size: 1rem;
 }

@@ -1,4 +1,3 @@
-/** O corpo foi recebido, mas não pode ser lido como texto UTF-8 dentro do limite. */
 export class CorpoIlegivelError extends Error {
   constructor(mensagem: string) {
     super(mensagem);
@@ -13,11 +12,6 @@ export class LimiteExcedidoError extends CorpoIlegivelError {
   }
 }
 
-/**
- * Lê um corpo HTTP como texto UTF-8 interrompendo a leitura ao ultrapassar `limiteBytes`.
- * Falha com `LimiteExcedidoError` acima do limite e com `CorpoIlegivelError` para UTF-8 inválido.
- * Erros de rede e abortos do fetch/Request propagam-se sem alteração.
- */
 export async function lerTextoLimitado(
   corpo: ReadableStream<Uint8Array> | null,
   limiteBytes: number,

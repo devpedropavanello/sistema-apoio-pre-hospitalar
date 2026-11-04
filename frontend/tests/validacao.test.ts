@@ -237,7 +237,6 @@ describe("validarRegistro (regras de domínio)", () => {
   });
 
   it("conta emojis como um ponto de código no limite da descrição", () => {
-    // 4.000 emojis = 8.000 unidades UTF-16, mas 4.000 pontos de código.
     expect(validarRegistro(payloadValido({ descricao: "😀".repeat(4000) }))).toEqual([]);
     expect(validarRegistro(payloadValido({ descricao: "😀".repeat(4001) }))).toEqual([
       { campo: "descricao", codigo: "TAMANHO_EXCEDIDO" },

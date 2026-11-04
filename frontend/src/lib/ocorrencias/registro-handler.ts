@@ -30,7 +30,6 @@ const MENSAGENS: Record<CodigoErroBff, string> = {
   RESPOSTA_INVALIDA: `O serviço respondeu de forma inesperada e o registro não pôde ser confirmado. ${INCERTEZA}`,
 };
 
-/** Falhas ocorridas depois do envio ao backend: o registro pode ter sido persistido. */
 const CODIGOS_COM_REGISTRO_INCERTO: ReadonlySet<CodigoErroBff> = new Set([
   "TEMPO_ESGOTADO",
   "FALHA_DE_COMUNICACAO",
@@ -38,9 +37,7 @@ const CODIGOS_COM_REGISTRO_INCERTO: ReadonlySet<CodigoErroBff> = new Set([
 ]);
 
 export type OpcoesRegistroOcorrenciaHandler = {
-  /** Origem do backend (esquema, host e porta), lida a cada chamada, somente no servidor. */
   obterOrigem: () => string | undefined;
-  /** Tempo máximo total (conexão, envio e leitura da resposta) em milissegundos. */
   timeoutMs: number;
 };
 
@@ -65,7 +62,6 @@ function erro(status: number, codigo: CodigoErroBff): Response {
   return json(status, corpo);
 }
 
-/** Resolve o destino fixo: somente a origem é configurável; o caminho nunca vem da requisição. */
 function resolverDestino(origem: string | undefined): URL | undefined {
   if (!origem) {
     return undefined;
@@ -103,10 +99,6 @@ function diasNoMes(ano: number, mes: number): number {
   return mes === 2 ? (bissexto ? 29 : 28) : [4, 6, 9, 11].includes(mes) ? 30 : 31;
 }
 
-/**
- * `Date.parse` aceita dias de calendário inexistentes (ex.: 31/02) e os normaliza para o mês
- * seguinte; por isso o dia é conferido separadamente, sem alterar o texto recebido.
- */
 function ehInstanteValido(texto: string): boolean {
   const partes = INSTANTE_ISO.exec(texto);
   if (partes === null || Number.isNaN(Date.parse(texto))) {
@@ -157,14 +149,6 @@ async function traduzirRespostaDoBackend(resposta: Response): Promise<Response> 
   return resposta.status === 400 ? erro(400, "CORPO_INVALIDO") : erro(502, "FALHA_DE_COMUNICACAO");
 }
 
-/**
- * Cria o manipulador POST do BFF de registro público de ocorrências:
- * navegador → Route Handler → backend Spring Boot.
- *
- * Não registra logs, não encaminha cookies/Authorization/Origin, não segue redirecionamentos,
- * não repete requisições e não afirma que a ocorrência deixou de ser registrada quando a
- * confirmação não foi recebida.
- */
 export function criarRegistroOcorrenciaHandler(
   opcoes: OpcoesRegistroOcorrenciaHandler,
 ): (request: Request) => Promise<Response> {

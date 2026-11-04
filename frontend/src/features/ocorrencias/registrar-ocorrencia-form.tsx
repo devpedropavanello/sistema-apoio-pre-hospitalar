@@ -17,9 +17,7 @@ import { LocalizacaoAtual } from "./localizacao-atual";
 import estilos from "./registrar-ocorrencia-form.module.css";
 import { useLocalizacaoAtual, type Coordenadas } from "./use-localizacao-atual";
 
-/** Rota relativa do BFF (Route Handler do Next.js); o navegador nunca chama o backend diretamente. */
 const ROTA_BFF = "/api/v1/ocorrencias";
-/** Acima do tempo limite do BFF (10 s), para que a resposta do servidor chegue antes, quando houver. */
 const TEMPO_LIMITE_CLIENTE_MS = 15_000;
 
 type Campo = "descricao" | "telefone" | "endereco";
@@ -70,7 +68,6 @@ function mensagemDoCampo(campo: Campo, codigo: string): string {
   }
 }
 
-/** Traduz o nome do campo do contrato HTTP para o controle correspondente deste formulário. */
 function campoDoContrato(campo: string): Campo | undefined {
   switch (campo) {
     case "descricao":
@@ -91,17 +88,9 @@ function erroDoCampo(campo: Campo, codigo: string): ErroDoCampo {
   return { codigo, mensagem: mensagemDoCampo(campo, codigo) };
 }
 
-/** Erros do endereço que só existem enquanto não há coordenadas selecionadas. */
 const ERROS_DE_LOCALIZACAO_AUSENTE: ReadonlySet<string> = new Set(["OBRIGATORIO", "LOCALIZACAO_INSUFICIENTE"]);
-/** Erros do endereço que descrevem as coordenadas selecionadas (rejeitadas pela validação ou pelo backend). */
 const ERROS_DE_COORDENADAS: ReadonlySet<string> = new Set(["FORA_DO_INTERVALO", "COORDENADAS_INCOMPLETAS"]);
 
-/**
- * Descarta apenas os erros de localização que ficaram obsoletos com a mudança da seleção de coordenadas.
- * Ao selecionar coordenadas, a ausência de localização e a rejeição de coordenadas anteriores deixam de valer;
- * ao removê-las, deixa de valer a rejeição das coordenadas removidas. Erros reais do endereço (tamanho,
- * formato) e dos demais campos permanecem.
- */
 function sincronizarErrosComLocalizacao(atuais: ErrosPorCampo, haCoordenadas: boolean): ErrosPorCampo {
   const codigo = atuais.endereco?.codigo;
   if (codigo === undefined) return atuais;
@@ -136,10 +125,8 @@ async function lerJson(resposta: Response): Promise<unknown> {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Apenas a estrutura do instante; a validação de calendário é responsabilidade do BFF. */
 const INSTANTE_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 
-/** Só uma confirmação completa (UUID, status RECEBIDA e instante) autoriza indicar sucesso. */
 function identificadorConfirmado(corpo: unknown): string | undefined {
   if (
     ehObjeto(corpo) &&
@@ -159,7 +146,6 @@ type Desfecho =
   | { tipo: "campos"; erros: ErrosPorCampo }
   | { tipo: "mensagem"; mensagem: Mensagem };
 
-/** Interpreta a resposta do BFF sem presumir um formato único de corpo. */
 async function interpretarResposta(resposta: Response): Promise<Desfecho> {
   const corpo = await lerJson(resposta);
 
@@ -203,7 +189,6 @@ async function interpretarResposta(resposta: Response): Promise<Desfecho> {
         },
       };
     default:
-      // Somente o BFF, antes de qualquer envio, informa que o serviço não está configurado.
       if (resposta.status === 503 && ehObjeto(corpo) && corpo.codigo === "SERVICO_NAO_CONFIGURADO") {
         return {
           tipo: "mensagem",
@@ -213,8 +198,6 @@ async function interpretarResposta(resposta: Response): Promise<Desfecho> {
           },
         };
       }
-      // Qualquer outra falha (502, 504, 503 genérico, 500...) pode ter ocorrido depois do envio, ou
-      // ter sido emitida por um intermediário: o desfecho não é conhecido, com ou sem `registroIncerto`.
       return { tipo: "mensagem", mensagem: { tipo: "incerto", texto: TEXTO_INCERTO } };
   }
 }
@@ -245,8 +228,6 @@ export function RegistrarOcorrenciaForm() {
   const coordenadas = localizacao.estado.situacao === "obtida" ? localizacao.estado.coordenadas : undefined;
   const enderecoObrigatorio = coordenadas === undefined;
 
-  // Ajuste de estado derivado durante a renderização: quando a seleção de coordenadas muda, os erros de
-  // localização obsoletos saem junto. Não revalida o formulário nem envia: só descarta o que deixou de valer.
   const [coordenadasVistas, setCoordenadasVistas] = useState(coordenadas);
   if (coordenadasVistas !== coordenadas) {
     setCoordenadasVistas(coordenadas);
@@ -259,7 +240,6 @@ export function RegistrarOcorrenciaForm() {
     }
   }
 
-  // Trava síncrona: o estado do React só muda no próximo render e não basta contra envios concorrentes.
   const envioEmAndamento = useRef(false);
   const descricaoRef = useRef<HTMLTextAreaElement>(null);
   const telefoneRef = useRef<HTMLInputElement>(null);
@@ -291,7 +271,6 @@ export function RegistrarOcorrenciaForm() {
       return;
     }
 
-    // Valores exatamente como digitados: sem trim, máscara ou conversão; o backend normaliza e decide.
     const payload: RegistroOcorrenciaPayload = {
       descricao,
       telefoneContato: telefone,
@@ -340,7 +319,6 @@ export function RegistrarOcorrenciaForm() {
         setMensagem(desfecho.mensagem);
       }
     } catch {
-      // Sem resposta (rede, tempo esgotado no cliente): o servidor pode ter recebido o registro.
       setMensagem({ tipo: "incerto", texto: TEXTO_INCERTO });
     } finally {
       clearTimeout(temporizador);

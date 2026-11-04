@@ -20,7 +20,6 @@ export type UpstreamDescartavel = {
   fechar: () => Promise<void>;
 };
 
-/** Servidor HTTP local e descartável (loopback, porta efêmera) que simula o backend. */
 export async function iniciarUpstream(comportamento: ComportamentoUpstream): Promise<UpstreamDescartavel> {
   const requisicoes: RequisicaoRecebida[] = [];
   const servidor = createServer((original, resposta) => {
@@ -52,7 +51,6 @@ export async function iniciarUpstream(comportamento: ComportamentoUpstream): Pro
   };
 }
 
-/** Origem local em que nada escuta: a conexão é recusada. */
 export async function origemSemServidor(): Promise<string> {
   const upstream = await iniciarUpstream((_requisicao, resposta) => resposta.end());
   const origem = upstream.origem;
