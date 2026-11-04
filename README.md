@@ -575,6 +575,13 @@ O endereço pode ser substituído explicitamente:
 
 Atenção: escolher uma interface externa (por exemplo, `0.0.0.0` ou o IP da rede local) expõe a API a outras máquinas da rede. Este protótipo não tem autenticação, autorização nem TLS, e o loopback **não** substitui essas proteções: ele apenas limita o acesso à máquina local.
 
+## Configuração do frontend
+
+O frontend lê a origem da API em `BACKEND_API_ORIGIN`. Para configurá-la localmente, copie `frontend/.env.example` para `frontend/.env.local`, que é ignorado pelo Git, e ajuste o valor se necessário. O exemplo versionado contém somente valores fictícios.
+
+- `BACKEND_API_ORIGIN` é usada apenas no servidor Next.js (Route Handler do BFF). Não use o prefixo `NEXT_PUBLIC_`: o valor nunca deve ser enviado ao navegador.
+- Informe somente esquema, host e porta, sem caminho. Exemplo: `http://127.0.0.1:8080`.
+
 ## Testes e build
 
 Com o JDK 25 e o Docker disponíveis, execute a partir da raiz do repositório:
