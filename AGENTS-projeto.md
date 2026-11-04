@@ -33,6 +33,14 @@ Respeitar as versões registradas e não criar diretórios, serviços ou depend�
 - Validar entradas, não expor detalhes internos e testar regras, validações e fluxos críticos.
 - Executar o backend pelo Maven Wrapper.
 
+## Comentários
+
+- Não adicionar comentários, JavaDocs, TODOs ou FIXMEs ao código-fonte e aos testes. Utilizar nomes expressivos e organização clara.
+- Permitir comentários úteis em arquivos de configuração, scripts e exemplos de variáveis de ambiente, quando orientarem quem executa ou mantém o ambiente.
+- Preservar diretivas funcionais e avisos legais obrigatórios.
+- Documentar decisões arquiteturais e explicações extensas em Markdown.
+- Não inserir comentários desnecessários.
+
 ## Git
 
 - Manter `main` estável e usar branches curtas `feat/`, `fix/`, `refactor/` ou `docs/`.
