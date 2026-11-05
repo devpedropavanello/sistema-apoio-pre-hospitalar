@@ -2,7 +2,7 @@
 
 Este documento descreve o comportamento **efetivamente implementado** na feature `feat/consulta-ocorrencias`, incluindo a consulta individual, a listagem paginada, a persistência JPA e a composição Spring. Quando houve diferença entre o planejamento e o código, vale o código. As referências a classes, métodos, constantes, códigos de erro e limites foram conferidas diretamente nas classes de `ocorrencia/application/`, `ocorrencia/infrastructure/` e nos testes correspondentes. O que não existe no código aparece apenas nas seções [Segurança e limites de acesso](#12-segurança-e-limites-de-acesso) e [Funcionalidades não integradas](#13-funcionalidades-não-integradas), identificado como **não implementado**.
 
-> **Escopo.** É um contrato **interno** de um protótipo acadêmico: duas operações de leitura (consulta individual e listagem paginada) disponíveis somente para outros componentes da própria aplicação, sobre a tabela `ocorrencias`. **Não existe nenhum endpoint HTTP `GET`**, nenhuma autenticação ou autorização aplicada a essas consultas e nenhum isolamento por instituição. Os dados lidos são os mesmos gravados pelo `POST /api/v1/ocorrencias` público e podem ser sensíveis. Todos os exemplos usam dados fictícios.
+> **Escopo.** É um contrato **interno** de um protótipo acadêmico: duas operações de leitura (consulta individual e listagem paginada) sobre a tabela `ocorrencias`. As duas são expostas pelos endpoints protegidos `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}`, descritos em [`consulta-ocorrencias-http.md`](consulta-ocorrencias-http.md) (autenticação, papéis `CENTRAL` e `REGULADOR` e `acr` mínimo 2). **Não existe isolamento por instituição.** Os dados lidos são os mesmos gravados pelo `POST /api/v1/ocorrencias` público e podem ser sensíveis. Todos os exemplos usam dados fictícios.
 
 ## Sumário
 
@@ -27,14 +27,14 @@ Permitir que a aplicação **leia** ocorrências já registradas, de duas formas
 - **consulta individual:** devolve os dados completos de uma ocorrência a partir do seu identificador (`OcorrenciaId`);
 - **listagem paginada:** devolve um **resumo mínimo** (identificador, status e instante de registro) das ocorrências, em ordem fixa, com metadados de paginação.
 
-As duas operações foram implementadas em etapas sucessivas (consulta individual na aplicação, listagem paginada na aplicação, adapter JPA e composição Spring) e **não alteram** o fluxo de escrita (`RegistrarOcorrenciaUseCase`). Nenhum endpoint HTTP as expõe; o único adapter de entrada existente continua sendo o `OcorrenciaController`, que atende apenas ao `POST`.
+As duas operações foram implementadas em etapas sucessivas (consulta individual na aplicação, listagem paginada na aplicação, adapter JPA e composição Spring) e **não alteram** o fluxo de escrita (`RegistrarOcorrenciaUseCase`). Depois delas, o adapter HTTP de entrada `OcorrenciaController` passou a expô-las nos dois `GET` protegidos, sem alterar os contratos de domínio e aplicação descritos aqui (veja o [contrato HTTP](consulta-ocorrencias-http.md)).
 
 ## 2. Arquitetura hexagonal existente
 
 As consultas seguem a mesma organização do restante do contexto de ocorrência (`backend/src/main/java/br/com/pavanello/prehospitalar/ocorrencia/`): o núcleo (`domain` e `application`) depende somente de portas, e a `infrastructure` fornece o adapter e a composição.
 
 ```text
-(chamador interno da aplicação)
+OcorrenciaController (GET protegido)    ou outro chamador interno
     |
     v
 ConsultarOcorrenciaUseCase | ListarOcorrenciasUseCase      porta de entrada
@@ -55,7 +55,7 @@ SpringDataOcorrenciaRepository  +  OcorrenciaJpaMapper
 PostgreSQL 17 (tabela ocorrencias)
 ```
 
-Não há, no código de produção, nenhum chamador dos dois casos de uso: eles existem como beans Spring e são exercitados pelos testes. Não existe controller de consulta.
+No código de produção, o único chamador dos dois casos de uso é o `OcorrenciaController`, nas rotas `GET` protegidas descritas no [contrato HTTP](consulta-ocorrencias-http.md). Fora dele, os beans Spring são exercitados pelos testes.
 
 | Elemento | Pacote (a partir de `ocorrencia/`) | Papel |
 | --- | --- | --- |
@@ -183,7 +183,7 @@ A ordem importa quando mais de uma regra é violada: vale o primeiro erro. O pro
 | `NullPointerException` | JDK | Argumento ou dependência nulos. | Mensagem fixa em português. |
 | `IllegalArgumentException` | JDK | Invariante de `PaginaOcorrenciasResult` violada. | Mensagem fixa. |
 
-Todas as três exceções específicas são `RuntimeException`. As mensagens **não incluem** descrição, telefone nem endereço (verificado por testes); somente o identificador da ocorrência. `OcorrenciaNaoEncontradaException` significa apenas que a leitura não encontrou a ocorrência: falhas de infraestrutura não devem ser convertidas nela. Como não há adapter HTTP de consulta, **nenhuma dessas exceções possui hoje tradução para status HTTP**; o `OcorrenciaHttpExceptionHandler` existente trata apenas o fluxo do `POST`.
+Todas as três exceções específicas são `RuntimeException`. As mensagens **não incluem** descrição, telefone nem endereço (verificado por testes); somente o identificador da ocorrência. `OcorrenciaNaoEncontradaException` significa apenas que a leitura não encontrou a ocorrência: falhas de infraestrutura não devem ser convertidas nela. A tradução dessas exceções para status HTTP é feita pelo `OcorrenciaHttpExceptionHandler` no adapter HTTP e está descrita no [contrato HTTP](consulta-ocorrencias-http.md#5-erros); as exceções em si não foram alteradas.
 
 ## 6. Porta de saída e adapter JPA
 
@@ -279,7 +279,7 @@ Os dois serviços **não** possuem `@Service`; são criados por configuração e
 
 Testes de integração de composição (`ConsultaOcorrenciaCompositionIntegrationTest`) verificam que existe exatamente um bean para cada porta de entrada e para a porta de saída de consulta, que os dois serviços usam o **mesmo** adapter, que a porta de escrita permanece separada e que o caso de uso de registro continua com propagação `REQUIRED` e sem `readOnly`.
 
-O mesmo teste verifica que o **único** mapeamento HTTP do contexto é `[POST] [/api/v1/ocorrencias]` (desconsiderado o `/error` do Spring): a composição das consultas **não adiciona rota alguma**. `spring.jpa.open-in-view` está `false` em `application.yaml`.
+O mesmo teste verifica que os **únicos** mapeamentos HTTP do contexto são `[POST] [/api/v1/ocorrencias]`, `[GET] [/api/v1/ocorrencias]` e `[GET] [/api/v1/ocorrencias/{id}]` (desconsiderado o `/error` do Spring): a composição dos casos de uso não adiciona rota além do registro e das duas consultas aprovadas, que pertencem ao adapter HTTP. `spring.jpa.open-in-view` está `false` em `application.yaml`.
 
 ## 10. Transações somente leitura
 
@@ -308,38 +308,38 @@ Todos usam dados sintéticos. Os testes de integração usam **PostgreSQL 17** d
 | Unitário (Mockito) | `OcorrenciaConsultaRepositoryJpaAdapterTest` | Ordenação fixa passada ao Spring Data, mapeamento, total, propagação de falhas. |
 | Unitário | `OcorrenciaJpaMapperLeituraTest` | `toDetalhe` e `toResumo`, localização, falha em vez de normalizar, mensagens sem dados sensíveis. |
 | Integração (`@SpringBootTest` + PostgreSQL 17) | `OcorrenciaConsultaRepositoryJpaAdapterIntegrationTest` | Consulta por id; ordenação; desempate por UUID; páginas primeira, intermediária, última e além do total; `size` 1 e 50; `LIMIT`/`OFFSET` e `ORDER BY` no SQL; projeção mínima; contagem; falha de mapeamento. |
-| Integração | `ConsultaOcorrenciaCompositionIntegrationTest` | Beans, proxies `readOnly`, adapter único, ausência de rota além do `POST`. |
+| Integração | `ConsultaOcorrenciaCompositionIntegrationTest` | Beans, proxies `readOnly`, adapter único, ausência de rota além do `POST` e dos dois `GET` aprovados. |
 | Integração | `ConsultaOcorrenciaTransactionIntegrationTest` | Transação somente leitura efetiva no PostgreSQL, ausência de escrita, fluxo registrar → consultar → listar, falhas. |
 
-Os testes **não** cobrem: escritas concorrentes durante a listagem, grandes volumes de dados, desempenho, índices (a migration V1 não cria índice além da chave primária, e a ordenação por `registrada_em` não tem índice próprio), execução com transação externa nem qualquer endpoint HTTP de consulta. Não comprovam segurança, disponibilidade em produção nem conformidade com a LGPD.
+Os testes **não** cobrem: escritas concorrentes durante a listagem, grandes volumes de dados, desempenho, índices (a migration V1 não cria índice além da chave primária, e a ordenação por `registrada_em` não tem índice próprio) nem execução com transação externa. Os testes dos endpoints HTTP de consulta e da autorização estão no [contrato HTTP](consulta-ocorrencias-http.md#9-testes). Não comprovam disponibilidade em produção nem conformidade com a LGPD.
 
 ## 12. Segurança e limites de acesso
 
-> **Leia antes de expor qualquer consulta.** As consultas descritas aqui leem dados que podem ser **pessoais e sensíveis** (descrição de emergência, telefone, localização), e hoje **nenhum controle de acesso protege essas consultas** na aplicação (a infraestrutura OIDC/JWT existe, mas não é aplicada a elas; veja abaixo).
+> **Leia antes de usar qualquer consulta.** As consultas descritas aqui leem dados que podem ser **pessoais e sensíveis** (descrição de emergência, telefone, localização). O acesso HTTP a elas exige autenticação e papel (veja abaixo), mas **não há isolamento por instituição**.
 
 Situação atual, verificada no código:
 
-- **Não existem endpoints `GET` nesta feature.** O único mapeamento HTTP é `POST /api/v1/ocorrencias`, verificado por teste.
-- **Nenhuma rota de produção exige autenticação ou autorização**, e o controle por perfil (RBAC) não é aplicado a essas consultas. A infraestrutura de segurança existe (veja abaixo), mas as rotas profissionais de produção continuam bloqueadas (`denyAll`) e o `POST` público não exige credencial.
-- **Não existe isolamento por instituição**: a tabela `ocorrencias` não tem coluna de instituição ou tenant, e as consultas não filtram por quem as solicita. A listagem retorna as ocorrências de **todas** as origens; o detalhe é obtido apenas pelo identificador.
-- **As consultas são internas à aplicação.** A porta de entrada é uma interface Java; nenhum chamador de produção a utiliza. Quem a invocar no futuro terá acesso aos dados completos de qualquer ocorrência cujo identificador conheça.
+- **Existem dois endpoints `GET` protegidos**, `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}`, que reutilizam estes casos de uso sem alterá-los. Contrato, erros e testes: [`consulta-ocorrencias-http.md`](consulta-ocorrencias-http.md).
+- **O acesso HTTP exige token válido, `acr` mínimo 2 e o papel `CENTRAL` ou `REGULADOR`.** As demais rotas continuam bloqueadas (`denyAll`), e o `POST` público não exige credencial.
+- **Não existe isolamento por instituição**: a tabela `ocorrencias` não tem coluna de instituição ou tenant, e as consultas não filtram por quem as solicita. A listagem retorna as ocorrências de **todas** as origens; o detalhe é obtido apenas pelo identificador. Por isso o uso se restringe ao contexto acadêmico com dados sintéticos.
+- **Os casos de uso em si não verificam autorização.** A porta de entrada é uma interface Java; a autorização é aplicada pela cadeia de segurança HTTP, antes do controller. Qualquer outro chamador interno que invoque os casos de uso teria acesso aos dados completos de qualquer ocorrência cujo identificador conheça.
 - **O `POST` público existente permanece** como está, sem autenticação, apenas para uso local em loopback (veja o `README.md`).
-- **Nenhum dado de saúde deve ser exposto publicamente** pela futura API. A projeção mínima da listagem reduz o conteúdo devolvido, mas não substitui autenticação, autorização e isolamento.
+- **Nenhum dado de saúde real deve ser exposto** por esta API. A projeção mínima da listagem reduz o conteúdo devolvido, mas não substitui isolamento por instituição.
 - Esta feature **não afirma conformidade integral com a LGPD**. Os testes não a comprovam.
 
-Implementado em **outra feature** (`feat/seguranca-oidc`), sem alterar este contrato de consulta e **sem aplicação às rotas de produção**:
+A infraestrutura de segurança (feature `feat/seguranca-oidc`), aplicada pela feature `feat/consulta-ocorrencias-protegida` aos dois `GET`, sem alterar este contrato:
 
 - Infraestrutura OIDC e validação JWT da API (Resource Server, validação de claims e conversão dos papéis `CENTRAL` e `REGULADOR`).
-- MFA com TOTP e `acr=2` no realm Keycloak versionado, comprovados **somente em testes** com Keycloak real descartável, e exigência de `OIDC_MINIMUM_ACR >= 2` na configuração operacional da API.
+- MFA com TOTP e `acr=2` no realm Keycloak versionado, comprovados **somente em testes** com Keycloak real descartável, incluindo a validação A4.2 dos dois `GET`, e exigência de `OIDC_MINIMUM_ACR >= 2` na configuração operacional da API.
 - Detalhes em [`../seguranca/oidc-api.md`](../seguranca/oidc-api.md) e no `README.md`.
 
-Planejado, **não implementado**:
+Não implementado:
 
-- Autorização por papel e exposição das rotas profissionais de produção (nenhum endpoint `GET` foi publicado); isolamento por instituição, central ou unidade; Keycloak implantado fora dos testes.
-- O futuro frontend utilizará **Next.js como BFF** (*backend for frontend*), com cookies seguros; o BFF e o frontend **não existem**.
-- Endpoints HTTP de consulta, DTOs de resposta, tradução das exceções em `ProblemDetail`, OpenAPI e controle de acesso por instituição dependem de uma feature futura e **não existem**.
+- Isolamento por instituição, central ou unidade; Keycloak implantado fora dos testes.
+- O futuro frontend profissional utilizará **Next.js como BFF** (*backend for frontend*), com cookies seguros; o BFF profissional e o frontend profissional **não existem**.
+- OpenAPI e controle de acesso por instituição.
 
-Recomendações para a feature futura (decisões ainda não tomadas): definir o contrato HTTP e o mapeamento de `ParametrosConsultaInvalidosException`, `OcorrenciaNaoEncontradaException` e `DadosPersistidosInconsistentesException` (esta última não deve vazar detalhes internos, e a mensagem atual já omite dados pessoais); decidir o tratamento do identificador inexistente de modo a não permitir enumeração de ocorrências; e avaliar paginação por cursor se a listagem for exposta.
+Pontos que o contrato HTTP já define: o mapeamento de `ParametrosConsultaInvalidosException`, `OcorrenciaNaoEncontradaException` e `DadosPersistidosInconsistentesException` (esta última resulta em `500` sanitizado, e a mensagem original omite dados pessoais) e o tratamento do identificador inexistente (`404`, cuja implicação para enumeração deve ser reavaliada junto com o isolamento institucional). A paginação por cursor continua não implementada.
 
 ## 13. Funcionalidades não integradas
 

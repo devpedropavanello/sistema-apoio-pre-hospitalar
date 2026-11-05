@@ -30,6 +30,8 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
+import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.ConsultarOcorrenciaUseCase;
+import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.ListarOcorrenciasUseCase;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.RegistrarOcorrenciaUseCase;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.result.RegistrarOcorrenciaResult;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaId;
@@ -73,6 +75,12 @@ class SegurancaHttpPoliticaTest {
 
     @MockitoBean
     private RegistrarOcorrenciaUseCase useCase;
+
+    @MockitoBean
+    private ConsultarOcorrenciaUseCase consultarUseCase;
+
+    @MockitoBean
+    private ListarOcorrenciasUseCase listarUseCase;
 
     @Autowired
     private RequestMappingHandlerMapping requestMappingHandlerMapping;
@@ -144,7 +152,7 @@ class SegurancaHttpPoliticaTest {
         mockMvc.perform(postPublico().accept(MediaType.TEXT_PLAIN))
                 .andExpect(status().isNotAcceptable());
 
-        verifyNoInteractions(useCase, jwtDecoder);
+        verifyNoInteractions(useCase, consultarUseCase, listarUseCase, jwtDecoder);
     }
 
     @Test
@@ -166,7 +174,7 @@ class SegurancaHttpPoliticaTest {
                 .andExpect(header().doesNotExist("Set-Cookie"))
                 .andExpect(content().string(""));
 
-        verifyNoInteractions(useCase, jwtDecoder);
+        verifyNoInteractions(useCase, consultarUseCase, listarUseCase, jwtDecoder);
     }
 
     @Test
@@ -176,7 +184,7 @@ class SegurancaHttpPoliticaTest {
                 .andExpect(header().doesNotExist("Set-Cookie"))
                 .andExpect(content().string(""));
 
-        verifyNoInteractions(useCase, jwtDecoder);
+        verifyNoInteractions(useCase, consultarUseCase, listarUseCase, jwtDecoder);
     }
 
     @ParameterizedTest(name = "{0} {1}")
@@ -192,7 +200,7 @@ class SegurancaHttpPoliticaTest {
 
         assertNull(resultado.getRequest().getSession(false));
         assertEquals(List.of("no-store"), resultado.getResponse().getHeaders("Cache-Control"));
-        verifyNoInteractions(useCase, jwtDecoder);
+        verifyNoInteractions(useCase, consultarUseCase, listarUseCase, jwtDecoder);
     }
 
     static Stream<Arguments> requisicoesNegadas() {
@@ -229,7 +237,7 @@ class SegurancaHttpPoliticaTest {
         assertEquals("Bearer error=\"invalid_token\"", resultado.getResponse().getHeader("WWW-Authenticate"));
         assertFalse(resultado.getResponse().getContentAsString().contains(SENTINELA));
         verify(jwtDecoder, times(1)).decode("token-invalido");
-        verifyNoInteractions(useCase);
+        verifyNoInteractions(useCase, consultarUseCase, listarUseCase);
     }
 
     @ParameterizedTest(name = "{0} {1}")
@@ -248,7 +256,7 @@ class SegurancaHttpPoliticaTest {
         assertNull(resultado.getRequest().getSession(false));
         assertEquals(List.of("no-store"), resultado.getResponse().getHeaders("Cache-Control"));
         verify(jwtDecoder, times(1)).decode("token-valido");
-        verifyNoInteractions(useCase);
+        verifyNoInteractions(useCase, consultarUseCase, listarUseCase);
     }
 
     static Stream<Arguments> requisicoesNegadasComTokenValido() {
@@ -265,7 +273,7 @@ class SegurancaHttpPoliticaTest {
 
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("requisicoesNegadasMesmoParaPapelProfissional")
-    void papelProfissionalNaoAbreNenhumaRotaDeProducaoNestaEtapa(String metodo, String caminho) throws Exception {
+    void papelProfissionalNaoAbreRotasAlemDasConsultasAprovadas(String metodo, String caminho) throws Exception {
         when(jwtDecoder.decode("token-sintetico")).thenReturn(
                 JwtsSinteticos.validoComPapeis("CENTRAL", "REGULADOR").build());
 
@@ -275,16 +283,22 @@ class SegurancaHttpPoliticaTest {
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(content().string(""));
 
-        verifyNoInteractions(useCase);
+        verifyNoInteractions(useCase, consultarUseCase, listarUseCase);
     }
 
     static Stream<Arguments> requisicoesNegadasMesmoParaPapelProfissional() {
         return Stream.of(
-                Arguments.of("GET", ROTA),
-                Arguments.of("GET", ROTA + "/" + ID),
                 Arguments.of("GET", ROTA + "/" + ID + "/pre-avaliacao"),
+                Arguments.of("GET", ROTA + "/" + ID + "/"),
+                Arguments.of("GET", ROTA + "/" + ID + "/outro"),
+                Arguments.of("HEAD", ROTA),
+                Arguments.of("HEAD", ROTA + "/" + ID),
                 Arguments.of("POST", ROTA + "/" + ID),
                 Arguments.of("PUT", ROTA),
+                Arguments.of("PUT", ROTA + "/" + ID),
+                Arguments.of("PATCH", ROTA),
+                Arguments.of("PATCH", ROTA + "/" + ID),
+                Arguments.of("DELETE", ROTA),
                 Arguments.of("DELETE", ROTA + "/" + ID),
                 Arguments.of("GET", "/actuator/health"),
                 Arguments.of("POST", "/__test__/acesso-profissional")
@@ -318,7 +332,7 @@ class SegurancaHttpPoliticaTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string("Cache-Control", "no-store"));
 
-        verifyNoInteractions(jwtDecoder, useCase);
+        verifyNoInteractions(jwtDecoder, useCase, consultarUseCase, listarUseCase);
     }
 
     static Stream<Arguments> mecanismosAlternativosDeToken() {
@@ -384,7 +398,7 @@ class SegurancaHttpPoliticaTest {
         mockMvc.perform(MockMvcRequestBuilders.post(caminho))
                 .andExpect(status().isUnauthorized());
 
-        verifyNoInteractions(jwtDecoder, useCase);
+        verifyNoInteractions(jwtDecoder, useCase, consultarUseCase, listarUseCase);
     }
 
     @Test
@@ -398,7 +412,7 @@ class SegurancaHttpPoliticaTest {
                 .andExpect(header().doesNotExist("Access-Control-Allow-Methods"))
                 .andExpect(header().doesNotExist("Access-Control-Allow-Credentials"));
 
-        verifyNoInteractions(useCase, jwtDecoder);
+        verifyNoInteractions(useCase, consultarUseCase, listarUseCase, jwtDecoder);
     }
 
     @Test
@@ -411,7 +425,7 @@ class SegurancaHttpPoliticaTest {
                         .header("Origin", "https://origem.teste.invalid"))
                 .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
 
-        verifyNoInteractions(useCase, jwtDecoder);
+        verifyNoInteractions(useCase, consultarUseCase, listarUseCase, jwtDecoder);
     }
 
     @Test

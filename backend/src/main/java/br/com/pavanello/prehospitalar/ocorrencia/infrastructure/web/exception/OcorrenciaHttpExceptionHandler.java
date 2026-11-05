@@ -1,5 +1,6 @@
 package br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.exception;
 
+import org.springframework.beans.TypeMismatchException;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
@@ -13,6 +14,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
+import br.com.pavanello.prehospitalar.ocorrencia.application.exception.OcorrenciaNaoEncontradaException;
+import br.com.pavanello.prehospitalar.ocorrencia.application.exception.ParametrosConsultaInvalidosException;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaInvalidaException;
 
 @RestControllerAdvice
@@ -20,6 +23,8 @@ public class OcorrenciaHttpExceptionHandler extends ResponseEntityExceptionHandl
 
     static final String CODIGO_CORPO_INVALIDO = "CORPO_INVALIDO";
     static final String CODIGO_ERRO_INTERNO = "ERRO_INTERNO";
+    static final String CODIGO_PARAMETRO_INVALIDO = "PARAMETRO_INVALIDO";
+    static final String CODIGO_OCORRENCIA_NAO_ENCONTRADA = "OCORRENCIA_NAO_ENCONTRADA";
 
     @ExceptionHandler(OcorrenciaInvalidaException.class)
     ResponseEntity<Object> handleOcorrenciaInvalida(OcorrenciaInvalidaException ex, WebRequest request) {
@@ -31,6 +36,42 @@ public class OcorrenciaHttpExceptionHandler extends ResponseEntityExceptionHandl
         problema.setProperty("codigo", ex.getCodigo());
 
         return handleExceptionInternal(ex, problema, new HttpHeaders(), HttpStatus.UNPROCESSABLE_CONTENT, request);
+    }
+
+    @ExceptionHandler(ParametrosConsultaInvalidosException.class)
+    ResponseEntity<Object> handleParametrosConsultaInvalidos(
+            ParametrosConsultaInvalidosException ex, WebRequest request) {
+        ProblemDetail problema = ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_REQUEST,
+                "Revise o parâmetro informado.");
+        problema.setTitle("Parâmetros de consulta inválidos");
+        problema.setProperty("campo", ex.getParametro());
+        problema.setProperty("codigo", ex.getCodigo());
+
+        return handleExceptionInternal(ex, problema, new HttpHeaders(), HttpStatus.BAD_REQUEST, request);
+    }
+
+    @ExceptionHandler(IdentificadorInvalidoException.class)
+    ResponseEntity<Object> handleIdentificadorInvalido(IdentificadorInvalidoException ex, WebRequest request) {
+        ProblemDetail problema = ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_REQUEST,
+                "Revise o parâmetro informado.");
+        problema.setTitle("Parâmetro inválido");
+        problema.setProperty("campo", "id");
+        problema.setProperty("codigo", CODIGO_PARAMETRO_INVALIDO);
+
+        return handleExceptionInternal(ex, problema, new HttpHeaders(), HttpStatus.BAD_REQUEST, request);
+    }
+
+    @ExceptionHandler(OcorrenciaNaoEncontradaException.class)
+    ResponseEntity<Object> handleOcorrenciaNaoEncontrada(OcorrenciaNaoEncontradaException ex, WebRequest request) {
+        ProblemDetail problema = ProblemDetail.forStatusAndDetail(
+                HttpStatus.NOT_FOUND,
+                "A ocorrência informada não foi encontrada.");
+        problema.setTitle("Ocorrência não encontrada");
+        problema.setProperty("codigo", CODIGO_OCORRENCIA_NAO_ENCONTRADA);
+
+        return handleExceptionInternal(ex, problema, new HttpHeaders(), HttpStatus.NOT_FOUND, request);
     }
 
     @ExceptionHandler(Exception.class)
@@ -56,6 +97,19 @@ public class OcorrenciaHttpExceptionHandler extends ResponseEntityExceptionHandl
                 "O corpo da requisição está ausente, malformado ou incompatível com o contrato.");
         problema.setTitle("Requisição inválida");
         problema.setProperty("codigo", CODIGO_CORPO_INVALIDO);
+
+        return handleExceptionInternal(ex, problema, headers, status, request);
+    }
+
+    @Override
+    protected ResponseEntity<Object> handleTypeMismatch(
+            TypeMismatchException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        ProblemDetail problema = ProblemDetail.forStatusAndDetail(
+                status,
+                "Revise o parâmetro informado.");
+        problema.setTitle("Parâmetro inválido");
+        problema.setProperty("campo", ex.getPropertyName());
+        problema.setProperty("codigo", CODIGO_PARAMETRO_INVALIDO);
 
         return handleExceptionInternal(ex, problema, headers, status, request);
     }

@@ -28,6 +28,8 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 public class SegurancaHttpConfiguration {
 
     private static final String ROTA_REGISTRO_PUBLICO = "/api/v1/ocorrencias";
+    private static final String ROTA_CONSULTA_LISTAGEM = "/api/v1/ocorrencias";
+    private static final String ROTA_CONSULTA_DETALHE = "/api/v1/ocorrencias/{id}";
     private static final String ROTA_METADADOS_BLOQUEADOS = "/.well-known/**";
 
     @Bean
@@ -54,8 +56,15 @@ public class SegurancaHttpConfiguration {
     @Order(2)
     SecurityFilterChain cadeiaProtegidaComResourceServer(
             HttpSecurity http, JwtDecoder jwtDecoder, JwtAuthenticationConverter conversor) {
+        PathPatternRequestMatcher.Builder rotas = PathPatternRequestMatcher.withDefaults();
+
         return comResourceServer(http, jwtDecoder, conversor)
-                .authorizeHttpRequests(autorizacao -> autorizacao.anyRequest().denyAll())
+                .authorizeHttpRequests(autorizacao -> autorizacao
+                        .requestMatchers(rotas.matcher(HttpMethod.GET, ROTA_CONSULTA_LISTAGEM))
+                        .access(PoliticasDeAcesso.acessoConsultaOcorrencias())
+                        .requestMatchers(rotas.matcher(HttpMethod.GET, ROTA_CONSULTA_DETALHE))
+                        .access(PoliticasDeAcesso.acessoConsultaOcorrencias())
+                        .anyRequest().denyAll())
                 .build();
     }
 

@@ -33,9 +33,9 @@ Projeto em desenvolvimento como artefato computacional de Trabalho de Conclusão
 
 **Também implementado, como contrato interno:** o relato estruturado (objetos de valor, envelope de aplicação e mapper JSON V1), descrito em [Relato estruturado](#relato-estruturado). Ele não possui endpoint HTTP nem persistência, e não é produzido por nenhum caso de uso.
 
-**Também implementado, como contrato interno:** consulta individual e listagem paginada de ocorrências com persistência JPA (`ConsultarOcorrenciaUseCase` e `ListarOcorrenciasUseCase`), descritas em [Consultas internas de ocorrências](#consultas-internas-de-ocorrências) e no [contrato interno](docs/contratos/consulta-ocorrencias-interna.md). Elas são internas à aplicação: **não há endpoint HTTP `GET`**, nem autenticação, autorização ou isolamento por instituição.
+**Também implementado, como consulta de ocorrências:** consulta individual e listagem paginada de ocorrências com persistência JPA (`ConsultarOcorrenciaUseCase` e `ListarOcorrenciasUseCase`), descritas em [Consultas internas de ocorrências](#consultas-internas-de-ocorrências) e no [contrato interno](docs/contratos/consulta-ocorrencias-interna.md). Os dois casos de uso estão expostos pelos endpoints protegidos `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}` (veja [Consultas HTTP protegidas](#consultas-http-protegidas) e o [contrato HTTP](docs/contratos/consulta-ocorrencias-http.md)). Ambos exigem token válido, papel `CENTRAL` ou `REGULADOR` e `acr` mínimo 2. **Não há isolamento por instituição**: os dois papéis consultam todas as ocorrências do ambiente, o que restringe o uso ao contexto acadêmico com dados sintéticos.
 
-**Também implementado e validado somente em ambiente de testes:** a segurança OIDC/JWT da API (Resource Server, validação de claims e conversão de papéis `CENTRAL` e `REGULADOR`), exercitada com tokens reais de um Keycloak 26.8.1 descartável (Testcontainers), conforme [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak) e a [documentação OIDC](docs/seguranca/oidc-api.md). Isso inclui o fluxo MFA do realm versionado (senha no nível 1, senha e TOTP no nível 2, `acr=2`) e a exigência de `OIDC_MINIMUM_ACR >= 2` na configuração operacional da API. Nenhum Keycloak está implantado em produção, o client BFF permanece desabilitado no realm versionado, nenhuma rota profissional de produção exige identidade ou papel, e **o MFA não está habilitado operacionalmente**.
+**Também implementado e validado somente em ambiente de testes:** a segurança OIDC/JWT da API (Resource Server, validação de claims e conversão de papéis `CENTRAL` e `REGULADOR`), agora aplicada às duas consultas de ocorrências, exercitada com tokens reais de um Keycloak 26.8.1 descartável (Testcontainers), conforme [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak) e a [documentação OIDC](docs/seguranca/oidc-api.md). Isso inclui o fluxo MFA do realm versionado (senha no nível 1, senha e TOTP no nível 2, `acr=2`), a exigência de `OIDC_MINIMUM_ACR >= 2` na configuração operacional da API e a validação A4.2, que obteve tokens reais por Authorization Code com PKCE e MFA e os submeteu aos dois `GET`. Nenhum Keycloak está implantado em produção, o client BFF permanece desabilitado no realm versionado, as demais rotas continuam bloqueadas (`denyAll`), e **o MFA não está habilitado operacionalmente**.
 
 **Também implementado, em desenvolvimento (frontend público):** o frontend em `frontend/` (Next.js, React e TypeScript) oferece ao cidadão um formulário de registro de ocorrência, com validação no cliente, localização atual do dispositivo opcional (somente por solicitação explícita) e tratamento de resultado incerto sem reenvio automático. O envio passa por um BFF público mínimo: o Route Handler `POST /api/v1/ocorrencias` do próprio Next.js, que valida o corpo, o encaminha ao backend pela origem configurada em `BACKEND_API_ORIGIN` e traduz as falhas. Esse BFF não usa autenticação, sessão nem cookies. O manifesto, os ícones e os metadados de instalação da PWA também estão **em desenvolvimento**. A instalação no iPhone foi **parcialmente homologada, de forma manual** (HTTPS local com Caddy, adição à Tela de Início e abertura em modo de aplicativo), e a PWA-02 **não está integralmente homologada**: permanecem pendentes o bloqueio de IP não autorizado, os testes completos de reconexão, a validação integrada no iPhone com o Spring Boot e os testes com geolocalização real. Não há Service Worker, cache nem suporte offline; é necessária conexão com o servidor para registrar uma ocorrência. Evidências e pendências em [Validação integrada A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md).
 
@@ -43,16 +43,16 @@ Projeto em desenvolvimento como artefato computacional de Trabalho de Conclusão
 
 **Protótipo local:** a API é um protótipo acadêmico, destinado à execução local em loopback (`127.0.0.1`). Não é um serviço de emergência, não é publicada e não substitui os números 192 (SAMU) e 193 (Bombeiros). O status `RECEBIDA` indica apenas o registro técnico da ocorrência neste sistema, e não atendimento confirmado.
 
-**Não implementado:** endpoints HTTP de consulta e de listagem de ocorrências, atualização e exclusão de ocorrências, fluxo profissional de autenticação (login) pronto para uso operacional, habilitação operacional do MFA, autorização aplicada a rotas de produção, BFF profissional (com autenticação, sessão e cookies seguros) e frontend profissional (painel da central, das equipes e do hospital). O único endpoint de negócio do backend é o `POST`. A PWA do cidadão está em desenvolvimento e não está concluída. Também não existem endpoint nem persistência para o relato estruturado.
+**Não implementado:** atualização e exclusão de ocorrências, isolamento por instituição, fluxo profissional de autenticação (login) pronto para uso operacional, habilitação operacional do MFA, BFF profissional (com autenticação, sessão e cookies seguros) e frontend profissional (painel da central, das equipes e do hospital). Os endpoints de negócio do backend são o `POST` público e os dois `GET` protegidos. A PWA do cidadão está em desenvolvimento e não está concluída, e o frontend atual não consome as consultas. Também não existem endpoint nem persistência para o relato estruturado.
 
-Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticação ou autorização em rotas de produção. Veja [Limitações conhecidas](#limitações-conhecidas).
+Também não há integração com SAMU, Bombeiros ou hospitais. Veja [Limitações conhecidas](#limitações-conhecidas).
 
 ## Estrutura atual
 
 - `backend/`: API Java/Spring Boot e testes.
 - `frontend/`: frontend público Next.js (formulário de registro de ocorrência, BFF público de registro e manifesto da PWA em desenvolvimento) e seus testes.
 - `infra/`: Docker Compose e exemplo de configuração do PostgreSQL.
-- `docs/`: contratos e documentação técnica, incluindo o [contrato interno de consulta de ocorrências](docs/contratos/consulta-ocorrencias-interna.md) e os registros de validação da integração ([PWA-01-A4](docs/pwa-01-a4-validacao.md) e [A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md)).
+- `docs/`: contratos e documentação técnica, incluindo o [contrato interno de consulta de ocorrências](docs/contratos/consulta-ocorrencias-interna.md), o [contrato HTTP protegido das consultas](docs/contratos/consulta-ocorrencias-http.md) e os registros de validação da integração ([PWA-01-A4](docs/pwa-01-a4-validacao.md) e [A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md)).
 - `MotorPreAvaliacao` (`backend/.../ocorrencia/domain/service/`): motor técnico e determinístico de pré-avaliação, descrito no [contrato interno](docs/contratos/pre-avaliacao-interna.md). Ainda não realiza classificação clínica, sua indicação é sempre `INDETERMINADA` e não está integrado ao endpoint HTTP nem às consultas de ocorrências.
 - `AGENTS-projeto.md`: instruções específicas para agentes de desenvolvimento.
 
@@ -109,7 +109,7 @@ SpringDataOcorrenciaRepository
 PostgreSQL 17
 ```
 
-Em produção, `OcorrenciaController` é o único chamador de `RegistrarOcorrenciaUseCase`. Ele não acessa JPA, não inicia transação, não gera identificador nem relógio.
+Em produção, `OcorrenciaController` é o único chamador de `RegistrarOcorrenciaUseCase`. Ele não acessa JPA, não inicia transação, não gera identificador nem relógio. O mesmo controller é o único chamador de `ConsultarOcorrenciaUseCase` e `ListarOcorrenciasUseCase`, nas rotas `GET` protegidas.
 
 ### Responsabilidades
 
@@ -124,7 +124,7 @@ Em produção, `OcorrenciaController` é o único chamador de `RegistrarOcorrenc
 | `RegistrarOcorrenciaResult` | Contrato interno de saída: identificador, status e instante de registro. |
 | `RegistrarOcorrenciaService` | Implementa o caso de uso: monta a localização, gera o identificador, obtém e trunca o instante, cria o agregado, chama a porta de saída e devolve o resultado. |
 | `OcorrenciaRepository` | Porta de saída. Declara apenas `save(Ocorrencia)`. |
-| `OcorrenciaController` | Adapter HTTP de entrada. Recebe o JSON, converte em `RegistrarOcorrenciaCommand`, chama o caso de uso e responde `201 Created` com `RegistrarOcorrenciaResponse`. |
+| `OcorrenciaController` | Adapter HTTP de entrada. No `POST`, recebe o JSON, converte em `RegistrarOcorrenciaCommand`, chama o caso de uso e responde `201 Created` com `RegistrarOcorrenciaResponse`. Nos dois `GET` protegidos, lê `page`, `size` e `id`, chama os casos de uso de consulta e responde com os DTOs de [Consultas HTTP protegidas](#consultas-http-protegidas). |
 | `RegistrarOcorrenciaRequest` e `LocalizacaoRequest` | DTOs HTTP de entrada, separados dos contratos internos. Convertem-se por `toCommand()`, sem normalizar textos nem validar regras de domínio. |
 | `RegistrarOcorrenciaResponse` | DTO HTTP de saída com `id`, `status` e `registradaEm`, montado a partir de `RegistrarOcorrenciaResult`. |
 | `OcorrenciaHttpExceptionHandler` | `@RestControllerAdvice` que estende `ResponseEntityExceptionHandler` e traduz erros em `ProblemDetail`. |
@@ -163,7 +163,7 @@ As configurações ficam em `infrastructure/configuration/`, `infrastructure/per
 
 ## API HTTP
 
-Esta API é um protótipo acadêmico de execução local. O único endpoint de negócio registra uma ocorrência. Não há endpoint HTTP de consulta, listagem, atualização nem exclusão (as consultas existem apenas como [contrato interno](#consultas-internas-de-ocorrências)).
+Esta API é um protótipo acadêmico de execução local. O endpoint público `POST /api/v1/ocorrencias` registra uma ocorrência. Duas consultas, `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}`, são protegidas por token e papel (veja [Consultas HTTP protegidas](#consultas-http-protegidas)). Não há endpoint de atualização nem de exclusão.
 
 ### `POST /api/v1/ocorrencias`
 
@@ -206,7 +206,7 @@ Resposta de sucesso, `HTTP 201 Created`:
 - `id`, `status` e `registradaEm` vêm do resultado do caso de uso. O controller não gera UUID, não define o status nem consulta o relógio.
 - `registradaEm` é um instante em UTC com precisão de até microssegundos. Zeros finais podem ser omitidos na representação textual (por exemplo, `.12Z`).
 - A resposta não repete descrição, telefone, coordenadas nem endereço.
-- A resposta traz `Cache-Control: no-store` e **não** traz `Location`, pois não existe endpoint HTTP de consulta individual.
+- A resposta traz `Cache-Control: no-store` e **não** traz `Location`: o `POST` não define esse cabeçalho, e o teste do controller verifica a sua ausência. O identificador devolvido no corpo pode ser usado em `GET /api/v1/ocorrencias/{id}` por quem tiver autorização (veja [Consultas HTTP protegidas](#consultas-http-protegidas)).
 
 ### Leitura estrita do JSON
 
@@ -239,7 +239,7 @@ Os erros usam `ProblemDetail` (`application/problem+json`) e `Cache-Control: no-
 | `422` | `OcorrenciaInvalidaException`, com o campo e o código do **primeiro** erro produzido pelo domínio. O valor rejeitado não é devolvido. |
 | `500` | Falha inesperada, com mensagem genérica e `codigo` `ERRO_INTERNO`. Falhas de SQL ou JPA não são tratadas como `422`. |
 | `406`, `415` | Tratados pelo Spring MVC, preservando status e cabeçalhos. |
-| `401` | Qualquer outro método ou caminho, sem credencial Bearer válida, é negado pela segurança antes do Spring MVC. Por isso `GET`, `PUT`, `DELETE` e `PATCH` em `/api/v1/ocorrencias` deixaram de responder `405` com `Allow`. Veja [Segurança HTTP da API](#segurança-http-da-api). |
+| `401` | Qualquer método ou caminho não aprovado, sem credencial Bearer válida, é negado pela segurança antes do Spring MVC. Por isso `PUT`, `DELETE` e `PATCH` em `/api/v1/ocorrencias` deixaram de responder `405` com `Allow` (com token válido, a resposta é `403`). Os dois `GET` aprovados seguem [Consultas HTTP protegidas](#consultas-http-protegidas). Veja [Segurança HTTP da API](#segurança-http-da-api). |
 
 Exemplo de `422`:
 
@@ -285,6 +285,24 @@ O corpo da requisição não é registrado em log. Na falha inesperada, o log re
 O `201` só é devolvido depois que o caso de uso retorna normalmente pelo proxy do Spring. O controller não é transacional. Como a propagação é `REQUIRED` e não há transação externa no fluxo HTTP, a transação do serviço é confirmada antes do retorno. Falhas durante o `commit` não são cobertas por teste, e uma queda de conexão nesse momento pode deixar o resultado indeterminado para o cliente.
 
 Não há idempotência: repetir a mesma requisição cria outra ocorrência, com outro `id`.
+
+### Consultas HTTP protegidas
+
+Contrato completo, erros e testes: [`docs/contratos/consulta-ocorrencias-http.md`](docs/contratos/consulta-ocorrencias-http.md). Todas as ocorrências envolvidas devem ser **sintéticas**.
+
+| Rota | Resposta de sucesso |
+| --- | --- |
+| `GET /api/v1/ocorrencias?page=0&size=20` | `200` com `itens` (somente `id`, `status` e `registradaEm`), `page`, `size`, `totalElementos` e `totalPaginas`. `page >= 0` (padrão `0`) e `size` de 1 a 50 (padrão `20`); valores fora das regras resultam em `400`, sem ajuste. Ordenação fixa por `registradaEm` e `id`, ambos decrescentes. |
+| `GET /api/v1/ocorrencias/{id}` | `200` com `id`, `status`, `registradaEm`, `descricao`, `telefoneContato` e `localizacao` (`latitude`, `longitude` e `enderecoInformado`, `null` quando ausentes). `id` fora do formato UUID canônico resulta em `400`, e ocorrência inexistente em `404`. |
+
+Regras de acesso:
+
+- Ambos exigem **token Bearer válido** (assinatura RS256 pelo JWKS e validação de `iss`, `aud`, `azp`, `typ` e `exp`) e `acr` mínimo **2** (MFA).
+- Somente os papéis `CENTRAL` e `REGULADOR`, lidos de `resource_access.pre-hospitalar-api.roles`, têm autorização, com o mesmo alcance. Sem token, a resposta é `401`; token inválido ou com `acr` insuficiente também resulta em `401`; token válido sem esses papéis resulta em `403`.
+- O `POST /api/v1/ocorrencias` permanece **público** e independente de autenticação e do JWKS.
+- Os demais métodos e rotas continuam bloqueados (`denyAll`), inclusive para `CENTRAL` e `REGULADOR`.
+- Não há isolamento por instituição, central ou unidade: os dois papéis consultam **todas** as ocorrências do ambiente. Por isso o uso se restringe ao contexto acadêmico com dados sintéticos, e a funcionalidade não está liberada para uso profissional.
+- Não existe frontend nem BFF profissional que consuma essas rotas.
 
 ## Persistência e Flyway
 
@@ -425,7 +443,7 @@ Exemplo sintético (dados fictícios):
 
 ## Consultas internas de ocorrências
 
-**Implementado:** consulta individual e listagem paginada de ocorrências com persistência JPA, como **contrato interno** da aplicação. **Não implementado:** endpoints HTTP de consulta, autenticação, autorização e frontend de consulta.
+**Implementado:** consulta individual e listagem paginada de ocorrências com persistência JPA, definidas como contrato de aplicação e expostas pelos endpoints protegidos descritos em [Consultas HTTP protegidas](#consultas-http-protegidas) (contrato HTTP em [`docs/contratos/consulta-ocorrencias-http.md`](docs/contratos/consulta-ocorrencias-http.md)). **Não implementado:** isolamento por instituição e frontend de consulta.
 
 Documentação detalhada, com contratos exatos, validações, exceções, SQL, transações e testes: [`docs/contratos/consulta-ocorrencias-interna.md`](docs/contratos/consulta-ocorrencias-interna.md).
 
@@ -443,7 +461,7 @@ Regras da listagem:
 - Uma página além do último elemento não é erro: devolve `itens` vazia e preserva `totalElementos`.
 - Sob escritas concorrentes, o conteúdo da página e o total podem divergir (veja o contrato interno).
 
-Os dois casos de uso são `@Transactional(readOnly = true)`. Foram verificados por testes de integração com PostgreSQL 17 descartável (Testcontainers). Não há endpoint HTTP, autenticação, autorização, RBAC nem isolamento por instituição: veja [Segurança e dados pessoais](#segurança-e-dados-pessoais). O relato estruturado, o `MotorPreAvaliacao`, a IA e a transcrição de áudio **não participam** dessas consultas, e não existe decisão médica automatizada.
+Os dois casos de uso são `@Transactional(readOnly = true)`. Foram verificados por testes de integração com PostgreSQL 17 descartável (Testcontainers). O acesso HTTP exige autenticação e o papel `CENTRAL` ou `REGULADOR`, mas não há isolamento por instituição: veja [Segurança e dados pessoais](#segurança-e-dados-pessoais). O relato estruturado, o `MotorPreAvaliacao`, a IA e a transcrição de áudio **não participam** dessas consultas, e não existe decisão médica automatizada.
 
 ## Ambientes
 
@@ -579,7 +597,7 @@ O endereço pode ser substituído explicitamente:
 - variável de ambiente `SERVER_ADDRESS`, por exemplo `SERVER_ADDRESS=127.0.0.2`;
 - argumento de linha de comando `--server.address=<endereço>`, que tem precedência sobre o padrão do `application.yaml`.
 
-Atenção: escolher uma interface externa (por exemplo, `0.0.0.0` ou o IP da rede local) expõe a API a outras máquinas da rede. Este protótipo não tem autenticação, autorização nem TLS, e o loopback **não** substitui essas proteções: ele apenas limita o acesso à máquina local.
+Atenção: escolher uma interface externa (por exemplo, `0.0.0.0` ou o IP da rede local) expõe a API a outras máquinas da rede. O `POST` de registro é público e a API não tem TLS nativo; as consultas exigem token, mas não há isolamento por instituição. O loopback **não** substitui essas proteções: ele apenas limita o acesso à máquina local.
 
 ## Configuração do frontend
 
@@ -608,7 +626,9 @@ DOCKER_HOST="unix://${HOME}/.docker/desktop/docker.sock" \
 
 `DOCKER_HOST` apenas seleciona o daemon utilizado pelo Testcontainers. O caminho do socket do Docker Desktop é específico desse ambiente e **não** é requisito do projeto: basta um daemon acessível com as imagens necessárias. Nenhuma alteração global de Docker ou de Testcontainers foi necessária, e os recursos de identidade criados pelos testes são descartáveis.
 
-Resultados **informados** nos marcos de cada etapa, **não reexecutados** na atualização desta documentação (nenhum Maven, Docker ou teste foi executado para escrevê-la): 1.394 testes ao final da Etapa 5B, 1.445 ao final da Etapa 5C, 1.454 ao final da correção 5C-R1 (commit `746a099`, `BUILD SUCCESS`), 1.461 ao final da Etapa 5D-A1 (commit `284c3c5`) e 1.471 ao final da Etapa 5D-A2 (commit `b7514b0`). Detalhes em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md).
+Resultado mais recente, das etapas A4.1 e A4.2 (consultas protegidas): `./backend/mvnw clean verify` terminou com `BUILD SUCCESS`, **1.638 testes, 0 falhas, 0 erros e 0 ignorados**. Os relatórios Surefire presentes em `backend/target` somam 63 suítes e os mesmos 1.638 testes, sem falhas, erros ou ignorados. Esse total é validação acadêmica, não homologação institucional.
+
+Resultados **informados** nos marcos das etapas anteriores, **não reexecutados** na atualização desta documentação (nenhum Maven, Docker ou teste foi executado para escrevê-la): 1.394 testes ao final da Etapa 5B, 1.445 ao final da Etapa 5C, 1.454 ao final da correção 5C-R1 (commit `746a099`, `BUILD SUCCESS`), 1.461 ao final da Etapa 5D-A1 (commit `284c3c5`) e 1.471 ao final da Etapa 5D-A2 (commit `b7514b0`). Detalhes em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md).
 
 Verificação posterior (auditoria AF-01, sobre o commit `b7514b0`): os relatórios Surefire existentes no diretório `target` somam **59 suítes e 1.471 testes, com 0 falhas, 0 erros e 0 ignorados**. Esses relatórios comprovam apenas a execução dos testes; o `clean verify` completo foi reportado como `BUILD SUCCESS` em execução anterior e **não foi reexecutado** na auditoria, e os relatórios, isoladamente, não comprovam as demais fases do Maven.
 
@@ -625,7 +645,8 @@ Verificação posterior (auditoria AF-01, sobre o commit `b7514b0`): os relatór
 
 - Adapter HTTP (`OcorrenciaControllerTest`): `@WebMvcTest` com MockMvc e caso de uso simulado, sem JPA nem PostgreSQL. Cobre o sucesso, a leitura estrita, a tradução dos erros (`400`, `422`, `500`, `406`, `415`), a negação de métodos não permitidos (`401`), a ausência de vazamento de dados e a preservação do mapper global. A cadeia de segurança real está ativa; somente o `JwtDecoder` é simulado.
 - Política de segurança HTTP (`SegurancaHttpPoliticaTest`): `@WebMvcTest` com as cadeias reais e `JwtDecoder` simulado. **Não é validação criptográfica**: verifica apenas a política HTTP (`401`, `403`, rota pública, ausência de sessão, formulário, Basic, metadados OAuth e CORS).
-- RBAC HTTP (`SegurancaRbacHttpTest`): `@WebMvcTest` com as cadeias reais e `JwtDecoder` simulado, mais um endpoint **exclusivo de teste** (`POST /__test__/acesso-profissional`, `204`, sem dados nem banco), definido em `src/test` com cadeia própria que aplica `acessoConsultaOcorrencias`. Ele valida a integração autenticação → authorities → política, **não** a autorização de um `GET` real de ocorrências, e não existe em produção.
+- RBAC HTTP (`SegurancaRbacHttpTest`): `@WebMvcTest` com as cadeias reais e `JwtDecoder` simulado, mais um endpoint **exclusivo de teste** (`POST /__test__/acesso-profissional`, `204`, sem dados nem banco), definido em `src/test` com cadeia própria que aplica `acessoConsultaOcorrencias`. Ele valida a integração autenticação → authorities → política e não existe em produção. A autorização dos `GET` reais de ocorrências é coberta pelos testes das consultas protegidas, listados abaixo.
+- Consultas protegidas (A4.1): `OcorrenciaConsultaControllerTest` (`@WebMvcTest` do contrato dos dois `GET`) e `SegurancaConsultaOcorrenciasHttpTest` (`@WebMvcTest` com o `NimbusJwtDecoder` de produção, JWTs RS256 sintéticos e JWKS controlado). Veja o [contrato HTTP](docs/contratos/consulta-ocorrencias-http.md).
 - Validadores de claims e conversor de papéis: testes unitários por validador, composição com relógio fixo e verificação de que o `JwtDecoder` usa a composição.
 - Validação criptográfica (`SegurancaJwtCriptograficoHttpTest`, `SegurancaJwksRotacaoHttpTest` e `SegurancaJwksIndisponibilidadeHttpTest`): `@WebMvcTest` com as cadeias reais, o `NimbusJwtDecoder` de produção (sem simulação), os validadores e o conversor reais, JWTs `RS256` assinados com chaves RSA sintéticas geradas em memória e um servidor JWKS local controlado (`com.sun.net.httpserver.HttpServer` em `127.0.0.1`, porta dinâmica, somente chaves públicas, sem Keycloak). Cobrem seleção de chave por `kid`, assinatura adulterada, payload alterado, chave não confiável, `HS256`, `none`, algoritmos RSA não permitidos, claims incompatíveis, `403` por falta de papel, headers de identidade falsificados, rotação de chaves, comportamento do cache, falhas do JWKS e timeouts. Cada teste de rotação e de indisponibilidade usa um contexto novo, porque o cache de chaves vive dentro do decoder.
 
@@ -637,6 +658,7 @@ Verificação posterior (auditoria AF-01, sobre o commit `b7514b0`): os relatór
 - Piso operacional de `OIDC_MINIMUM_ACR` (`SegurancaJwtConfigurationTest`, correção 5C-R1): falha de inicialização para valores abaixo de `2`.
 - Provisionamento profissional (`SegurancaProvisionamentoProfissionalKeycloakHttpTest`, Etapa 5D-A1, 7 testes): conta sintética com `acr=2` sem papel profissional (`403`), concessão administrativa **simulada** de `CENTRAL` e novo token com o papel (`204`), no endpoint exclusivo de teste.
 - Ativação inicial de conta (`SegurancaAtivacaoInicialKeycloakHttpTest`, Etapa 5D-A2, 9 testes): senha temporária, ações obrigatórias do Keycloak, configuração inicial de TOTP e `acr=2` sem papel profissional (`403`), pelos formulários reais do Keycloak.
+- Consultas protegidas com tokens reais (`ConsultaOcorrenciasKeycloakRealIntegrationTest`, A4.2, 16 casos): servidor real em porta aleatória, PostgreSQL descartável e tokens obtidos por Authorization Code com PKCE, senha e TOTP sintético. Cobre `CENTRAL` e `REGULADOR` com `acr=2` nos dois `GET` (`200`), conta com MFA sem papel (`403`), token real com `acr=1` (`401`), token ausente e com assinatura adulterada (`401`), bloqueio dos demais métodos e rotas e preservação do `POST` público.
 
 **Testes de integração com Spring e PostgreSQL descartável**, com contexto completo da aplicação (`@SpringBootTest`) e banco real criado pelo Testcontainers:
 
@@ -646,6 +668,7 @@ Verificação posterior (auditoria AF-01, sobre o commit `b7514b0`): os relatór
 - Composição Spring: beans, proxy transacional com propagação `REQUIRED` e vínculo com o adapter real.
 - Registro completo pelo caso de uso: commit, rollback, transação externa e erros de domínio, incluindo `U+0000` na descrição e no endereço. A falha tardia de persistência na transação própria do serviço deixou de ser exercitada (veja [Transações](#transações)).
 - Consultas internas: adapter JPA de consulta (ordenação, desempate por `id`, paginação, projeção mínima e SQL enviado ao banco), composição Spring dos casos de uso de consulta e transações somente leitura efetivas no PostgreSQL. Veja o [contrato interno](docs/contratos/consulta-ocorrencias-interna.md).
+- Consultas HTTP protegidas (`ConsultaOcorrenciasProtegidaIntegrationTest`, 16 casos): Tomcat real, JPA, PostgreSQL descartável e JWT RS256 sintético, cobrindo ordenação, paginação, localização parcial, `404`, `400`, `500` por linha inconsistente, bloqueio de métodos e registro público seguido de consulta.
 - Segurança da inicialização: a estratégia do Flyway rejeita um banco que não seja o container descartável antes de qualquer migration.
 
 **Testes HTTP reais** (`RegistrarOcorrenciaHttpIntegrationTest`), com `@SpringBootTest` em `RANDOM_PORT`, PostgreSQL 17 descartável via Testcontainers e cliente `java.net.http.HttpClient`:
@@ -653,7 +676,7 @@ Verificação posterior (auditoria AF-01, sobre o commit `b7514b0`): os relatór
 - `201`, `422` e `400` pelo fluxo completo, e conferência da persistência em conexão JDBC independente. O banco e o servidor são comprovados antes de qualquer `POST`.
 - Isolamento HTTP em loopback: o teste verifica que o endereço de escuta configurado é `127.0.0.1` (valor vindo do `application.yaml`) e que o servidor recusa conexões nos endereços IPv4 não loopback da máquina. Se a máquina não tiver endereço IPv4 não loopback, essa verificação é ignorada.
 
-**Registro público independente do JWKS** (`RegistroPublicoIndependenteDoJwksIntegrationTest`), com `@SpringBootTest` em `RANDOM_PORT`, PostgreSQL 17 descartável e o servidor JWKS controlado: o `POST /api/v1/ocorrencias` persiste com qualquer `Bearer` (inválido, de chave não confiável, adulterado, expirado, `none` ou válido com papel profissional), com o JWKS respondendo erro, com JSON inválido, lento ou desligado, e sem registrar nenhuma requisição ao JWKS. No mesmo contexto, uma rota protegida devolve `503` genérico quando o JWKS está indisponível e `403` mesmo com JWT criptograficamente válido e papel profissional, e o endpoint de teste não existe (`403`).
+**Registro público independente do JWKS** (`RegistroPublicoIndependenteDoJwksIntegrationTest`), com `@SpringBootTest` em `RANDOM_PORT`, PostgreSQL 17 descartável e o servidor JWKS controlado: o `POST /api/v1/ocorrencias` persiste com qualquer `Bearer` (inválido, de chave não confiável, adulterado, expirado, `none` ou válido com papel profissional), com o JWKS respondendo erro, com JSON inválido, lento ou desligado, e sem registrar nenhuma requisição ao JWKS. No mesmo contexto, uma rota protegida devolve `503` genérico quando o JWKS está indisponível e uma rota não aprovada (por exemplo, `GET /api/v1/ocorrencias/{id}/pre-avaliacao`) devolve `403` mesmo com JWT criptograficamente válido e papel profissional, e o endpoint de teste não existe (`403`).
 
 Os testes de integração escrevem no PostgreSQL descartável e removem apenas os registros que criaram, identificados por UUIDs gerados nos próprios testes, que usam dados sintéticos.
 
@@ -673,7 +696,7 @@ A API usa Spring Security com OAuth2 Resource Server (JWT). Há três cadeias, a
 | --- | --- | --- |
 | 0 | `/.well-known/**` (qualquer método) | `denyAll`, sem Resource Server: o filtro de metadados do Spring Security (`/.well-known/oauth-protected-resource`) não é exposto. Resposta `401`. |
 | 1 | somente `POST /api/v1/ocorrencias` (caminho exato, sem barra final) | `permitAll`, **sem Resource Server**: o header `Authorization` nem é lido, e o registro não depende do Keycloak. |
-| 2 | todo o resto | Resource Server JWT ativo e `denyAll`. Sem credencial ou com token inválido: `401`; token válido, porém sem autorização: `403`. |
+| 2 | todo o resto | Resource Server JWT ativo. Somente `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}` recebem a política `acessoConsultaOcorrencias` (papel `CENTRAL` ou `REGULADOR`); o restante é `denyAll`. Sem credencial ou com token inválido: `401`; token válido, porém sem autorização: `403`. |
 
 Em todas: sem sessão HTTP (stateless), sem formulário de login, HTTP Basic, logout local, cache de requisição ou CSRF; token aceito **somente** no header `Authorization: Bearer` (nunca por query string, formulário ou cookie); `Cache-Control: no-store`; CORS sem nenhuma origem autorizada (uma requisição de outra origem, inclusive o `POST` público, é recusada com `403`; chamadas sem `Origin`, como as de um BFF no servidor, não são afetadas); o `StrictHttpFirewall` rejeita `TRACE` com `400`.
 
@@ -730,20 +753,20 @@ Como a falha técnica é distinguida: o `JwtDecoder` lança `BadJwtException` pa
 
 **Papéis (RBAC).** O conversor lê **exclusivamente** `resource_access["pre-hospitalar-api"].roles` e converte somente `CENTRAL` e `REGULADOR` para as authorities `ROLE_CENTRAL` e `ROLE_REGULADOR`. São ignorados: papéis de outros clients, `realm_access`, `roles`/`scope`/`groups` fora de `resource_access`, papéis administrativos, `EQUIPE`, `HOSPITAL`, valores desconhecidos e prefixos falsificados (`ROLE_CENTRAL` recebido como papel não é reconhecido). Uma estrutura inesperada (por exemplo, `resource_access` que não seja objeto ou `roles` com elemento que não seja texto) resulta em **nenhuma** authority, nunca em erro `500`. Não há hierarquia de papéis, e headers como `X-Role` e `X-User`, cookies e query strings **não** são fonte de autorização.
 
-**Política `acessoConsultaOcorrencias`** (`PoliticasDeAcesso`): exige identidade autenticada **e** `ROLE_CENTRAL` ou `ROLE_REGULADOR`. Administradores do Keycloak não recebem permissão automática. A política está pronta para uso futuro, mas **nenhuma rota de produção a utiliza**: a cadeia 2 continua `denyAll`, inclusive para `CENTRAL` e `REGULADOR`.
+**Política `acessoConsultaOcorrencias`** (`PoliticasDeAcesso`): exige identidade autenticada **e** `ROLE_CENTRAL` ou `ROLE_REGULADOR`. Administradores do Keycloak não recebem permissão automática. A política é aplicada **somente** a `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}` (veja [Consultas HTTP protegidas](#consultas-http-protegidas)). Nas demais rotas da cadeia 2 permanece `denyAll`, inclusive para `CENTRAL` e `REGULADOR`.
 
 **Limitações desta etapa:**
 
 - **Limite da validação de `acr` na API.** A API apenas compara `acr` a um nível mínimo numérico e **não verifica o TOTP**: quem exige o segundo fator é o fluxo `browser-mfa` do Keycloak (nível 2 = senha e TOTP, comprovado em testes na Etapa 5C). Por isso, desde a correção 5C-R1, a configuração operacional rejeita `OIDC_MINIMUM_ACR` abaixo de `2` na inicialização (`PisoDeAcrOperacionalValidator`). O construtor de `SegurancaJwtProperties` ainda admite `1` para políticas sintéticas de teste, que não representam a política operacional.
 - **Perfil do access token do Keycloak:** `typ` JOSE `JWT` e `typ` de payload `Bearer` foram observados em um token real (Etapa 5B); `at+jwt` não é aceito.
 - RBAC **não** é isolamento por instituição, central ou unidade.
-- **Keycloak real somente em testes.** A assinatura, a seleção por `kid`, a rotação, o cache e as falhas do JWKS são verificados com chaves e um JWKS **sintéticos** (Etapa 4); tokens emitidos por um Keycloak real foram validados nas Etapas 5B e 5C (veja a seção seguinte). Os testes da política HTTP (`SegurancaHttpPoliticaTest`, `SegurancaRbacHttpTest`) continuam usando um `JwtDecoder` simulado.
+- **Keycloak real somente em testes.** A assinatura, a seleção por `kid`, a rotação, o cache e as falhas do JWKS são verificados com chaves e um JWKS **sintéticos** (Etapa 4); tokens emitidos por um Keycloak real foram validados nas Etapas 5B, 5C e A4.2 (veja a seção seguinte). Os testes da política HTTP (`SegurancaHttpPoliticaTest`, `SegurancaRbacHttpTest`) continuam usando um `JwtDecoder` simulado.
 - Cache do JWKS: TTL de 5 minutos, sem revogação imediata de chave retirada, sem limitação de taxa para `kid` desconhecido e sem tolerância a indisponibilidade após a expiração do cache (veja a seção anterior).
 - O cliente HTTP do JWKS segue redirecionamentos e não limita o tamanho da resposta (comportamento padrão do cliente do Spring; o endpoint é configuração confiável).
 
 ### Integração com tokens reais do Keycloak
 
-Etapas 5A, 5B e 5C (com a correção 5C-R1) e 5D-A1 e 5D-A2, **somente em testes**, com Keycloak 26.8.1 e PostgreSQL 17.11 de identidade descartáveis (Testcontainers). Detalhes, claims e limites em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md).
+Etapas 5A, 5B e 5C (com a correção 5C-R1), 5D-A1, 5D-A2 e A4.2, **somente em testes**, com Keycloak 26.8.1 e PostgreSQL 17.11 de identidade descartáveis (Testcontainers). Detalhes, claims e limites em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md).
 
 - **Etapa 5A (17 testes):** importação real do realm versionado `pre-hospitalar`; clients `pre-hospitalar-api` e `pre-hospitalar-bff`; roles `CENTRAL` e `REGULADOR`; nenhum usuário nem grupo no realm importado; autorregistro desabilitado; OIDC Discovery e JWKS (somente chaves públicas, uma chave de assinatura `RS256`); isolamento e remoção dos containers e da rede. A configuração do realm é consultada somente para leitura.
 - **Etapa 5B (20 testes):** Authorization Code com PKCE `S256` e usuários sintéticos produzem access tokens reais, validados pelo `NimbusJwtDecoder` e pelos validadores de produção. Os papéis de `resource_access.pre-hospitalar-api.roles` são convertidos em authorities. No endpoint **exclusivo de teste**: token válido com `CENTRAL` → `204`; token válido sem papel autorizado → `403`; token ausente, adulterado ou malformado → `401`. O Keycloak rejeitou Direct Access Grants e Client Credentials no client BFF e autorizações sem PKCE `S256` válido. Naquela etapa, o login apenas com senha produziu `acr=1`, antes de o realm ter o fluxo `browser-mfa`.
@@ -751,6 +774,8 @@ Etapas 5A, 5B e 5C (com a correção 5C-R1) e 5D-A1 e 5D-A2, **somente em testes
 - **Correção 5C-R1 — piso operacional de ACR:** `OIDC_MINIMUM_ACR` continua obrigatória e deve ser um inteiro `>= 2`; `1`, `0`, negativos, valores inválidos e ausência impedem a inicialização (`PisoDeAcrOperacionalValidator`, no *binding* das propriedades). Valores `2` e `3` foram aceitos nos testes.
 - **Etapa 5D-A1 — provisionamento profissional (7 testes; 1.454 → 1.461):** testes automatizados com contas **sintéticas**. Uma conta autenticada com `acr=2` (senha e TOTP) permanece **sem** autorização profissional enquanto não houver papel: o token não traz `CENTRAL` nem `REGULADOR`, e o endpoint exclusivo de teste responde `403`. Contas novas não recebem papéis profissionais por default, grupos ou composites (o caminho administrativo padrão aplica apenas o papel default do realm). `CENTRAL` só aparece depois de uma **operação administrativa sintética** feita pelo próprio teste (`add-roles`): o token emitido **antes** da concessão continua sem permissão (`403`), e um **novo** token traz somente `CENTRAL` (`204`). Uma conta de controle sem concessão segue em `403`. Nesta etapa, as contas de teste foram criadas com senha definitiva e credencial TOTP importada; a ativação inicial pelos formulários do Keycloak é a Etapa 5D-A2.
 - **Etapa 5D-A2 — ativação inicial (9 testes na suíte; 1.461 → 1.471 no total):** testes automatizados com conta **sintética** criada administrativamente com senha temporária e sem papéis, nem TOTP. Pelos formulários reais do Keycloak: senha temporária → troca obrigatória de senha → configuração inicial de TOTP → token com `acr=2`, sem papel profissional (`403`). **No client BFF de nível 2, a configuração de TOTP ocorre antes da troca de senha**, conforme a ordem de ações obrigatórias do realm; a sequência inversa (senha primeiro, TOTP depois) foi demonstrada **somente** com um client descartável de nível 1 (`acr=1` na primeira fase), que não representa a política operacional. A senha temporária deixa de valer depois da troca, ações obrigatórias pendentes não geram authorization code por contornos testados (`prompt=none`, `acr_values=1`, sessão reutilizada), e uma concessão posterior de `CENTRAL` só aparece no token emitido depois dela.
+
+- **Etapa A4.2 — consultas protegidas com tokens reais (16 casos; total de 1.638 testes):** `ConsultaOcorrenciasKeycloakRealIntegrationTest`. Com Keycloak 26.8.1 descartável, tokens reais de `CENTRAL` e `REGULADOR` obtidos por Authorization Code com PKCE, senha e TOTP sintético (`acr=2`, `azp=pre-hospitalar-bff`, papel em `resource_access.pre-hospitalar-api.roles`) acessam `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}` (`200`). Conta com MFA sem papel recebe `403` sem corpo. Token real com papel `CENTRAL` e `acr=1` (client descartável sem exigência de nível) recebe `401` com `invalid_token`. Token ausente ou com assinatura adulterada recebe `401`. Os demais métodos e rotas seguem negados para os dois papéis, as consultas não alteram o banco e o `POST` público continua sem token, com a ocorrência criada consultável por token real. Detalhes em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md#etapa-a42--consultas-protegidas-com-tokens-reais-do-keycloak).
 
 Estas etapas são **testes automatizados** com Keycloak descartável. **Não** representam um processo institucional real: não existe aprovação institucional automatizada, a concessão de papel é apenas simulada no teste, e o provisionamento operacional de contas profissionais **não** está concluído.
 
@@ -771,9 +796,9 @@ Valores dinâmicos dos testes (porta, `sub`, usuários e segredos sintéticos) n
 **Contratos e limites preservados:**
 
 - `POST /api/v1/ocorrencias` permanece **público**, e a indisponibilidade do JWKS não impede o registro.
-- As demais rotas profissionais de produção permanecem bloqueadas (`denyAll`); a rota autorizada nos testes não é uma rota operacional, e **nenhum endpoint `GET` profissional foi publicado**.
+- Somente `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}` são autorizados por papel (`CENTRAL` ou `REGULADOR`); as demais rotas protegidas permanecem bloqueadas (`denyAll`). O endpoint `POST /__test__/acesso-profissional` existe apenas em `src/test`.
 - Não existe ambiente Keycloak de produção implantado, e o BFF profissional (autenticado) ainda não está implementado. O BFF público de registro de ocorrências existe, mas não usa autenticação. Autenticação tecnicamente validada em testes **não** equivale a autorização operacional concluída.
-- A aplicação ainda **não** possui fluxo profissional completo pronto para produção: não há login profissional nem BFF profissional.
+- A aplicação ainda **não** possui fluxo profissional completo pronto para produção: não há login profissional, BFF profissional nem frontend profissional, e as consultas não têm isolamento por instituição.
 
 **Pendências de segurança do MFA** (detalhes em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md#pendências-de-segurança-da-etapa-5c)):
 
@@ -781,23 +806,23 @@ Valores dinâmicos dos testes (porta, `sub`, usuários e segredos sintéticos) n
 - **Recuperação e substituição segura de TOTP:** pendentes (por exemplo, perda do dispositivo); não definidas nem testadas.
 - **Sem revogação imediata por usuário:** os JWTs emitidos permanecem válidos até `exp` (300 s no realm); não há revogação imediata por usuário nem lista de revogação na API.
 - **Sem aprovação institucional automatizada:** a concessão de `CENTRAL`/`REGULADOR` é uma operação administrativa no Keycloak (simulada nos testes), sem fluxo de aprovação implementado.
-- **Estado do protótipo:** o BFF versionado permanece **desabilitado**, as rotas profissionais de produção continuam bloqueadas por `denyAll`, o `POST` público de ocorrências segue independente do JWKS, e o protótipo **não** está pronto para operação profissional real.
+- **Estado do protótipo:** o BFF versionado permanece **desabilitado**, as rotas não aprovadas continuam bloqueadas por `denyAll`, o `POST` público de ocorrências segue independente do JWKS, e o protótipo **não** está pronto para operação profissional real.
 - **Validade do nível de autenticação:** `loa-max-age=36000` (10 horas) influencia a reutilização do nível na sessão SSO, não a duração do access token (300 s). O prazo deve ser avaliado conforme os requisitos de segurança.
 - **Fluxo Browser:** `browser-mfa` não inclui `IdentityProviderRedirector` nem `Organization`; avaliar caso integrações futuras dependam deles.
 
 ## Limitações conhecidas
 
-- O único endpoint é `POST /api/v1/ocorrencias`; não há contrato OpenAPI. Não existe nenhum endpoint `GET`.
+- Os endpoints de negócio são o `POST /api/v1/ocorrencias` público e os dois `GET` protegidos (`/api/v1/ocorrencias` e `/api/v1/ocorrencias/{id}`); não há contrato OpenAPI. Não há endpoint de atualização nem de exclusão. As consultas exigem token válido, papel `CENTRAL` ou `REGULADOR` e `acr` mínimo 2, e se restringem ao contexto acadêmico com dados sintéticos.
 - Não há idempotência: repetir o `POST` cria outra ocorrência. Resultados incertos no frontend não provocam reenvio automático.
 - A PWA-02 está apenas parcialmente homologada e não há Service Worker nem suporte offline (veja [Status](#status) e [Validação integrada A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md)).
 - O PostgreSQL persistente de desenvolvimento possui histórico Flyway sem a `V1` aplicada, conforme diagnóstico anterior; aplicá-la depende de etapa autorizada específica.
 - A API não possui rate limiting nem HTTPS nativo; o HTTPS local da PWA é fornecido pelo Caddy. O CORS é restritivo: nenhuma origem está autorizada (veja [Segurança HTTP da API](#segurança-http-da-api)).
 - O isolamento de rede depende de o endereço de escuta continuar em loopback: um override explícito de `SERVER_ADDRESS` ou `--server.address` para uma interface externa expõe a API (veja [Endereço de escuta HTTP](#endereço-de-escuta-http)).
-- O Resource Server JWT, a validação de claims e a conversão de papéis `CENTRAL`/`REGULADOR` estão implementados, mas nenhum endpoint de produção exige identidade ou papel (a política `acessoConsultaOcorrencias` não é aplicada a nenhuma rota). A validação criptográfica foi exercitada com chaves e JWKS sintéticos (Etapa 4) e a integração com tokens de um Keycloak real foi exercitada somente em testes (Etapas 5A, 5B e 5C, veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)). O MFA com TOTP e `acr=2` foi validado apenas em testes e **não** está habilitado operacionalmente.
+- O Resource Server JWT, a validação de claims e a conversão de papéis `CENTRAL`/`REGULADOR` estão implementados, e a política `acessoConsultaOcorrencias` é aplicada somente aos dois `GET` de ocorrências; nenhuma outra rota exige identidade ou papel de forma operacional. A validação criptográfica foi exercitada com chaves e JWKS sintéticos (Etapa 4) e a integração com tokens de um Keycloak real foi exercitada somente em testes (Etapas 5A, 5B, 5C e A4.2, veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)). O MFA com TOTP e `acr=2` foi validado apenas em testes e **não** está habilitado operacionalmente.
 - Não há Row-Level Security (RLS) no PostgreSQL.
 - Não há integrações externas (SAMU, Bombeiros, hospitais).
-- Não há endpoint HTTP de consulta nem de listagem de ocorrências. A consulta individual e a listagem paginada existem apenas como contrato interno da aplicação, sem chamador de produção (veja [Consultas internas de ocorrências](#consultas-internas-de-ocorrências)).
-- Não há isolamento por instituição: a listagem interna retorna ocorrências de todas as origens.
+- A consulta individual e a listagem paginada são expostas por `GET` protegido (veja [Consultas HTTP protegidas](#consultas-http-protegidas)), sem filtros, busca, auditoria de acesso ou frontend consumidor, e sem homologação institucional.
+- Não há isolamento por instituição: a listagem retorna ocorrências de todas as origens, e `CENTRAL` e `REGULADOR` têm o mesmo alcance sobre todas elas. O uso se restringe a dados sintéticos.
 - A listagem paginada usa `OFFSET`; sob escritas concorrentes, conteúdo e total podem divergir, e não há paginação por cursor nem índice para a ordenação por `registrada_em`.
 - Não há atualização de ocorrências.
 - `RECEBIDA` é o único status implementado.
@@ -818,8 +843,8 @@ Proteções existentes:
 - Credenciais fora do código: `infra/.env` é ignorado pelo Git, e `infra/.env.example` contém apenas nomes de variáveis e valores locais de exemplo, com `POSTGRES_PASSWORD` vazia.
 - Testes de integração isolados em um banco descartável, com verificações de identidade antes do Flyway.
 
-O que **não** existe: autorização por perfil aplicada às rotas de produção, RLS, rate limiting, HTTPS e controle de acesso aos dados. O endpoint de registro é público (sem credencial) e deve ser usado apenas localmente, em loopback.
+O que **não** existe: autorização por perfil nas demais rotas (somente os dois `GET` de consulta a possuem), isolamento por instituição, RLS, rate limiting, HTTPS e auditoria de acesso aos dados. O endpoint de registro é público (sem credencial) e deve ser usado apenas localmente, em loopback.
 
-Sobre as consultas internas: elas **não** são expostas por HTTP e não há autorização nem isolamento por instituição. Nenhum dado de saúde deve ser exposto publicamente pela futura API. O Resource Server JWT, a validação de claims e o conversor de papéis estão implementados (veja [Segurança HTTP da API](#segurança-http-da-api)), mas o RBAC ainda não protege nenhuma rota de produção. A validação com um Keycloak real, incluindo o MFA com TOTP, existe somente em testes (veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)); o MFA não está habilitado operacionalmente, e o BFF profissional com cookies seguros e o painel profissional **não existem**. O frontend público e o BFF público de registro de ocorrências existem, sem autenticação, e estão em desenvolvimento.
+Sobre as consultas: `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}` exigem token válido, `acr` mínimo 2 e papel `CENTRAL` ou `REGULADOR`, mas **não** há isolamento por instituição: os dois papéis consultam todas as ocorrências do ambiente. Nenhum dado de saúde real deve ser exposto por essa API. O Resource Server JWT, a validação de claims e o conversor de papéis estão implementados (veja [Segurança HTTP da API](#segurança-http-da-api)). A validação com um Keycloak real, incluindo o MFA com TOTP e as consultas protegidas (A4.2), existe somente em testes (veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)); o MFA não está habilitado operacionalmente, e o BFF profissional com cookies seguros e o painel profissional **não existem**. O frontend público e o BFF público de registro de ocorrências existem, sem autenticação, e estão em desenvolvimento.
 
 Esta versão não está pronta para processar informações reais de forma pública e não afirma conformidade integral com a LGPD. Use somente dados fictícios ou anonimizados, e não versione segredos nem dados de pacientes.
