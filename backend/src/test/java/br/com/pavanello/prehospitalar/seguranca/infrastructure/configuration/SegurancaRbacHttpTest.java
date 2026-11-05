@@ -224,8 +224,8 @@ class SegurancaRbacHttpTest {
                 Arguments.of("POST", ROTA + "/"),
                 Arguments.of("POST", ROTA + "/outro"),
                 Arguments.of("POST", "/__test__/outro"),
-                Arguments.of("GET", "/api/v1/ocorrencias"),
-                Arguments.of("GET", "/api/v1/ocorrencias/9c634733-8067-4ad6-9ddc-a792a1b95b0f"),
+                Arguments.of("PUT", "/api/v1/ocorrencias"),
+                Arguments.of("GET", "/api/v1/ocorrencias/9c634733-8067-4ad6-9ddc-a792a1b95b0f/pre-avaliacao"),
                 Arguments.of("POST", "/api/v1/ocorrencias/9c634733-8067-4ad6-9ddc-a792a1b95b0f"),
                 Arguments.of("GET", "/actuator/health")
         );

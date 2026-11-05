@@ -180,10 +180,11 @@ class RegistroPublicoIndependenteDoJwksIntegrationTest {
     }
 
     @Test
-    void rotaProtegidaPermaneceNegadaMesmoComJwtCriptograficamenteValidoEPapelProfissional() throws Exception {
+    void rotasNaoAprovadasPermanecemNegadasMesmoComJwtCriptograficamenteValidoEPapelProfissional() throws Exception {
         String token = JwtsAssinados.rs256(CONFIAVEL, JwtsAssinados.claimsValidasComPapeis("CENTRAL", "REGULADOR"));
 
-        HttpResponse<String> consulta = enviar("GET", ROTA, "Bearer " + token, null);
+        HttpResponse<String> consulta = enviar(
+                "GET", ROTA + "/" + UUID.randomUUID() + "/pre-avaliacao", "Bearer " + token, null);
         HttpResponse<String> endpointDeTeste = enviar("POST", ROTA_DE_TESTE, "Bearer " + token, "");
 
         assertEquals(403, consulta.statusCode());
