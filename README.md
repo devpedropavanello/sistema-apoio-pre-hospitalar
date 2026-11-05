@@ -37,17 +37,22 @@ Projeto em desenvolvimento como artefato computacional de Trabalho de Conclusão
 
 **Também implementado e validado somente em ambiente de testes:** a segurança OIDC/JWT da API (Resource Server, validação de claims e conversão de papéis `CENTRAL` e `REGULADOR`), exercitada com tokens reais de um Keycloak 26.8.1 descartável (Testcontainers), conforme [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak) e a [documentação OIDC](docs/seguranca/oidc-api.md). Isso inclui o fluxo MFA do realm versionado (senha no nível 1, senha e TOTP no nível 2, `acr=2`) e a exigência de `OIDC_MINIMUM_ACR >= 2` na configuração operacional da API. Nenhum Keycloak está implantado em produção, o client BFF permanece desabilitado no realm versionado, nenhuma rota profissional de produção exige identidade ou papel, e **o MFA não está habilitado operacionalmente**.
 
+**Também implementado, em desenvolvimento (frontend público):** o frontend em `frontend/` (Next.js, React e TypeScript) oferece ao cidadão um formulário de registro de ocorrência, com validação no cliente, localização atual do dispositivo opcional (somente por solicitação explícita) e tratamento de resultado incerto sem reenvio automático. O envio passa por um BFF público mínimo: o Route Handler `POST /api/v1/ocorrencias` do próprio Next.js, que valida o corpo, o encaminha ao backend pela origem configurada em `BACKEND_API_ORIGIN` e traduz as falhas. Esse BFF não usa autenticação, sessão nem cookies. O manifesto, os ícones e os metadados de instalação da PWA também estão **em desenvolvimento**. A instalação no iPhone foi **parcialmente homologada, de forma manual** (HTTPS local com Caddy, adição à Tela de Início e abertura em modo de aplicativo), e a PWA-02 **não está integralmente homologada**: permanecem pendentes o bloqueio de IP não autorizado, os testes completos de reconexão, a validação integrada no iPhone com o Spring Boot e os testes com geolocalização real. Não há Service Worker, cache nem suporte offline; é necessária conexão com o servidor para registrar uma ocorrência. Evidências e pendências em [Validação integrada A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md).
+
+**Validação integrada (A1):** a comunicação HTTP entre BFF Next.js, API Spring Boot e PostgreSQL foi comprovada por requisições controladas, sem execução do formulário em navegador, segundo o relatório da etapa, em banco descartável e dados fictícios. A validação do backend **não** cobre a suíte integral (cinco classes de teste do Keycloak real excluídas e `clean verify` completo não executado). O PostgreSQL persistente de desenvolvimento **não** teve a migration `V1` aplicada nessa etapa. Veja [Validação integrada A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md) e a [validação PWA-01-A4](docs/pwa-01-a4-validacao.md).
+
 **Protótipo local:** a API é um protótipo acadêmico, destinado à execução local em loopback (`127.0.0.1`). Não é um serviço de emergência, não é publicada e não substitui os números 192 (SAMU) e 193 (Bombeiros). O status `RECEBIDA` indica apenas o registro técnico da ocorrência neste sistema, e não atendimento confirmado.
 
-**Não implementado:** endpoints HTTP de consulta e de listagem de ocorrências, atualização e exclusão de ocorrências, fluxo profissional de autenticação (login) pronto para uso operacional, habilitação operacional do MFA, autorização aplicada a rotas de produção, BFF e frontend. O único endpoint de negócio é o `POST`. Não existe interface web nem PWA concluída. Também não existem endpoint nem persistência para o relato estruturado.
+**Não implementado:** endpoints HTTP de consulta e de listagem de ocorrências, atualização e exclusão de ocorrências, fluxo profissional de autenticação (login) pronto para uso operacional, habilitação operacional do MFA, autorização aplicada a rotas de produção, BFF profissional (com autenticação, sessão e cookies seguros) e frontend profissional (painel da central, das equipes e do hospital). O único endpoint de negócio do backend é o `POST`. A PWA do cidadão está em desenvolvimento e não está concluída. Também não existem endpoint nem persistência para o relato estruturado.
 
 Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticação ou autorização em rotas de produção. Veja [Limitações conhecidas](#limitações-conhecidas).
 
 ## Estrutura atual
 
 - `backend/`: API Java/Spring Boot e testes.
+- `frontend/`: frontend público Next.js (formulário de registro de ocorrência, BFF público de registro e manifesto da PWA em desenvolvimento) e seus testes.
 - `infra/`: Docker Compose e exemplo de configuração do PostgreSQL.
-- `docs/`: contratos e documentação técnica, incluindo o [contrato interno de consulta de ocorrências](docs/contratos/consulta-ocorrencias-interna.md).
+- `docs/`: contratos e documentação técnica, incluindo o [contrato interno de consulta de ocorrências](docs/contratos/consulta-ocorrencias-interna.md) e os registros de validação da integração ([PWA-01-A4](docs/pwa-01-a4-validacao.md) e [A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md)).
 - `MotorPreAvaliacao` (`backend/.../ocorrencia/domain/service/`): motor técnico e determinístico de pré-avaliação, descrito no [contrato interno](docs/contratos/pre-avaliacao-interna.md). Ainda não realiza classificação clínica, sua indicação é sempre `INDETERMINADA` e não está integrado ao endpoint HTTP nem às consultas de ocorrências.
 - `AGENTS-projeto.md`: instruções específicas para agentes de desenvolvimento.
 
@@ -63,6 +68,7 @@ Também não há integração com SAMU, Bombeiros ou hospitais, nem autenticaç�
 - Testcontainers.
 - JUnit Jupiter.
 - Keycloak 26.8.1 e PostgreSQL 17.11 de identidade, em containers descartáveis, **somente** nos testes de integração de segurança.
+- Frontend: Next.js 16.4.5, React 19.3.1, TypeScript 6.0.3, Vitest 5.1.0 e React Testing Library.
 
 ## Arquitetura
 
@@ -419,7 +425,7 @@ Exemplo sintético (dados fictícios):
 
 ## Consultas internas de ocorrências
 
-**Implementado:** consulta individual e listagem paginada de ocorrências com persistência JPA, como **contrato interno** da aplicação. **Não implementado:** endpoints HTTP de consulta, autenticação, autorização e frontend.
+**Implementado:** consulta individual e listagem paginada de ocorrências com persistência JPA, como **contrato interno** da aplicação. **Não implementado:** endpoints HTTP de consulta, autenticação, autorização e frontend de consulta.
 
 Documentação detalhada, com contratos exatos, validações, exceções, SQL, transações e testes: [`docs/contratos/consulta-ocorrencias-interna.md`](docs/contratos/consulta-ocorrencias-interna.md).
 
@@ -766,8 +772,8 @@ Valores dinâmicos dos testes (porta, `sub`, usuários e segredos sintéticos) n
 
 - `POST /api/v1/ocorrencias` permanece **público**, e a indisponibilidade do JWKS não impede o registro.
 - As demais rotas profissionais de produção permanecem bloqueadas (`denyAll`); a rota autorizada nos testes não é uma rota operacional, e **nenhum endpoint `GET` profissional foi publicado**.
-- Não existe ambiente Keycloak de produção implantado, e o BFF operacional ainda não está implementado. Autenticação tecnicamente validada em testes **não** equivale a autorização operacional concluída.
-- A aplicação ainda **não** possui fluxo profissional completo pronto para produção: não há login profissional nem BFF.
+- Não existe ambiente Keycloak de produção implantado, e o BFF profissional (autenticado) ainda não está implementado. O BFF público de registro de ocorrências existe, mas não usa autenticação. Autenticação tecnicamente validada em testes **não** equivale a autorização operacional concluída.
+- A aplicação ainda **não** possui fluxo profissional completo pronto para produção: não há login profissional nem BFF profissional.
 
 **Pendências de segurança do MFA** (detalhes em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md#pendências-de-segurança-da-etapa-5c)):
 
@@ -782,8 +788,10 @@ Valores dinâmicos dos testes (porta, `sub`, usuários e segredos sintéticos) n
 ## Limitações conhecidas
 
 - O único endpoint é `POST /api/v1/ocorrencias`; não há contrato OpenAPI. Não existe nenhum endpoint `GET`.
-- Não há idempotência: repetir o `POST` cria outra ocorrência.
-- Não há rate limiting nem HTTPS. O CORS é restritivo: nenhuma origem está autorizada (veja [Segurança HTTP da API](#segurança-http-da-api)).
+- Não há idempotência: repetir o `POST` cria outra ocorrência. Resultados incertos no frontend não provocam reenvio automático.
+- A PWA-02 está apenas parcialmente homologada e não há Service Worker nem suporte offline (veja [Status](#status) e [Validação integrada A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md)).
+- O PostgreSQL persistente de desenvolvimento possui histórico Flyway sem a `V1` aplicada, conforme diagnóstico anterior; aplicá-la depende de etapa autorizada específica.
+- A API não possui rate limiting nem HTTPS nativo; o HTTPS local da PWA é fornecido pelo Caddy. O CORS é restritivo: nenhuma origem está autorizada (veja [Segurança HTTP da API](#segurança-http-da-api)).
 - O isolamento de rede depende de o endereço de escuta continuar em loopback: um override explícito de `SERVER_ADDRESS` ou `--server.address` para uma interface externa expõe a API (veja [Endereço de escuta HTTP](#endereço-de-escuta-http)).
 - O Resource Server JWT, a validação de claims e a conversão de papéis `CENTRAL`/`REGULADOR` estão implementados, mas nenhum endpoint de produção exige identidade ou papel (a política `acessoConsultaOcorrencias` não é aplicada a nenhuma rota). A validação criptográfica foi exercitada com chaves e JWKS sintéticos (Etapa 4) e a integração com tokens de um Keycloak real foi exercitada somente em testes (Etapas 5A, 5B e 5C, veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)). O MFA com TOTP e `acr=2` foi validado apenas em testes e **não** está habilitado operacionalmente.
 - Não há Row-Level Security (RLS) no PostgreSQL.
@@ -812,6 +820,6 @@ Proteções existentes:
 
 O que **não** existe: autorização por perfil aplicada às rotas de produção, RLS, rate limiting, HTTPS e controle de acesso aos dados. O endpoint de registro é público (sem credencial) e deve ser usado apenas localmente, em loopback.
 
-Sobre as consultas internas: elas **não** são expostas por HTTP e não há autorização nem isolamento por instituição. Nenhum dado de saúde deve ser exposto publicamente pela futura API. O Resource Server JWT, a validação de claims e o conversor de papéis estão implementados (veja [Segurança HTTP da API](#segurança-http-da-api)), mas o RBAC ainda não protege nenhuma rota de produção. A validação com um Keycloak real, incluindo o MFA com TOTP, existe somente em testes (veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)); o MFA não está habilitado operacionalmente, e o frontend Next.js (BFF com cookies seguros) **não existe hoje**.
+Sobre as consultas internas: elas **não** são expostas por HTTP e não há autorização nem isolamento por instituição. Nenhum dado de saúde deve ser exposto publicamente pela futura API. O Resource Server JWT, a validação de claims e o conversor de papéis estão implementados (veja [Segurança HTTP da API](#segurança-http-da-api)), mas o RBAC ainda não protege nenhuma rota de produção. A validação com um Keycloak real, incluindo o MFA com TOTP, existe somente em testes (veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)); o MFA não está habilitado operacionalmente, e o BFF profissional com cookies seguros e o painel profissional **não existem**. O frontend público e o BFF público de registro de ocorrências existem, sem autenticação, e estão em desenvolvimento.
 
 Esta versão não está pronta para processar informações reais de forma pública e não afirma conformidade integral com a LGPD. Use somente dados fictícios ou anonimizados, e não versione segredos nem dados de pacientes.
