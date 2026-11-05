@@ -1,0 +1,19 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+const DIRETORIO_AUTENTICACAO = join(__dirname, "..", "src", "lib", "autenticacao");
+const MODULOS = readdirSync(DIRETORIO_AUTENTICACAO).filter((arquivo) => arquivo.endsWith(".ts"));
+
+describe("barreira server-only dos módulos de autenticação", () => {
+  it("encontra os módulos de autenticação existentes", () => {
+    expect(MODULOS.sort()).toEqual(["armazenamento.ts", "configuracao.ts", "csrf.ts", "oidc.ts", "sessao.ts"]);
+  });
+
+  it.each(MODULOS)("%s declara import \"server-only\" como primeira instrução", (modulo) => {
+    const fonte = readFileSync(join(DIRETORIO_AUTENTICACAO, modulo), "utf8");
+
+    expect(fonte.startsWith('import "server-only";\n')).toBe(true);
+  });
+});
