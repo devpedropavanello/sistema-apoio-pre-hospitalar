@@ -32,13 +32,21 @@ export function compararTokensCsrf(
   return timingSafeEqual(digerir(esperado), digerir(recebido));
 }
 
-export function validarRequisicaoCsrf(request: Request, entrada: EntradaValidacaoCsrf): ResultadoValidacaoCsrf {
+export function validarOrigem(request: Request, origemEsperada: string): ResultadoValidacaoCsrf {
   const origem = request.headers.get("origin");
   if (!origem) {
     return { valido: false, motivo: "ORIGEM_AUSENTE" };
   }
-  if (!entrada.origemEsperada || origem !== entrada.origemEsperada) {
+  if (!origemEsperada || origem !== origemEsperada) {
     return { valido: false, motivo: "ORIGEM_DIVERGENTE" };
+  }
+  return { valido: true };
+}
+
+export function validarRequisicaoCsrf(request: Request, entrada: EntradaValidacaoCsrf): ResultadoValidacaoCsrf {
+  const origem = validarOrigem(request, entrada.origemEsperada);
+  if (!origem.valido) {
+    return origem;
   }
   if (!entrada.tokenRecebido) {
     return { valido: false, motivo: "TOKEN_AUSENTE" };

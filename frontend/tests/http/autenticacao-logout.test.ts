@@ -1,3 +1,5 @@
+import type { ServerResponse } from "node:http";
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { iniciarUpstream, responderJson, type UpstreamDescartavel } from "../helpers/upstream";
@@ -34,7 +36,14 @@ const OCORRENCIA_PUBLICA = {
 let provedor: ProvedorOidcHttps | undefined;
 let api: UpstreamDescartavel | undefined;
 let servidor: ServidorNext | undefined;
+let retencaoDaApi: ((resposta: ServerResponse) => void) | undefined;
 const respostasObservadas: string[] = [];
+
+function reterProximaConsultaNaApi(): Promise<ServerResponse> {
+  return new Promise((resolver) => {
+    retencaoDaApi = resolver;
+  });
+}
 
 function exigir<T>(valor: T | undefined): T {
   if (valor === undefined) {
@@ -140,9 +149,19 @@ function expectarCookieExpirado(resposta: Response, nome: string): void {
 describe("logout local na composição real do Next.js", () => {
   beforeAll(async () => {
     provedor = await iniciarProvedorOidcHttps();
-    api = await iniciarUpstream((requisicao, resposta) =>
-      requisicao.metodo === "POST" ? responderJson(resposta, 201, CONFIRMACAO) : responderJson(resposta, 200, PAGINA),
-    );
+    api = await iniciarUpstream((requisicao, resposta) => {
+      if (requisicao.metodo === "POST") {
+        responderJson(resposta, 201, CONFIRMACAO);
+        return;
+      }
+      const reter = retencaoDaApi;
+      retencaoDaApi = undefined;
+      if (reter !== undefined) {
+        reter(resposta);
+        return;
+      }
+      responderJson(resposta, 200, PAGINA);
+    });
     servidor = await iniciarServidorNext({
       BFF_OIDC_ISSUER: provedor.issuer,
       BFF_PUBLIC_ORIGIN: ORIGEM_PUBLICA,
@@ -304,6 +323,110 @@ describe("logout local na composição real do Next.js", () => {
     expect(depois.status).toBe(201);
     expect(await depois.json()).toEqual(CONFIRMACAO);
     expect(depois.headers.getSetCookie()).toEqual([]);
+  });
+
+  it("refresh tardio da sessão encerrada responde 401 sem remover do cookie jar a sessão criada pelo novo login", async () => {
+    const oidc = exigir(provedor);
+    const upstream = exigir(api);
+    const navegador = new Navegador();
+    const primeira = await autenticar(navegador);
+    const renovacoesAntes = oidc.renovacoesRecebidas.length;
+
+    const retencao = oidc.reterRenovacoes();
+    const consultaAntiga = navegador.requisitar(CAMINHO_OCORRENCIAS);
+    await oidc.aguardarRenovacoes(renovacoesAntes + 1);
+    const logout = await sair(navegador, primeira.csrfToken);
+    expect(logout.status).toBe(204);
+    expect(navegador.cookies.size).toBe(0);
+
+    const segunda = await autenticar(navegador);
+    expect(segunda.sessao).not.toBe(primeira.sessao);
+    const emitidosAntesDaLiberacao = oidc.accessTokensEmitidos.length;
+    retencao.liberar();
+    const tardia = await consultaAntiga;
+    const tokenTardio = oidc.accessTokensEmitidos[emitidosAntesDaLiberacao];
+
+    expect(tardia.status).toBe(401);
+    expect(await tardia.json()).toMatchObject({ autenticado: false, codigo: "SESSAO_AUSENTE" });
+    expect(tardia.headers.getSetCookie()).toEqual([]);
+    expect(tokenTardio).toBeDefined();
+    expect(navegador.cookies.get(COOKIE_SESSAO)).toBe(segunda.sessao);
+
+    const sessaoAtual = await navegador.requisitar(CAMINHO_SESSAO);
+    expect(sessaoAtual.status).toBe(200);
+    expect(await sessaoAtual.json()).toEqual({ autenticado: true });
+    expect((await navegador.requisitar(CAMINHO_OCORRENCIAS)).status).toBe(200);
+    expect(navegador.cookies.get(COOKIE_SESSAO)).toBe(segunda.sessao);
+    expect(upstream.requisicoes.map((recebida) => recebida.headers.authorization)).not.toContain(`Bearer ${tokenTardio}`);
+    const comSessaoAntiga = await fetch(`${exigir(servidor).base}${CAMINHO_SESSAO}`, {
+      headers: { cookie: `${COOKIE_SESSAO}=${primeira.sessao}` },
+    });
+    expect(comSessaoAntiga.status).toBe(401);
+  });
+
+  it("401 tardio da API para a sessão encerrada não remove do cookie jar a sessão criada pelo novo login", async () => {
+    const upstream = exigir(api);
+    const navegador = new Navegador();
+    const primeira = await autenticar(navegador);
+
+    const retida = reterProximaConsultaNaApi();
+    const consultaAntiga = navegador.requisitar(CAMINHO_OCORRENCIAS);
+    const respostaDaApi = await retida;
+    const bearerAntigo = upstream.requisicoes.at(-1)?.headers.authorization;
+    expect(bearerAntigo).toMatch(/^Bearer access-token-sintetico-http-/);
+    expect((await sair(navegador, primeira.csrfToken)).status).toBe(204);
+    const segunda = await autenticar(navegador);
+    respostaDaApi.writeHead(401, { "WWW-Authenticate": 'Bearer error="invalid_token"' });
+    respostaDaApi.end();
+    const tardia = await consultaAntiga;
+
+    expect(tardia.status).toBe(401);
+    expect(await tardia.json()).toMatchObject({ autenticado: false, codigo: "SESSAO_AUSENTE" });
+    expect(tardia.headers.getSetCookie()).toEqual([]);
+    expect(navegador.cookies.get(COOKIE_SESSAO)).toBe(segunda.sessao);
+
+    const sessaoAtual = await navegador.requisitar(CAMINHO_SESSAO);
+    expect(sessaoAtual.status).toBe(200);
+    expect(await sessaoAtual.json()).toEqual({ autenticado: true });
+    expect((await navegador.requisitar(CAMINHO_OCORRENCIAS)).status).toBe(200);
+    expect(upstream.requisicoes.at(-1)?.headers.authorization).not.toBe(bearerAntigo);
+    expect(navegador.cookies.get(COOKIE_SESSAO)).toBe(segunda.sessao);
+  });
+
+  it("rejeita com 409 o login com sessão vigente e contexto pré-login instalado tardiamente, sem consumir o contexto", async () => {
+    const navegador = new Navegador();
+    const { sessao, csrfToken } = await autenticar(navegador);
+    const contextoTardio = await fetch(`${exigir(servidor).base}${CAMINHO_CSRF}`);
+    const { csrfToken: tokenContexto } = (await contextoTardio.json()) as { csrfToken: string };
+    const linhaContexto = contextoTardio.headers.getSetCookie().find((linha) => linha.startsWith(`${COOKIE_TRANSACAO}=`)) ?? "";
+    const contexto = (linhaContexto.split(";")[0] ?? "").slice(COOKIE_TRANSACAO.length + 1);
+    expect(contexto).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    navegador.cookies.set(COOKIE_TRANSACAO, contexto);
+
+    const login = await navegador.requisitar("/api/profissional/auth/login", {
+      method: "POST",
+      headers: { origin: ORIGEM_PUBLICA, "x-csrf-token": tokenContexto },
+    });
+
+    expect(login.status).toBe(409);
+    expect(await login.json()).toMatchObject({ codigo: "SESSAO_JA_AUTENTICADA" });
+    expect(login.headers.getSetCookie()).toEqual([]);
+    expect(login.headers.get("location")).toBeNull();
+    expect(login.headers.get("cache-control")).toBe("no-store");
+    expect(navegador.cookies.get(COOKIE_SESSAO)).toBe(sessao);
+    expect(navegador.cookies.get(COOKIE_TRANSACAO)).toBe(contexto);
+    expect((await navegador.requisitar(CAMINHO_SESSAO)).status).toBe(200);
+    const contextoPreservado = await fetch(`${exigir(servidor).base}${CAMINHO_CSRF}`, {
+      headers: { cookie: `${COOKIE_TRANSACAO}=${contexto}` },
+    });
+    expect(((await contextoPreservado.json()) as { csrfToken: string }).csrfToken).toBe(tokenContexto);
+    expect(contextoPreservado.headers.getSetCookie()).toEqual([]);
+
+    expect((await sair(navegador, csrfToken)).status).toBe(204);
+    expect(navegador.cookies.size).toBe(0);
+    const nova = await autenticar(navegador);
+    expect(nova.sessao).not.toBe(sessao);
+    expect((await navegador.requisitar(CAMINHO_SESSAO)).status).toBe(200);
   });
 
   it("não expõe tokens, segredo ou assunto em nenhuma resposta observada", () => {

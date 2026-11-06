@@ -167,6 +167,10 @@ export function criarHandlersAutenticacaoProfissional(
       const origemInvalida = validacao.motivo === "ORIGEM_AUSENTE" || validacao.motivo === "ORIGEM_DIVERGENTE";
       return respostaErro(!origemInvalida && contexto === undefined ? "TRANSACAO_INVALIDA" : "CSRF_INVALIDO");
     }
+    const identificadorSessao = lerCookie(request, COOKIE_SESSAO);
+    if (identificadorSessao !== undefined && servico.obterSessao(identificadorSessao) !== undefined) {
+      return respostaErro("SESSAO_JA_AUTENTICADA");
+    }
 
     const configuracaoOidc = await lerProvedor(configuracao);
     if (configuracaoOidc === undefined) {

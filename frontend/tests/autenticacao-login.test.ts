@@ -142,7 +142,7 @@ describe("POST /api/profissional/auth/login", () => {
     const ambiente = criarAmbiente();
 
     const login = await iniciarLogin(ambiente);
-    const transacao = ambiente.servico.consumirTransacao(login.identificador);
+    const transacao = ambiente.servico.reivindicarTransacao(login.identificador);
 
     expect(transacao?.state).toBe(login.state);
     expect(transacao?.nonce).toBe(login.nonce);

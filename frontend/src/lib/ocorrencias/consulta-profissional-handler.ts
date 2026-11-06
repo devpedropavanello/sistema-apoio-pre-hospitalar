@@ -66,8 +66,12 @@ function erroPaginacao(codigo: string, campo: ParametroPaginacao): Response {
   return respostaJson(400, { codigo, campo, mensagem: MENSAGEM_PAGINACAO_INVALIDA });
 }
 
-function sessaoEncerrada(): Response {
+function sessaoDesconhecidaNaEntrada(): Response {
   return respostaErro("SESSAO_AUSENTE", [expirarCookie(COOKIE_SESSAO)]);
+}
+
+function sessaoEncerradaDuranteConsulta(): Response {
+  return respostaErro("SESSAO_AUSENTE");
 }
 
 function paginacaoEncaminhada(url: URL): URLSearchParams {
@@ -172,7 +176,7 @@ export function criarConsultaOcorrenciasProfissionalHandler(
     await resposta.body?.cancel().catch(() => undefined);
     if (resposta.status === 401) {
       servico.invalidarSessao(identificador);
-      return sessaoEncerrada();
+      return sessaoEncerradaDuranteConsulta();
     }
     if (resposta.status === 403) {
       return erro("ACESSO_NEGADO");
@@ -186,7 +190,7 @@ export function criarConsultaOcorrenciasProfissionalHandler(
       return respostaErro("SESSAO_AUSENTE");
     }
     if (servico.obterSessao(identificador) === undefined) {
-      return sessaoEncerrada();
+      return sessaoDesconhecidaNaEntrada();
     }
 
     const destino = resolverDestino(dependencias.obterOrigem());
@@ -198,11 +202,11 @@ export function criarConsultaOcorrenciasProfissionalHandler(
     const acesso = await renovador.obterAccessToken(identificador);
     switch (acesso.situacao) {
       case "SESSAO_ENCERRADA":
-        return sessaoEncerrada();
+        return sessaoEncerradaDuranteConsulta();
       case "SERVICO_NAO_CONFIGURADO":
         return respostaErro("SERVICO_NAO_CONFIGURADO");
       case "PROVEDOR_INDISPONIVEL":
-        return respostaErro("PROVEDOR_INDISPONIVEL", acesso.sessaoEncerrada ? [expirarCookie(COOKIE_SESSAO)] : []);
+        return respostaErro("PROVEDOR_INDISPONIVEL");
     }
 
     const controlador = new AbortController();

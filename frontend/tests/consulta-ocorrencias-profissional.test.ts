@@ -498,7 +498,7 @@ describe("GET /api/profissional/ocorrencias — paginação", () => {
 });
 
 describe("GET /api/profissional/ocorrencias — respostas da API", () => {
-  it("401 da API invalida a sessão, expira o cookie e não repete a consulta", async () => {
+  it("401 da API invalida a sessão sem expirar o cookie na resposta assíncrona e não repete a consulta", async () => {
     const ambiente = await cenario((_requisicao, resposta) => {
       resposta.writeHead(401, { "WWW-Authenticate": 'Bearer error="invalid_token"' });
       resposta.end();
@@ -509,10 +509,15 @@ describe("GET /api/profissional/ocorrencias — respostas da API", () => {
 
     expect(resposta.status).toBe(401);
     expect(await resposta.json()).toMatchObject({ codigo: "SESSAO_AUSENTE" });
-    expect(cookieExpirado(resposta)).toBe(true);
+    expect(cookieExpirado(resposta)).toBe(false);
     expect(ambiente.servico.obterSessao(identificador)).toBeUndefined();
     expect(ambiente.upstream.requisicoes).toHaveLength(1);
     expect(ambiente.provedor.requisicoesToken).toHaveLength(0);
+
+    const posterior = await ambiente.handler(requisicao("", { cookie }));
+    expect(posterior.status).toBe(401);
+    expect(cookieExpirado(posterior)).toBe(true);
+    expect(ambiente.upstream.requisicoes).toHaveLength(1);
   });
 
   it("403 da API responde 403 sem invalidar a sessão", async () => {
@@ -743,7 +748,7 @@ describe("GET /api/profissional/ocorrencias — configuração e renovação", (
   });
 
   it.each([400, 401])(
-    "refresh rejeitado definitivamente com invalid_grant e HTTP %s responde 401, expira o cookie e não consulta a API",
+    "refresh rejeitado definitivamente com invalid_grant e HTTP %s responde 401, invalida a sessão sem expirar o cookie e não consulta a API",
     async (status) => {
       const ambiente = await cenario(responderPagina, {
         provedor: {
@@ -764,7 +769,7 @@ describe("GET /api/profissional/ocorrencias — configuração e renovação", (
       for (const interno of ["invalid_grant", "Token is not active", "error_description", ACCESS_ATUAL, REFRESH_ATUAL]) {
         expect(texto).not.toContain(interno);
       }
-      expect(cookieExpirado(resposta)).toBe(true);
+      expect(cookieExpirado(resposta)).toBe(false);
       expect(ambiente.servico.obterSessao(identificador)).toBeUndefined();
       expect(ambiente.upstream.requisicoes).toHaveLength(0);
       expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
@@ -776,7 +781,7 @@ describe("GET /api/profissional/ocorrencias — configuração e renovação", (
     ["unauthorized_client", 400, { error: "unauthorized_client" }],
     ["temporarily_unavailable", 503, { error: "temporarily_unavailable" }],
     ["HTTP 429", 429, { error: "temporarily_unavailable" }],
-  ])("%s na renovação responde 503 sanitizado, expira o cookie e não consulta a API", async (_caso, status, corpo) => {
+  ])("%s na renovação responde 503 sanitizado, invalida a sessão sem expirar o cookie e não consulta a API", async (_caso, status, corpo) => {
     const ambiente = await cenario(responderPagina, {
       provedor: {
         respostaToken: () =>
@@ -797,7 +802,7 @@ describe("GET /api/profissional/ocorrencias — configuração e renovação", (
     for (const interno of ["invalid_client", "unauthorized_client", "temporarily_unavailable", "error_description"]) {
       expect(texto).not.toContain(interno);
     }
-    expect(cookieExpirado(resposta)).toBe(true);
+    expect(cookieExpirado(resposta)).toBe(false);
     expect(ambiente.servico.obterSessao(identificador)).toBeUndefined();
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
     expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
@@ -809,7 +814,7 @@ describe("GET /api/profissional/ocorrencias — configuração e renovação", (
     ["HTTP 503", () => respostaInvalidGrant(503)],
     ["erro OAuth2 classificado com HTTP 500", () => Promise.reject(erroInvalidGrantComStatus(500))],
     ["erro OAuth2 classificado com HTTP 503", () => Promise.reject(erroInvalidGrantComStatus(503))],
-  ])("%s com invalid_grant na renovação responde 503 sanitizado, expira o cookie e não repete o refresh", async (_caso, respostaToken) => {
+  ])("%s com invalid_grant na renovação responde 503 sanitizado, invalida a sessão sem expirar o cookie e não repete o refresh", async (_caso, respostaToken) => {
     const ambiente = await cenario(responderPagina, { provedor: { respostaToken } });
     const { cookie, identificador } = ambiente.criarSessao();
     ambiente.avancar(CINCO_MINUTOS);
@@ -828,13 +833,14 @@ describe("GET /api/profissional/ocorrencias — configuração e renovação", (
     for (const cabecalho of resposta.headers.values()) {
       expect(cabecalho).not.toMatch(/confidencial/);
     }
-    expect(cookieExpirado(resposta)).toBe(true);
+    expect(cookieExpirado(resposta)).toBe(false);
     expect(ambiente.servico.obterSessao(identificador)).toBeUndefined();
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
 
     const repetida = await ambiente.handler(requisicao("", { cookie }));
 
     expect(repetida.status).toBe(401);
+    expect(cookieExpirado(repetida)).toBe(true);
     expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
@@ -852,7 +858,7 @@ describe("GET /api/profissional/ocorrencias — configuração e renovação", (
     expect(resposta.status).toBe(503);
     expect(JSON.parse(texto)).toMatchObject({ codigo: "PROVEDOR_INDISPONIVEL" });
     expect(texto).not.toContain("identidade.exemplo.test");
-    expect(cookieExpirado(resposta)).toBe(true);
+    expect(cookieExpirado(resposta)).toBe(false);
     expect(ambiente.servico.obterSessao(identificador)).toBeUndefined();
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
@@ -965,9 +971,9 @@ describe("GET /api/profissional/ocorrencias — corridas entre renovação e 401
     const respostaRenovando = await renovando;
 
     expect(respostaAntiga.status).toBe(401);
-    expect(cookieExpirado(respostaAntiga)).toBe(true);
+    expect(cookieExpirado(respostaAntiga)).toBe(false);
     expect(respostaRenovando.status).toBe(401);
-    expect(cookieExpirado(respostaRenovando)).toBe(true);
+    expect(cookieExpirado(respostaRenovando)).toBe(false);
     expect(ambiente.servico.obterSessao(identificador)).toBeUndefined();
     expect(ambiente.upstream.requisicoes.map((recebida) => recebida.headers.authorization)).toEqual([`Bearer ${ACCESS_ATUAL}`]);
     expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
@@ -988,7 +994,7 @@ describe("GET /api/profissional/ocorrencias — corridas entre renovação e 401
     const respostaAntiga = await antiga;
 
     expect(respostaAntiga.status).toBe(401);
-    expect(cookieExpirado(respostaAntiga)).toBe(true);
+    expect(cookieExpirado(respostaAntiga)).toBe(false);
     expect(ambiente.servico.obterSessao(identificador)).toBeUndefined();
     expect(ambiente.upstream.requisicoes.map((recebida) => recebida.headers.authorization)).toEqual([
       `Bearer ${ACCESS_ATUAL}`,
@@ -996,6 +1002,7 @@ describe("GET /api/profissional/ocorrencias — corridas entre renovação e 401
     ]);
     const posterior = await ambiente.handler(requisicao("", { cookie }));
     expect(posterior.status).toBe(401);
+    expect(cookieExpirado(posterior)).toBe(true);
     expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
   });
 });

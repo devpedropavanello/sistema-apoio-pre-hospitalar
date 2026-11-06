@@ -76,7 +76,7 @@ describe("contextos temporários de CSRF pré-login", () => {
     const transacao = servico.iniciarTransacao({ state: "s", nonce: "n", codeVerifier: "v" });
     const sessao = servico.criarSessao({ assunto: "a", nivelAutenticacao: 2, accessToken: "t" });
 
-    expect(servico.consumirTransacao(contexto.identificador)).toBeUndefined();
+    expect(servico.reivindicarTransacao(contexto.identificador)).toBeUndefined();
     expect(servico.obterSessao(contexto.identificador)).toBeUndefined();
     expect(servico.obterContexto(transacao.identificador)).toBeUndefined();
     expect(servico.obterContexto(sessao.identificador)).toBeUndefined();

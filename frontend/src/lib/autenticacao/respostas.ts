@@ -4,6 +4,7 @@ export type CodigoErroAutenticacao =
   | "CSRF_INVALIDO"
   | "TRANSACAO_INVALIDA"
   | "LOGIN_EM_ANDAMENTO"
+  | "SESSAO_JA_AUTENTICADA"
   | "SESSAO_AUSENTE"
   | "AUTENTICACAO_REJEITADA"
   | "PROVEDOR_INDISPONIVEL"
@@ -18,6 +19,10 @@ const ERROS: Record<CodigoErroAutenticacao, { status: number; mensagem: string }
     mensagem: "A transação de autenticação é inválida, expirou ou já foi utilizada.",
   },
   LOGIN_EM_ANDAMENTO: { status: 409, mensagem: "Já existe um login em andamento neste navegador." },
+  SESSAO_JA_AUTENTICADA: {
+    status: 409,
+    mensagem: "Já existe uma sessão profissional ativa neste navegador. Encerre-a antes de iniciar outra autenticação.",
+  },
   SESSAO_AUSENTE: { status: 401, mensagem: "A sessão está ausente, é inválida ou expirou." },
   AUTENTICACAO_REJEITADA: { status: 401, mensagem: "A autenticação não pôde ser concluída." },
   PROVEDOR_INDISPONIVEL: { status: 503, mensagem: "O serviço de identidade está indisponível." },
@@ -51,6 +56,10 @@ export function respostaErro(codigo: CodigoErroAutenticacao, cookies: readonly s
   const { status, mensagem } = ERROS[codigo];
   const corpo = codigo === "SESSAO_AUSENTE" ? { autenticado: false, codigo, mensagem } : { codigo, mensagem };
   return respostaJson(status, corpo, cookies);
+}
+
+export function respostaSemConteudo(cookies: readonly string[]): Response {
+  return new Response(null, { status: 204, headers: cabecalhos(cookies) });
 }
 
 export function respostaMetodoNaoPermitido(permitido: string): Response {
