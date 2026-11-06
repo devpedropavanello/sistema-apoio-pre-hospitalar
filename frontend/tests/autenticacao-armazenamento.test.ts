@@ -282,3 +282,98 @@ describe("consumo e invalidação", () => {
     expect(armazenamento.tamanho()).toBe(1);
   });
 });
+
+describe("substituição condicional", () => {
+  it("substitui o valor somente quando o registro ainda contém o valor esperado", () => {
+    const { armazenamento } = armazenamentoDeSessoes();
+    const original = { nome: "a" };
+    const identificador = armazenamento.inserir(original);
+    const atualizado = { nome: "b" };
+
+    expect(armazenamento.substituir(identificador, original, atualizado)).toBe(true);
+    expect(armazenamento.obter(identificador)).toBe(atualizado);
+    expect(armazenamento.substituir(identificador, original, { nome: "c" })).toBe(false);
+    expect(armazenamento.obter(identificador)).toBe(atualizado);
+  });
+
+  it("compara por identidade e não por conteúdo equivalente", () => {
+    const { armazenamento } = armazenamentoDeSessoes();
+    const identificador = armazenamento.inserir({ nome: "a" });
+
+    expect(armazenamento.substituir(identificador, { nome: "a" }, { nome: "b" })).toBe(false);
+    expect(armazenamento.obter(identificador)).toEqual({ nome: "a" });
+  });
+
+  it("não restaura registro invalidado nem cria registro para identificador desconhecido", () => {
+    const { armazenamento } = armazenamentoDeSessoes();
+    const original = { nome: "a" };
+    const identificador = armazenamento.inserir(original);
+    armazenamento.invalidar(identificador);
+
+    expect(armazenamento.substituir(identificador, original, { nome: "b" })).toBe(false);
+    expect(armazenamento.substituir(gerarIdentificadorOpaco(), original, { nome: "b" })).toBe(false);
+    expect(armazenamento.substituir("malformado", original, { nome: "b" })).toBe(false);
+    expect(armazenamento.obter(identificador)).toBeUndefined();
+    expect(armazenamento.tamanho()).toBe(0);
+  });
+
+  it("não restaura registro expirado por inatividade", () => {
+    const { armazenamento, tempo } = armazenamentoDeSessoes();
+    const original = { nome: "a" };
+    const identificador = armazenamento.inserir(original);
+    tempo.avancar(15 * MINUTO);
+
+    expect(armazenamento.substituir(identificador, original, { nome: "b" })).toBe(false);
+    expect(armazenamento.obter(identificador)).toBeUndefined();
+  });
+
+  it("não restaura registro com expiração absoluta atingida", () => {
+    const { armazenamento, tempo } = armazenamentoDeSessoes();
+    const original = { nome: "a" };
+    const identificador = armazenamento.inserir(original);
+    for (let minuto = 0; minuto < 60; minuto += 10) {
+      tempo.avancar(10 * MINUTO);
+      armazenamento.obter(identificador);
+    }
+
+    expect(armazenamento.substituir(identificador, original, { nome: "b" })).toBe(false);
+    expect(armazenamento.tamanho()).toBe(0);
+  });
+
+  it("preserva a criação e o último acesso: a substituição não prolonga a sessão", () => {
+    const { armazenamento, tempo } = armazenamentoDeSessoes();
+    const original = { nome: "a" };
+    const identificador = armazenamento.inserir(original);
+    tempo.avancar(14 * MINUTO);
+
+    expect(armazenamento.substituir(identificador, original, { nome: "b" })).toBe(true);
+    tempo.avancar(MINUTO);
+
+    expect(armazenamento.obter(identificador)).toBeUndefined();
+  });
+});
+
+describe("verificação de vigência", () => {
+  it("confirma o valor vigente sem renovar a janela de inatividade", () => {
+    const { armazenamento, tempo } = armazenamentoDeSessoes();
+    const original = { nome: "a" };
+    const identificador = armazenamento.inserir(original);
+    tempo.avancar(14 * MINUTO);
+
+    expect(armazenamento.vigente(identificador, original)).toBe(true);
+    expect(armazenamento.vigente(identificador, { nome: "a" })).toBe(false);
+    tempo.avancar(MINUTO);
+
+    expect(armazenamento.vigente(identificador, original)).toBe(false);
+  });
+
+  it("não considera vigente registro invalidado ou identificador malformado", () => {
+    const { armazenamento } = armazenamentoDeSessoes();
+    const original = { nome: "a" };
+    const identificador = armazenamento.inserir(original);
+    armazenamento.invalidar(identificador);
+
+    expect(armazenamento.vigente(identificador, original)).toBe(false);
+    expect(armazenamento.vigente("malformado", original)).toBe(false);
+  });
+});

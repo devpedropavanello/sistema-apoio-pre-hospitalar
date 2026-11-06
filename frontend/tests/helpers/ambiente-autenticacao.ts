@@ -36,12 +36,14 @@ export function criarAmbiente(
       obterConfiguracao: () => (opcoes.obterProvedor ? opcoes.obterProvedor(provedor) : provedor.provedor.obterConfiguracao()),
     }),
     servico,
+    relogio: () => agora,
   });
   return {
     handlers,
     servico,
     provedor,
     criarSessao,
+    relogio: () => agora,
     avancar: (ms: number) => {
       agora += ms;
     },

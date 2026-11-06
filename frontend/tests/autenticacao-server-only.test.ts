@@ -16,6 +16,7 @@ describe("barreira server-only dos módulos de autenticação", () => {
       "handlers.ts",
       "oidc.ts",
       "producao.ts",
+      "renovacao.ts",
       "respostas.ts",
       "sessao.ts",
     ]);
@@ -23,6 +24,12 @@ describe("barreira server-only dos módulos de autenticação", () => {
 
   it.each(MODULOS)("%s declara import \"server-only\" como primeira instrução", (modulo) => {
     const fonte = readFileSync(join(DIRETORIO_AUTENTICACAO, modulo), "utf8");
+
+    expect(fonte.startsWith('import "server-only";\n')).toBe(true);
+  });
+
+  it("mantém o handler de consulta profissional exclusivo do servidor", () => {
+    const fonte = readFileSync(join(__dirname, "..", "src", "lib", "ocorrencias", "consulta-profissional-handler.ts"), "utf8");
 
     expect(fonte.startsWith('import "server-only";\n')).toBe(true);
   });

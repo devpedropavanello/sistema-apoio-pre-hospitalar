@@ -14,7 +14,13 @@ import {
   respostaRedirecionamento,
   type CodigoErroAutenticacao,
 } from "./respostas";
-import { DURACAO_ABSOLUTA_SESSAO_MS, DURACAO_TRANSACAO_MS, type ServicoSessoes } from "./sessao";
+import {
+  DURACAO_ABSOLUTA_SESSAO_MS,
+  DURACAO_TRANSACAO_MS,
+  avaliarPrazoAccessToken,
+  prazoInformado,
+  type ServicoSessoes,
+} from "./sessao";
 
 const CABECALHO_CSRF = "x-csrf-token";
 const CAMPO_CSRF = "csrfToken";
@@ -25,6 +31,7 @@ export type DependenciasAutenticacao = {
   obterConfiguracao: () => ConfiguracaoProfissional;
   obterProvedor: (configuracao: ConfiguracaoProfissional) => ProvedorOidc;
   servico: ServicoSessoes;
+  relogio?: () => number;
 };
 
 export type HandlerAutenticacao = (request: Request) => Promise<Response>;
@@ -90,6 +97,7 @@ export function criarHandlersAutenticacaoProfissional(
   dependencias: DependenciasAutenticacao,
 ): HandlersAutenticacaoProfissional {
   const { servico } = dependencias;
+  const relogio = dependencias.relogio ?? Date.now;
 
   function lerConfiguracao(): ConfiguracaoProfissional | undefined {
     try {
@@ -243,17 +251,27 @@ export function criarHandlersAutenticacaoProfissional(
       claims.sub === "" ||
       nivel === undefined ||
       nivel < configuracao.acrMinimo ||
-      !tokens.access_token
+      !tokens.access_token ||
+      tokens.token_type !== "bearer"
     ) {
       return respostaErro("AUTENTICACAO_REJEITADA", limpeza);
     }
 
+    const agora = relogio();
+    const prazoAccessToken = avaliarPrazoAccessToken(tokens.expires_in, agora);
+    if (!prazoAccessToken.aceito) {
+      return respostaErro("AUTENTICACAO_REJEITADA", limpeza);
+    }
+    const accessTokenExpiraEm = prazoAccessToken.expiraEm;
+    const refreshTokenExpiraEm = tokens.refresh_token ? prazoInformado(tokens.refresh_expires_in, agora) : undefined;
     try {
       const sessao = servico.criarSessao({
         assunto: claims.sub,
         nivelAutenticacao: nivel,
         accessToken: tokens.access_token,
+        ...(accessTokenExpiraEm === undefined ? {} : { accessTokenExpiraEm }),
         ...(tokens.refresh_token ? { refreshToken: tokens.refresh_token } : {}),
+        ...(refreshTokenExpiraEm === undefined ? {} : { refreshTokenExpiraEm }),
       });
       return respostaRedirecionamento(`${configuracao.origemPublica}/`, [
         serializarCookie(COOKIE_SESSAO, sessao.identificador, DURACAO_ABSOLUTA_SESSAO_MS / 1000),

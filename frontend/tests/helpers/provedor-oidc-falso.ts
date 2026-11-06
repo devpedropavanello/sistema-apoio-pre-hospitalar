@@ -73,6 +73,8 @@ export type OpcoesProvedorFalso = {
   nonceEmitido?: (nonceEsperado: string) => string;
   semIdToken?: boolean;
   semRefreshToken?: boolean;
+  camposToken?: Record<string, unknown>;
+  respostaJwks?: () => Response | Promise<Response>;
 };
 
 export type ProvedorFalso = {
@@ -103,6 +105,9 @@ export function criarProvedorFalso(opcoes: OpcoesProvedorFalso = {}): ProvedorFa
   configuracao[client.customFetch] = async (url, init) => {
     urlsConsultadas.push(url);
     if (url === METADADOS.jwks_uri) {
+      if (opcoes.respostaJwks) {
+        return opcoes.respostaJwks();
+      }
       return new Response(JSON.stringify({ keys: [chavesPublicadas.jwk] }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -150,6 +155,7 @@ export function criarProvedorFalso(opcoes: OpcoesProvedorFalso = {}): ProvedorFa
       if (!opcoes.semIdToken) {
         resposta.id_token = idToken;
       }
+      Object.assign(resposta, opcoes.camposToken);
       return new Response(JSON.stringify(resposta), {
         status: 200,
         headers: { "content-type": "application/json", "cache-control": "no-store" },

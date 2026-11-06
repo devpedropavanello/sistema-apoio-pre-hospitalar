@@ -14,11 +14,16 @@ export const CAPACIDADE_CONTEXTOS = 100;
 
 const CHAVE_INSTANCIA = Symbol.for("prehospitalar.autenticacao.servico-sessoes");
 
-export type DadosSessaoProfissional = {
+export type CredenciaisSessao = {
+  accessToken: string;
+  accessTokenExpiraEm?: number;
+  refreshToken?: string;
+  refreshTokenExpiraEm?: number;
+};
+
+export type DadosSessaoProfissional = CredenciaisSessao & {
   assunto: string;
   nivelAutenticacao: number;
-  accessToken: string;
-  refreshToken?: string;
   idToken?: string;
 };
 
@@ -46,6 +51,12 @@ export type OpcoesServicoSessoes = {
 export type ServicoSessoes = {
   criarSessao: (dados: DadosSessaoProfissional) => ContextoCriado;
   obterSessao: (identificador: string) => SessaoProfissional | undefined;
+  sessaoVigente: (identificador: string, sessao: SessaoProfissional) => boolean;
+  atualizarCredenciais: (
+    identificador: string,
+    atual: SessaoProfissional,
+    credenciais: CredenciaisSessao,
+  ) => SessaoProfissional | undefined;
   invalidarSessao: (identificador: string) => boolean;
   iniciarTransacao: (dados: DadosTransacaoAutorizacao) => ContextoCriado;
   consumirTransacao: (identificador: string) => TransacaoAutorizacao | undefined;
@@ -55,6 +66,24 @@ export type ServicoSessoes = {
   consumirContexto: (identificador: string) => ContextoCsrf | undefined;
   invalidarContexto: (identificador: string) => boolean;
 };
+
+export type PrazoAccessToken = { aceito: true; expiraEm?: number } | { aceito: false };
+
+export function prazoInformado(segundos: unknown, agora: number): number | undefined {
+  if (typeof segundos !== "number" || !Number.isFinite(segundos) || segundos <= 0 || !Number.isFinite(agora)) {
+    return undefined;
+  }
+  const expiraEm = agora + segundos * 1000;
+  return Number.isFinite(expiraEm) && expiraEm > agora ? expiraEm : undefined;
+}
+
+export function avaliarPrazoAccessToken(segundos: unknown, agora: number): PrazoAccessToken {
+  if (segundos === undefined) {
+    return { aceito: true };
+  }
+  const expiraEm = prazoInformado(segundos, agora);
+  return expiraEm === undefined ? { aceito: false } : { aceito: true, expiraEm };
+}
 
 export function criarServicoSessoes(opcoes: OpcoesServicoSessoes = {}): ServicoSessoes {
   const sessoes = new ArmazenamentoEmMemoria<SessaoProfissional>({
@@ -81,6 +110,22 @@ export function criarServicoSessoes(opcoes: OpcoesServicoSessoes = {}): ServicoS
       return { identificador, csrfToken };
     },
     obterSessao: (identificador) => sessoes.obter(identificador),
+    sessaoVigente: (identificador, sessao) => sessoes.vigente(identificador, sessao),
+    atualizarCredenciais(identificador, atual, credenciais) {
+      const atualizada: SessaoProfissional = Object.freeze({
+        assunto: atual.assunto,
+        nivelAutenticacao: atual.nivelAutenticacao,
+        ...(atual.idToken === undefined ? {} : { idToken: atual.idToken }),
+        csrfToken: atual.csrfToken,
+        accessToken: credenciais.accessToken,
+        ...(credenciais.accessTokenExpiraEm === undefined ? {} : { accessTokenExpiraEm: credenciais.accessTokenExpiraEm }),
+        ...(credenciais.refreshToken === undefined ? {} : { refreshToken: credenciais.refreshToken }),
+        ...(credenciais.refreshTokenExpiraEm === undefined
+          ? {}
+          : { refreshTokenExpiraEm: credenciais.refreshTokenExpiraEm }),
+      });
+      return sessoes.substituir(identificador, atual, atualizada) ? atualizada : undefined;
+    },
     invalidarSessao: (identificador) => sessoes.invalidar(identificador),
     iniciarTransacao(dados) {
       const csrfToken = gerarTokenCsrf();

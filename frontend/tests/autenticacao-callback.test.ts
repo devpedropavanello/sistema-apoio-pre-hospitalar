@@ -104,6 +104,35 @@ describe("GET /api/profissional/auth/callback — sucesso", () => {
     expect(sessao?.refreshToken).toBeUndefined();
   });
 
+  it("registra os prazos de expiração informados pelo provedor a partir do relógio do servidor", async () => {
+    const ambiente = criarAmbiente({ camposToken: { expires_in: 300, refresh_expires_in: 1800 } });
+    const login = await iniciarLogin(ambiente);
+
+    const resposta = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
+
+    const sessao = ambiente.servico.obterSessao(valorDoCookie(resposta, NOME_COOKIE_SESSAO) ?? "");
+    expect(sessao?.accessTokenExpiraEm).toBe(10_300_000);
+    expect(sessao?.refreshTokenExpiraEm).toBe(11_800_000);
+  });
+
+  it.each([
+    ["expires_in ausente", { expires_in: undefined }],
+    ["expires_in ausente e refresh_expires_in zerado", { expires_in: undefined, refresh_expires_in: 0 }],
+    ["expires_in ausente e refresh_expires_in negativo", { expires_in: undefined, refresh_expires_in: -5 }],
+    ["expires_in ausente e refresh_expires_in textual", { expires_in: undefined, refresh_expires_in: "1800" }],
+  ])("não inventa prazos quando há %s", async (_descricao, camposToken) => {
+    const ambiente = criarAmbiente({ camposToken });
+    const login = await iniciarLogin(ambiente);
+
+    const resposta = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
+
+    const sessao = ambiente.servico.obterSessao(valorDoCookie(resposta, NOME_COOKIE_SESSAO) ?? "");
+    expect(resposta.status).toBe(303);
+    expect(sessao).toBeDefined();
+    expect(sessao).not.toHaveProperty("accessTokenExpiraEm");
+    expect(sessao).not.toHaveProperty("refreshTokenExpiraEm");
+  });
+
   it("redireciona para a raiz da origem pública sem expor parâmetros OIDC, tokens ou cache", async () => {
     const ambiente = criarAmbiente();
     const login = await iniciarLogin(ambiente);
@@ -424,6 +453,43 @@ describe("GET /api/profissional/auth/callback — falhas do provedor", () => {
       401,
       "AUTENTICACAO_REJEITADA",
     );
+  });
+
+  it.each([
+    ["expires_in=0 com refresh token", { expires_in: 0 }, {}],
+    ["expires_in=0 sem refresh token", { expires_in: 0 }, { semRefreshToken: true }],
+    ["expires_in=\"0\" textual", { expires_in: "0" }, {}],
+    ["expires_in negativo", { expires_in: -1 }, {}],
+    ["expires_in não numérico", { expires_in: "abc" }, {}],
+    ["expires_in cujo instante calculado não é finito", { expires_in: 1e308 }, {}],
+  ])("rejeita com 401 e não cria sessão quando o access token tem %s", async (_caso, camposToken, opcoes) => {
+    await falhaDoCallback({ camposToken, ...opcoes }, 401, "AUTENTICACAO_REJEITADA");
+  });
+
+  it.each([
+    ["token_type DPoP", { token_type: "DPoP" }],
+    ["token_type dpop", { token_type: "dpop" }],
+    ["token_type desconhecido", { token_type: "mac" }],
+    ["token_type ausente", { token_type: undefined }],
+    ["token_type vazio", { token_type: "" }],
+    ["token_type não textual", { token_type: 1 }],
+  ])("rejeita com 401 e não cria sessão quando o callback recebe %s", async (_caso, camposToken) => {
+    await falhaDoCallback({ camposToken }, 401, "AUTENTICACAO_REJEITADA");
+  });
+
+  it.each([
+    ["Bearer", "Bearer"],
+    ["bearer", "bearer"],
+    ["BEARER", "BEARER"],
+  ])("aceita token_type %s e registra o prazo positivo informado", async (_caso, tokenType) => {
+    const ambiente = criarAmbiente({ camposToken: { token_type: tokenType, expires_in: 1 } });
+    const login = await iniciarLogin(ambiente);
+
+    const resposta = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
+
+    const sessao = ambiente.servico.obterSessao(valorDoCookie(resposta, NOME_COOKIE_SESSAO) ?? "");
+    expect(resposta.status).toBe(303);
+    expect(sessao?.accessTokenExpiraEm).toBe(10_001_000);
   });
 
   it("rejeita com 401 resposta de token que não é JSON", async () => {

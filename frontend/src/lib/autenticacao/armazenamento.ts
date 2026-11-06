@@ -83,6 +83,21 @@ export class ArmazenamentoEmMemoria<T> {
     return registro.valor;
   }
 
+  substituir(identificador: string, esperado: T, novo: T): boolean {
+    this.#descartarExpirados(this.#relogio());
+    const registro = this.#localizar(identificador);
+    if (registro === undefined || registro.valor !== esperado) {
+      return false;
+    }
+    registro.valor = novo;
+    return true;
+  }
+
+  vigente(identificador: string, esperado: T): boolean {
+    this.#descartarExpirados(this.#relogio());
+    return this.#localizar(identificador)?.valor === esperado;
+  }
+
   invalidar(identificador: string): boolean {
     const chave = this.#chave(identificador);
     return chave !== undefined && this.#registros.delete(chave);
