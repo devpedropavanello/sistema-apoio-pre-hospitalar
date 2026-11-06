@@ -18,6 +18,7 @@ const ROTAS = {
   login: "../src/app/api/profissional/auth/login/route",
   callback: "../src/app/api/profissional/auth/callback/route",
   sessao: "../src/app/api/profissional/auth/sessao/route",
+  logout: "../src/app/api/profissional/auth/logout/route",
   ocorrencias: "../src/app/api/profissional/ocorrencias/route",
 } as const;
 
@@ -48,6 +49,7 @@ describe("rotas profissionais de autenticação", () => {
     const login = await import(ROTAS.login);
     const callback = await import(ROTAS.callback);
     const sessao = await import(ROTAS.sessao);
+    const logout = await import(ROTAS.logout);
     const ocorrencias = await import(ROTAS.ocorrencias);
 
     const metodos = (modulo: Record<string, unknown>) =>
@@ -59,8 +61,9 @@ describe("rotas profissionais de autenticação", () => {
     expect(metodos(login)).toEqual(["POST"]);
     expect(metodos(callback)).toEqual(["GET", "HEAD"]);
     expect(metodos(sessao)).toEqual(["GET"]);
+    expect(metodos(logout)).toEqual(["GET", "HEAD", "POST"]);
     expect(metodos(ocorrencias)).toEqual(["GET", "HEAD"]);
-    for (const modulo of [csrf, login, callback, sessao, ocorrencias]) {
+    for (const modulo of [csrf, login, callback, sessao, logout, ocorrencias]) {
       expect(modulo.dynamic).toBe("force-dynamic");
     }
   });
@@ -74,6 +77,7 @@ describe("rotas profissionais de autenticação", () => {
       "auth/callback/route.ts",
       "auth/csrf/route.ts",
       "auth/login/route.ts",
+      "auth/logout/route.ts",
       "auth/sessao/route.ts",
       "ocorrencias/route.ts",
     ]);
@@ -92,6 +96,7 @@ describe("rotas profissionais de autenticação", () => {
     const csrf = await import(ROTAS.csrf);
     const login = await import(ROTAS.login);
     const callback = await import(ROTAS.callback);
+    const logout = await import(ROTAS.logout);
 
     const respostas = [
       await csrf.GET(new Request("https://painel.exemplo.test/api/profissional/auth/csrf")),
@@ -102,6 +107,12 @@ describe("rotas profissionais de autenticação", () => {
         }),
       ),
       await callback.GET(new Request("https://painel.exemplo.test/api/profissional/auth/callback?code=a&state=b")),
+      await logout.POST(
+        new Request("https://painel.exemplo.test/api/profissional/auth/logout", {
+          method: "POST",
+          headers: { origin: "https://painel.exemplo.test", cookie: `__Host-aph-sessao=${"a".repeat(43)}` },
+        }),
+      ),
     ] as Response[];
 
     for (const resposta of respostas) {
@@ -110,6 +121,27 @@ describe("rotas profissionais de autenticação", () => {
       expect(await resposta.json()).toMatchObject({ codigo: "SERVICO_NAO_CONFIGURADO" });
     }
     expect(fetchEspiao).not.toHaveBeenCalled();
+  });
+
+  it("responde 405 com Allow: POST a GET e HEAD no logout, sem efeitos e mesmo sem configuração", async () => {
+    const logout = await import(ROTAS.logout);
+
+    for (const metodo of ["GET", "HEAD"] as const) {
+      const resposta = (await logout[metodo](
+        new Request("https://painel.exemplo.test/api/profissional/auth/logout", {
+          method: metodo,
+          headers: { cookie: `__Host-aph-sessao=${"a".repeat(43)}` },
+        }),
+      )) as Response;
+
+      expect(resposta.status).toBe(405);
+      expect(resposta.headers.get("allow")).toBe("POST");
+      expect(resposta.headers.getSetCookie()).toEqual([]);
+      expect(resposta.headers.get("cache-control")).toBe("no-store");
+      expect(resposta.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(resposta.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(await resposta.text()).toBe("");
+    }
   });
 
   it("responde 401 à consulta de sessão sem configuração e sem cookie", async () => {

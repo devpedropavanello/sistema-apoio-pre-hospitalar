@@ -82,16 +82,16 @@ describe("HEAD nas rotas de autenticação que têm efeitos colaterais", () => {
     }
 
     expect(servico.obterContexto(contexto.identificador)).toEqual({ csrfToken: contexto.csrfToken });
-    expect(servico.consumirTransacao(transacao.identificador)).toBeDefined();
+    expect(servico.reivindicarTransacao(transacao.identificador)).toBeDefined();
   });
 
   it("HEAD /callback responde 405 sem consumir a transação, sem cookie e sem troca de código", async () => {
     const fetchEspiao = vi.spyOn(globalThis, "fetch");
     const servico = await servicoGlobal();
-    const consumirTransacao = vi.spyOn(servico, "consumirTransacao");
+    const reivindicarTransacao = vi.spyOn(servico, "reivindicarTransacao");
     const criarSessao = vi.spyOn(servico, "criarSessao");
     const transacao = servico.iniciarTransacao({ state: "state-ficticio", nonce: "n", codeVerifier: "v" });
-    consumirTransacao.mockClear();
+    reivindicarTransacao.mockClear();
     const rota = await carregar("callback");
 
     const resposta = (await rota.HEAD?.(
@@ -102,10 +102,10 @@ describe("HEAD nas rotas de autenticação que têm efeitos colaterais", () => {
     )) as Response;
 
     expectarRespostaSemEfeitos(resposta);
-    expect(consumirTransacao).not.toHaveBeenCalled();
+    expect(reivindicarTransacao).not.toHaveBeenCalled();
     expect(criarSessao).not.toHaveBeenCalled();
     expect(fetchEspiao).not.toHaveBeenCalled();
-    expect(servico.consumirTransacao(transacao.identificador)).toBeDefined();
+    expect(servico.reivindicarTransacao(transacao.identificador)).toBeDefined();
   });
 
   it("HEAD /ocorrencias responde 405 sem ler a sessão, sem renovar tokens e sem consultar a API", async () => {
