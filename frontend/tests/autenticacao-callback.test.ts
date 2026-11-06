@@ -81,7 +81,7 @@ describe("GET /api/profissional/auth/callback — sucesso", () => {
     expect(limpeza.split(";").map((parte) => parte.trim())).toEqual(
       expect.arrayContaining(["Max-Age=0", "HttpOnly", "Secure", "SameSite=Lax", "Path=/"]),
     );
-    expect(ambiente.servico.consumirTransacao(login.identificador)).toBeUndefined();
+    expect(ambiente.servico.reivindicarTransacao(login.identificador)).toBeUndefined();
 
     const sessao = ambiente.servico.obterSessao(identificadorSessao);
     expect(sessao).toMatchObject({

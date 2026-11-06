@@ -67,6 +67,7 @@ export type OpcoesProvedorFalso = {
   cabecalhoIdToken?: Record<string, unknown>;
   claimsAdicionais?: Record<string, unknown> | ((nonce: string) => Record<string, unknown>);
   respostaToken?: (corpo: URLSearchParams, sinal: AbortSignal | undefined) => Response | Promise<Response>;
+  retencaoToken?: () => Promise<void>;
   timeoutSegundos?: number;
   adulterarAssinatura?: boolean;
   idTokenFixo?: string;
@@ -116,6 +117,7 @@ export function criarProvedorFalso(opcoes: OpcoesProvedorFalso = {}): ProvedorFa
     if (url === METADADOS.token_endpoint) {
       const corpo = new URLSearchParams(String(init.body));
       requisicoesToken.push({ corpo, autorizacao: new Headers(init.headers).get("authorization") });
+      await opcoes.retencaoToken?.();
       if (opcoes.respostaToken) {
         return opcoes.respostaToken(corpo, init.signal ?? undefined);
       }

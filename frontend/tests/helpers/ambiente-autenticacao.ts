@@ -147,6 +147,44 @@ export function requisicaoCallback(opcoes: {
   });
 }
 
+export type OpcoesLogout = {
+  cookie?: string;
+  token?: string | null;
+  origem?: string | null;
+  cabecalhos?: Record<string, string>;
+  corpo?: string;
+  consulta?: string;
+};
+
+export function requisicaoLogout(opcoes: OpcoesLogout = {}): Request {
+  const headers: Record<string, string> = { ...opcoes.cabecalhos };
+  const origem = opcoes.origem === undefined ? ORIGEM_PUBLICA : opcoes.origem;
+  if (origem !== null) {
+    headers.origin = origem;
+  }
+  if (opcoes.cookie) {
+    headers.cookie = opcoes.cookie;
+  }
+  if (opcoes.token !== undefined && opcoes.token !== null) {
+    headers["x-csrf-token"] = opcoes.token;
+  }
+  return new Request(`${ORIGEM_PUBLICA}/api/profissional/auth/logout${opcoes.consulta ?? ""}`, {
+    method: "POST",
+    headers,
+    body: opcoes.corpo,
+  });
+}
+
+export async function autenticar(ambiente: AmbienteAutenticacao) {
+  const login = await iniciarLogin(ambiente);
+  const callback = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
+  const identificador = valorDoCookie(callback, NOME_COOKIE_SESSAO) ?? "";
+  const cookie = `${NOME_COOKIE_SESSAO}=${identificador}`;
+  const csrf = await ambiente.handlers.csrf(requisicaoGet("/api/profissional/auth/csrf", cookie));
+  const { csrfToken } = (await csrf.json()) as { csrfToken: string };
+  return { identificador, cookie, csrfToken, callback, transacao: login.cookie };
+}
+
 export function desafioS256(verificador: string): string {
   return createHash("sha256").update(verificador, "ascii").digest("base64url");
 }

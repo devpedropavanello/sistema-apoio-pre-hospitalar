@@ -230,8 +230,8 @@ describe("transações de autorização", () => {
     const { servico } = servicoComRelogio();
     const { identificador, csrfToken } = servico.iniciarTransacao(DADOS_TRANSACAO);
 
-    expect(servico.consumirTransacao(identificador)).toEqual({ ...DADOS_TRANSACAO, csrfToken });
-    expect(servico.consumirTransacao(identificador)).toBeUndefined();
+    expect(servico.reivindicarTransacao(identificador)).toEqual({ ...DADOS_TRANSACAO, csrfToken });
+    expect(servico.reivindicarTransacao(identificador)).toBeUndefined();
   });
 
   it("expira após 5 minutos", () => {
@@ -240,7 +240,7 @@ describe("transações de autorização", () => {
 
     avancar(5 * MINUTO);
 
-    expect(servico.consumirTransacao(identificador)).toBeUndefined();
+    expect(servico.reivindicarTransacao(identificador)).toBeUndefined();
   });
 
   it("entrega a transação a apenas um dos consumidores concorrentes", async () => {
@@ -248,7 +248,7 @@ describe("transações de autorização", () => {
     const { identificador } = servico.iniciarTransacao(DADOS_TRANSACAO);
 
     const resultados = await Promise.all(
-      Array.from({ length: 20 }, () => Promise.resolve().then(() => servico.consumirTransacao(identificador))),
+      Array.from({ length: 20 }, () => Promise.resolve().then(() => servico.reivindicarTransacao(identificador))),
     );
 
     expect(resultados.filter((resultado) => resultado !== undefined)).toHaveLength(1);
@@ -269,7 +269,7 @@ describe("transações de autorização", () => {
     const sessao = servico.criarSessao(DADOS_SESSAO);
     const transacao = servico.iniciarTransacao(DADOS_TRANSACAO);
 
-    expect(servico.consumirTransacao(sessao.identificador)).toBeUndefined();
+    expect(servico.reivindicarTransacao(sessao.identificador)).toBeUndefined();
     expect(servico.obterSessao(transacao.identificador)).toBeUndefined();
   });
 });
@@ -362,7 +362,7 @@ describe("ausência de vazamento", () => {
     const sessao = servico.criarSessao(DADOS_SESSAO);
     servico.obterSessao(sessao.identificador);
     servico.invalidarSessao(sessao.identificador);
-    servico.consumirTransacao(servico.iniciarTransacao(DADOS_TRANSACAO).identificador);
+    servico.reivindicarTransacao(servico.iniciarTransacao(DADOS_TRANSACAO).identificador);
 
     for (const espiao of espioes) {
       expect(espiao).not.toHaveBeenCalled();

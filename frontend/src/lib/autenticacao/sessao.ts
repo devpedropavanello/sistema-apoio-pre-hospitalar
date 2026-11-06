@@ -59,7 +59,10 @@ export type ServicoSessoes = {
   ) => SessaoProfissional | undefined;
   invalidarSessao: (identificador: string) => boolean;
   iniciarTransacao: (dados: DadosTransacaoAutorizacao) => ContextoCriado;
-  consumirTransacao: (identificador: string) => TransacaoAutorizacao | undefined;
+  reivindicarTransacao: (identificador: string) => TransacaoAutorizacao | undefined;
+  reivindicacaoVigente: (identificador: string, reivindicada: TransacaoAutorizacao) => boolean;
+  concluirTransacao: (identificador: string, reivindicada: TransacaoAutorizacao) => boolean;
+  cancelarTransacao: (identificador: string) => boolean;
   transacaoPendente: (identificador: string) => boolean;
   iniciarContexto: () => ContextoCriado;
   obterContexto: (identificador: string) => ContextoCsrf | undefined;
@@ -97,6 +100,7 @@ export function criarServicoSessoes(opcoes: OpcoesServicoSessoes = {}): ServicoS
     absolutoMs: DURACAO_TRANSACAO_MS,
     relogio: opcoes.relogio,
   });
+  const reivindicadas = new WeakSet<TransacaoAutorizacao>();
   const contextos = new ArmazenamentoEmMemoria<ContextoCsrf>({
     capacidade: CAPACIDADE_CONTEXTOS,
     absolutoMs: DURACAO_TRANSACAO_MS,
@@ -132,7 +136,24 @@ export function criarServicoSessoes(opcoes: OpcoesServicoSessoes = {}): ServicoS
       const identificador = transacoes.inserir(Object.freeze({ ...dados, csrfToken }));
       return { identificador, csrfToken };
     },
-    consumirTransacao: (identificador) => transacoes.consumir(identificador),
+    reivindicarTransacao(identificador) {
+      const transacao = transacoes.obter(identificador);
+      if (transacao === undefined || reivindicadas.has(transacao)) {
+        return undefined;
+      }
+      reivindicadas.add(transacao);
+      return transacao;
+    },
+    reivindicacaoVigente: (identificador, reivindicada) =>
+      reivindicadas.has(reivindicada) && transacoes.vigente(identificador, reivindicada),
+    concluirTransacao(identificador, reivindicada) {
+      return (
+        reivindicadas.has(reivindicada) &&
+        transacoes.vigente(identificador, reivindicada) &&
+        transacoes.invalidar(identificador)
+      );
+    },
+    cancelarTransacao: (identificador) => transacoes.invalidar(identificador),
     transacaoPendente: (identificador) => transacoes.obter(identificador) !== undefined,
     iniciarContexto() {
       const csrfToken = gerarTokenCsrf();
