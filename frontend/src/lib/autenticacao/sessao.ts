@@ -10,6 +10,7 @@ export const DURACAO_ABSOLUTA_SESSAO_MS = 60 * MINUTO_MS;
 export const DURACAO_TRANSACAO_MS = 5 * MINUTO_MS;
 export const CAPACIDADE_SESSOES = 100;
 export const CAPACIDADE_TRANSACOES = 100;
+export const CAPACIDADE_CONTEXTOS = 100;
 
 const CHAVE_INSTANCIA = Symbol.for("prehospitalar.autenticacao.servico-sessoes");
 
@@ -31,6 +32,8 @@ export type SessaoProfissional = Readonly<DadosSessaoProfissional & { csrfToken:
 
 export type TransacaoAutorizacao = Readonly<DadosTransacaoAutorizacao & { csrfToken: string }>;
 
+export type ContextoCsrf = Readonly<{ csrfToken: string }>;
+
 export type ContextoCriado = {
   identificador: string;
   csrfToken: string;
@@ -46,6 +49,11 @@ export type ServicoSessoes = {
   invalidarSessao: (identificador: string) => boolean;
   iniciarTransacao: (dados: DadosTransacaoAutorizacao) => ContextoCriado;
   consumirTransacao: (identificador: string) => TransacaoAutorizacao | undefined;
+  transacaoPendente: (identificador: string) => boolean;
+  iniciarContexto: () => ContextoCriado;
+  obterContexto: (identificador: string) => ContextoCsrf | undefined;
+  consumirContexto: (identificador: string) => ContextoCsrf | undefined;
+  invalidarContexto: (identificador: string) => boolean;
 };
 
 export function criarServicoSessoes(opcoes: OpcoesServicoSessoes = {}): ServicoSessoes {
@@ -57,6 +65,11 @@ export function criarServicoSessoes(opcoes: OpcoesServicoSessoes = {}): ServicoS
   });
   const transacoes = new ArmazenamentoEmMemoria<TransacaoAutorizacao>({
     capacidade: CAPACIDADE_TRANSACOES,
+    absolutoMs: DURACAO_TRANSACAO_MS,
+    relogio: opcoes.relogio,
+  });
+  const contextos = new ArmazenamentoEmMemoria<ContextoCsrf>({
+    capacidade: CAPACIDADE_CONTEXTOS,
     absolutoMs: DURACAO_TRANSACAO_MS,
     relogio: opcoes.relogio,
   });
@@ -75,6 +88,15 @@ export function criarServicoSessoes(opcoes: OpcoesServicoSessoes = {}): ServicoS
       return { identificador, csrfToken };
     },
     consumirTransacao: (identificador) => transacoes.consumir(identificador),
+    transacaoPendente: (identificador) => transacoes.obter(identificador) !== undefined,
+    iniciarContexto() {
+      const csrfToken = gerarTokenCsrf();
+      const identificador = contextos.inserir(Object.freeze({ csrfToken }));
+      return { identificador, csrfToken };
+    },
+    obterContexto: (identificador) => contextos.obter(identificador),
+    consumirContexto: (identificador) => contextos.consumir(identificador),
+    invalidarContexto: (identificador) => contextos.invalidar(identificador),
   };
 }
 

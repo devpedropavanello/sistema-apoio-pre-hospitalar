@@ -8,7 +8,17 @@ const MODULOS = readdirSync(DIRETORIO_AUTENTICACAO).filter((arquivo) => arquivo.
 
 describe("barreira server-only dos módulos de autenticação", () => {
   it("encontra os módulos de autenticação existentes", () => {
-    expect(MODULOS.sort()).toEqual(["armazenamento.ts", "configuracao.ts", "csrf.ts", "oidc.ts", "sessao.ts"]);
+    expect(MODULOS.sort()).toEqual([
+      "armazenamento.ts",
+      "configuracao.ts",
+      "cookies.ts",
+      "csrf.ts",
+      "handlers.ts",
+      "oidc.ts",
+      "producao.ts",
+      "respostas.ts",
+      "sessao.ts",
+    ]);
   });
 
   it.each(MODULOS)("%s declara import \"server-only\" como primeira instrução", (modulo) => {
