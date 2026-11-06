@@ -1,6 +1,6 @@
 # Contrato HTTP do BFF profissional (Next.js)
 
-Este documento descreve o comportamento **efetivamente implementado** do BFF profissional no frontend Next.js (`frontend/`), nas etapas BFF-01.1 (infraestrutura OIDC e sessões), BFF-01.2 (login e sessão) e BFF-01.3 (renovação de tokens e listagem de ocorrências), incluindo as correções da revisão BFF-01.3-R1. As rotas, os códigos e os limites foram conferidos em `frontend/src/lib/autenticacao/`, `frontend/src/lib/ocorrencias/consulta-profissional-handler.ts`, `frontend/src/app/api/profissional/` e nos testes correspondentes. Quando houver diferença entre o planejamento e o código, vale o código.
+Este documento descreve o comportamento **efetivamente implementado** do BFF profissional no frontend Next.js (`frontend/`), nas etapas BFF-01.1 (infraestrutura OIDC e sessões), BFF-01.2 (login e sessão), BFF-01.3 (renovação de tokens e listagem de ocorrências), incluindo as correções da revisão BFF-01.3-R1, e BFF-01.4 (logout local e cancelamento de transações OIDC identificáveis). As rotas, os códigos e os limites foram conferidos em `frontend/src/lib/autenticacao/`, `frontend/src/lib/ocorrencias/consulta-profissional-handler.ts`, `frontend/src/app/api/profissional/` e nos testes correspondentes. Quando houver diferença entre o planejamento e o código, vale o código.
 
 > **Escopo.** Protótipo **acadêmico**, para execução local, somente com **dados sintéticos**. O BFF **não** está homologado com o Keycloak real, **não** está em produção, e o client `pre-hospitalar-bff` permanece **desabilitado** no realm versionado. A autorização final continua sendo da API Spring Boot ([contrato HTTP das consultas](consulta-ocorrencias-http.md)).
 
@@ -12,21 +12,24 @@ Este documento descreve o comportamento **efetivamente implementado** do BFF pro
 4. [Renovação do access token](#4-renovação-do-access-token)
 5. [Erros da listagem](#5-erros-da-listagem)
 6. [Validade e tipo do token no callback](#6-validade-e-tipo-do-token-no-callback)
-7. [Testes e ordem de execução](#7-testes-e-ordem-de-execução)
-8. [Limitações](#8-limitações)
-9. [Pendências para homologação com Keycloak real](#9-pendências-para-homologação-com-keycloak-real)
+7. [Logout local](#7-logout-local)
+8. [Testes e ordem de execução](#8-testes-e-ordem-de-execução)
+9. [Limitações](#9-limitações)
+10. [Pendências para homologação com Keycloak real](#10-pendências-para-homologação-com-keycloak-real)
 
 ## 1. Rotas
 
 | Método | Rota | Função |
 | --- | --- | --- |
-| `GET` | `/api/profissional/auth/csrf` | Cria (ou devolve) o contexto CSRF pré-login: `200 {"csrfToken": "..."}` e cookie de transação. |
+| `GET` | `/api/profissional/auth/csrf` | Com sessão profissional vigente, devolve o token CSRF **da sessão** (`200 {"csrfToken": "..."}`), sem cookie e sem contexto novo. Sem sessão vigente, cria (ou devolve) o contexto CSRF pré-login e o cookie de transação. |
 | `POST` | `/api/profissional/auth/login` | Valida `Origin` e o token CSRF (`X-CSRF-Token` ou campo `csrfToken` de formulário) e redireciona (`303`) ao provedor com PKCE `S256`, `state`, `nonce` e `acr_values`. |
 | `GET` | `/api/profissional/auth/callback` | Troca o código no servidor, valida ID token (assinatura `RS256`, `iss`, `aud`, `nonce`, `acr >= 2`), cria a sessão opaca e redireciona (`303`) à raiz da origem pública. |
 | `GET` | `/api/profissional/auth/sessao` | `200 {"autenticado": true}` ou `401` (`SESSAO_AUSENTE`). |
+| `POST` | `/api/profissional/auth/logout` | Logout **local**: valida `Origin` e o token CSRF da sessão (`X-CSRF-Token`), invalida a sessão no servidor, cancela a transação OIDC identificável e responde `204` com os cookies expirados (seção 7). |
 | `GET` | `/api/profissional/ocorrencias` | Listagem paginada de ocorrências pelo BFF (seção 3). |
 
 - `HEAD` em `/csrf`, `/callback` e `/ocorrencias` responde `405` com `Allow: GET`, sem efeitos colaterais, sem ler a sessão e sem emitir cookie.
+- `GET` e `HEAD` em `/logout` respondem `405` com `Allow: POST`, sem corpo, sem ler a sessão e sem emitir cookie.
 - Todas as respostas JSON do BFF trazem `Cache-Control: no-store`, `Referrer-Policy: no-referrer` e `X-Content-Type-Options: nosniff`.
 - O `POST /api/v1/ocorrencias` (BFF público do cidadão) permanece independente do OIDC, da sessão e das variáveis `BFF_OIDC_*`.
 
@@ -37,6 +40,7 @@ Este documento descreve o comportamento **efetivamente implementado** do BFF pro
 - Sessão: **15 minutos de inatividade** e **60 minutos absolutos**. Transações e contextos CSRF: 5 minutos. Capacidade: 100 sessões, 100 transações e 100 contextos por processo.
 - Access token, refresh token e ID token **ficam somente na memória do servidor**. O navegador nunca recebe tokens, o segredo do client nem o identificador do profissional.
 - Sessões invalidadas não podem ser restauradas por operações concorrentes antigas (compare-and-swap na publicação de credenciais).
+- O logout (seção 7) expira `__Host-aph-sessao` e `__Host-aph-transacao` com `Max-Age=0` e os mesmos atributos (`Path=/; HttpOnly; Secure; SameSite=Lax`, sem `Domain`). A expiração no navegador é complementar: o que encerra a sessão é a remoção do registro no servidor; um cookie antigo reapresentado depois do logout resulta em `401`.
 
 ## 3. Listagem de ocorrências
 
@@ -130,7 +134,73 @@ Os corpos de erro têm somente `codigo`, `mensagem` e, quando aplicável, `campo
 - `refresh_expires_in` ausente, zero ou inválido não cria prazo artificial para o refresh token.
 - Assinatura, `iss`, `aud`, `nonce`, PKCE e `acr` mínimo 2 continuam obrigatórios.
 
-## 7. Testes e ordem de execução
+## 7. Logout local
+
+`POST /api/profissional/auth/logout`, sem corpo, com:
+
+- cookie `__Host-aph-sessao` (único e válido);
+- `Origin` exatamente igual a `BFF_PUBLIC_ORIGIN`;
+- `X-CSRF-Token` com o token CSRF **da própria sessão**, obtido por `GET /api/profissional/auth/csrf` na mesma origem e mantido somente em memória pela interface.
+
+O logout não redireciona, não consulta o provedor de identidade, não recebe tokens do navegador e não acessa a API Java.
+
+### Respostas
+
+| Situação | Status | Corpo | Cookies |
+| --- | --- | --- | --- |
+| Logout válido | `204` | vazio | sessão e transação expirados |
+| Cookie de sessão ausente ou duplicado | `401` | `SESSAO_AUSENTE` (`autenticado: false`) | nenhum |
+| Cookie de sessão malformado, desconhecido ou expirado | `401` | `SESSAO_AUSENTE` (`autenticado: false`) | sessão expirado |
+| `Origin` ausente, `null`, divergente ou cross-site | `403` | `CSRF_INVALIDO` | nenhum |
+| Token CSRF ausente, vazio, incorreto, de outra sessão ou do contexto pré-login | `403` | `CSRF_INVALIDO` | nenhum |
+| Configuração OIDC ausente ou inválida | `503` | `SERVICO_NAO_CONFIGURADO` | nenhum |
+| Falha interna (inclusive do armazenamento) | `500` | `ERRO_INTERNO` | nenhum |
+| `GET` ou `HEAD` | `405` (`Allow: POST`) | vazio | nenhum |
+
+- Ordem de validação: configuração → `Origin` → sessão → token CSRF. A `Origin` é validada **antes** de ler a sessão; uma `Origin` rejeitada não renova a inatividade. `Host` e `X-Forwarded-Host` do cliente não são considerados. Não há cabeçalhos CORS.
+- O token é aceito **somente** no cabeçalho `X-CSRF-Token`; query string, `Authorization`, corpo JSON e corpo de formulário são ignorados. A comparação reutiliza o comparador em tempo constante existente. O token **não é consumido**: uma rejeição não o invalida, e `GET /csrf` continua devolvendo o mesmo token enquanto a sessão existir.
+- Rejeições por `Origin` ou CSRF preservam a sessão, a transação e os cookies.
+- Respostas mantêm `Cache-Control: no-store`, `Referrer-Policy: no-referrer` e `X-Content-Type-Options: nosniff`; o `204` não tem `Content-Type`. `Clear-Site-Data` não é usado.
+- Idempotência sobre o **estado**: a primeira chamada responde `204` e a repetição `401`; em ambos os casos a sessão permanece encerrada. Dois logouts simultâneos da mesma sessão produzem um `204` e um `401`.
+- Somente a sessão identificada pelo cookie é encerrada. Outras sessões do mesmo profissional permanecem válidas; o BFF não percorre sessões pelo `sub`.
+- Falha da invalidação local resulta em `500`, nunca em `204`. Uma falha posterior à invalidação também resulta em `500`, e a sessão **não** é restaurada.
+
+### `GET /csrf` com sessão autenticada
+
+- Sessão vigente: `200 {"csrfToken": "<token da sessão>"}`, sem `Set-Cookie`, sem criar contexto pré-login e sem alterar transação pendente (o token da sessão tem prioridade). O corpo não contém identificador de sessão, `sub`, papéis nem tokens. A leitura conta como atividade da sessão, como em `GET /auth/sessao`.
+- Sem sessão vigente (cookie ausente, duplicado, desconhecido ou expirado): mantém o fluxo pré-login inalterado, inclusive `409 LOGIN_EM_ANDAMENTO` com transação pendente, capacidade, prazo e cookies.
+- Consequência: com sessão vigente, o navegador não obtém contexto pré-login; um novo login exige logout prévio (ou expiração da sessão).
+- `GET /auth/sessao` mantém o corpo `{"autenticado": true}`.
+
+### Ordem do encerramento
+
+Depois das validações, sem nenhum `await` intermediário: (1) remove a sessão do armazenamento; (2) se o cookie `__Host-aph-transacao` for **inequívoco**, cancela a transação OIDC (pendente ou já reivindicada pelo callback) e descarta o contexto CSRF pré-login com esse identificador; (3) monta a resposta `204` com os cookies expirados. Com cookie temporário duplicado, nenhuma transação é escolhida nem cancelada, mas a sessão inequívoca é encerrada e o cookie é expirado no navegador.
+
+### Transações OIDC: reivindicação única e cancelável
+
+O callback deixou de remover a transação no início do processamento. O protocolo é:
+
+1. **Reivindicação**: o callback reivindica a transação de forma atômica (síncrona). Só uma reivindicação é aceita; um segundo callback recebe `400 TRANSACAO_INVALIDA`. A transação reivindicada continua no armazenamento, identificável pelo cookie, contando para a capacidade (100) e para o prazo **original** de 5 minutos, que não é reiniciado nem prolongado. Enquanto reivindicada, `GET /csrf` com esse cookie responde `409 LOGIN_EM_ANDAMENTO`.
+2. **Verificação após a descoberta**: se a transação foi cancelada ou expirou durante a descoberta do provedor, o código **não** é trocado.
+3. **Verificação final e publicação**: depois da troca do código e da validação do ID token, a conclusão (verificação de vigência e remoção do registro) e a criação da sessão ocorrem **sem `await` intermediário**. Transação cancelada ou expirada nesse intervalo resulta em `400 TRANSACAO_INVALIDA`, sem sessão e sem cookie de sessão; os tokens recebidos são descartados.
+4. **Liberação**: sucesso, rejeição (`state`, `nonce`, assinatura, `acr` etc.) ou exceção liberam o registro. Registro concluído, cancelado ou expirado não pode ser reivindicado de novo (sem replay) nem restaurado.
+
+O cancelamento cobre somente a sessão local identificada e a transação identificada **de forma inequívoca** pelo cookie enviado no logout. Uma autenticação cujo cookie não acompanha o logout (outro navegador, resposta de login ou de callback ainda não recebida pelo navegador, cookie temporário já substituído) **não** é correlacionável e não é cancelada. Como, com sessão vigente, o navegador não obtém contexto pré-login, a coexistência de sessão e transação no mesmo navegador é rara; o cancelamento é uma defesa adicional para esses casos.
+
+### Concorrência com renovação e consultas
+
+- O logout não aguarda descoberta nem refresh em andamento e não altera o single-flight.
+- Logout durante a descoberta: o refresh token não é enviado. Logout durante o refresh ou depois da rotação remota: o provedor pode concluir a operação, mas o compare-and-swap rejeita a publicação, a sessão não é recriada e a consulta responde `401` (ou `503`, se o refresh falhar de forma indeterminada), sempre sem restaurar a sessão.
+- Uma consulta que **já obteve** o access token antes do logout pode terminar normalmente; o logout não a interrompe retroativamente. Consultas seguintes respondem `401` sem acessar a API.
+- A política de `401` da API (invalidação conservadora) não foi alterada.
+
+### O que o logout local não faz
+
+- **Não** revoga access token nem refresh token no provedor (`tokenRevocation` não é usado). O refresh token deixa de estar disponível no armazenamento local, mas tokens já emitidos podem continuar válidos no provedor e na API Java até expirarem.
+- **Não** executa RP-Initiated Logout: não usa `end_session_endpoint`, `buildEndSessionUrl`, `id_token_hint` nem `post_logout_redirect_uri`, e não redireciona ao Keycloak. O ID token continua não armazenado.
+- A sessão SSO do Keycloak **pode permanecer ativa**; um novo login pode reaproveitá-la, sem novo desafio de senha ou de MFA.
+
+## 8. Testes e ordem de execução
 
 Executar dentro de `frontend/`:
 
@@ -145,21 +215,27 @@ npm run test:http  # gera o build de produção e executa a suíte HTTP obrigat�
 - `npm run test:http` executa `next build` e, em seguida, `vitest run --config vitest.http.config.mts`. A suíte **falha** (não é ignorada) quando `.next/BUILD_ID` não existe ou é anterior a qualquer arquivo de `src/`, `public/`, `next.config.ts`, `package.json`, `package-lock.json` ou `tsconfig.json`.
 - A suíte HTTP inicia `next start` isolado em `127.0.0.1` e porta aleatória, e o encerra ao final.
 - `tests/http/consulta-ocorrencias-concorrencia.test.ts` prova o single-flight na **composição real de produção** do Next.js: login completo (CSRF, PKCE, callback) contra um provedor OIDC sintético em **HTTPS local** (certificado autoassinado gerado com `openssl` em diretório temporário e confiado pelo processo Next via `NODE_EXTRA_CA_CERTS`, sem desabilitar a verificação TLS), API sintética em loopback, access token com prazo curto e duas requisições HTTP simultâneas. O provedor retém a resposta do refresh até a segunda requisição ter sido enviada e o servidor ter atendido uma requisição posterior. Como o token renovado também vence em menos de 30 segundos, qualquer requisição que não compartilhe a renovação em andamento dispararia um segundo refresh; a asserção de **exatamente um** refresh, com as duas consultas usando o token renovado, só é satisfeita pelo compartilhamento. O provedor rejeita a reutilização de refresh tokens (rotação de uso único). A verificação por mutação (remoção temporária do single-flight) fez a prova falhar com `[200, 401]`.
+- `tests/http/autenticacao-logout.test.ts` (BFF-01.4) usa a mesma composição real: login completo, `GET /csrf` autenticado, `POST /logout` com `204` e cookies expirados aplicados por um cliente de teste com cookie jar, `401` em `/auth/sessao` e `/ocorrencias` inclusive com o cookie antigo reapresentado, `405` para `GET`/`HEAD`, `403` sem `Origin`, com `Origin` divergente e com CSRF inválido, logout durante refresh retido no provedor, callback retido na troca do código e cancelado pelo logout, nova autenticação após o logout, `POST` público antes e depois do logout e ausência de tokens, segredo e `sub` em todas as respostas observadas.
+- Testes unitários da BFF-01.4: `tests/autenticacao-logout.test.ts` (contrato, `Origin`, CSRF, falhas, `GET /csrf` autenticado), `tests/autenticacao-transacao-cancelavel.test.ts` (reivindicação, cancelamento e corridas do callback com barreiras determinísticas) e `tests/autenticacao-logout-concorrencia.test.ts` (logout concorrente com descoberta, refresh, rotação, publicação e consultas).
+- Verificação por mutação (BFF-01.4, revertida após a execução): remover a verificação final antes da publicação, a verificação após a descoberta, a liberação do registro, o cancelamento no logout, a exclusividade da reivindicação, a validação de `Origin` ou a prioridade da sessão em `GET /csrf` fez falhar testes específicos; na suíte HTTP, remover a verificação final fez falhar o teste do callback retido.
+- Resultado da execução da BFF-01.4: `npm run test` com 26 arquivos e **933** testes aprovados; `npm run test:http` (com `next build`) com 3 arquivos e **18** testes aprovados; `lint` e `typecheck` sem erros; nenhum teste ignorado. Resultados anteriores (846 unitários e 8 HTTP) correspondem ao final da BFF-01.3.
 - Requisitos locais da suíte HTTP: Node.js, `openssl` no `PATH` e portas livres em loopback. Não usa Keycloak, serviços externos nem credenciais reais.
 
-## 8. Limitações
+## 9. Limitações
 
 - **Armazenamento em memória**: sessões, transações e o controle de single-flight vivem no processo Node. Reiniciar o processo encerra todas as sessões. Exige **um único processo Node** (sem cluster, múltiplas réplicas ou serverless); com mais de um processo, a unicidade da renovação e o compare-and-swap **não** valem entre processos.
 - **Sem rate limiting operacional** no BFF; a capacidade é limitada apenas pelos limites de memória (100 sessões).
-- **Sem logout**, sem consulta por ID, sem interface profissional nem painel.
+- **Logout somente local**: sem revogação de tokens, sem RP-Initiated Logout e sem encerramento da sessão SSO do Keycloak (seção 7). O cancelamento de autenticações em andamento cobre apenas a transação identificada pelo cookie enviado no logout.
+- Sem consulta por ID, sem interface profissional nem painel.
 - O `401` da API invalida a sessão mesmo quando se refere a um token anterior já renovado (falha fechada, pode causar novo login desnecessário).
 - O callback ainda classifica falhas `4xx` do endpoint de token como `401 AUTENTICACAO_REJEITADA` (comportamento da BFF-01.2, fora do escopo da R1).
 - Somente dados sintéticos e ambiente acadêmico; não há isolamento institucional na API.
 
-## 9. Pendências para homologação com Keycloak real
+## 10. Pendências para homologação com Keycloak real
 
 - **Login real com Keycloak não realizado** pelo BFF: os testes usam provedores OIDC sintéticos.
 - Habilitar o client `pre-hospitalar-bff` (hoje desabilitado) com redirect URI exata (`<BFF_PUBLIC_ORIGIN>/api/profissional/auth/callback`) e segredo fornecido externamente.
 - Confirmar `token_type`, `expires_in` e `refresh_expires_in` emitidos pelo Keycloak 26.8.1 e o comportamento de `refresh_expires_in: 0` (tokens offline).
 - Avaliar a política de rotação de refresh token no realm (`revokeRefreshToken` não está configurado no realm versionado) e os códigos de erro reais de refresh (`invalid_grant`, `invalid_client`, limitação de chamadas).
 - Validar a cadeia completa navegador → BFF → API com MFA (`acr=2`) e papéis `CENTRAL`/`REGULADOR`.
+- Avaliar revogação de tokens (`revocation_endpoint`) e RP-Initiated Logout (`end_session_endpoint`, `post_logout_redirect_uri`, eventual retenção do ID token para `id_token_hint`) no Keycloak real, com as respectivas URIs de logout no client. Nenhum deles foi implementado na BFF-01.4.
