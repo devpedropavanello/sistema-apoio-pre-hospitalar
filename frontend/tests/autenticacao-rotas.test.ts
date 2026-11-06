@@ -18,6 +18,7 @@ const ROTAS = {
   login: "../src/app/api/profissional/auth/login/route",
   callback: "../src/app/api/profissional/auth/callback/route",
   sessao: "../src/app/api/profissional/auth/sessao/route",
+  ocorrencias: "../src/app/api/profissional/ocorrencias/route",
 } as const;
 
 function listarArquivos(diretorio: string): string[] {
@@ -47,6 +48,7 @@ describe("rotas profissionais de autenticação", () => {
     const login = await import(ROTAS.login);
     const callback = await import(ROTAS.callback);
     const sessao = await import(ROTAS.sessao);
+    const ocorrencias = await import(ROTAS.ocorrencias);
 
     const metodos = (modulo: Record<string, unknown>) =>
       Object.keys(modulo)
@@ -57,17 +59,24 @@ describe("rotas profissionais de autenticação", () => {
     expect(metodos(login)).toEqual(["POST"]);
     expect(metodos(callback)).toEqual(["GET", "HEAD"]);
     expect(metodos(sessao)).toEqual(["GET"]);
-    for (const modulo of [csrf, login, callback, sessao]) {
+    expect(metodos(ocorrencias)).toEqual(["GET", "HEAD"]);
+    for (const modulo of [csrf, login, callback, sessao, ocorrencias]) {
       expect(modulo.dynamic).toBe("force-dynamic");
     }
   });
 
-  it("não cria outras rotas profissionais nesta etapa", () => {
+  it("cria somente a rota de listagem de ocorrências além das rotas de autenticação", () => {
     const rotas = listarArquivos(join(RAIZ, "src/app/api/profissional"))
       .map((arquivo) => relative(join(RAIZ, "src/app/api/profissional"), arquivo))
       .sort();
 
-    expect(rotas).toEqual(["auth/callback/route.ts", "auth/csrf/route.ts", "auth/login/route.ts", "auth/sessao/route.ts"]);
+    expect(rotas).toEqual([
+      "auth/callback/route.ts",
+      "auth/csrf/route.ts",
+      "auth/login/route.ts",
+      "auth/sessao/route.ts",
+      "ocorrencias/route.ts",
+    ]);
   });
 
   it("importa os módulos sem variáveis BFF_OIDC_* e sem realizar requisições", async () => {
@@ -111,6 +120,19 @@ describe("rotas profissionais de autenticação", () => {
     )) as Response;
 
     expect(resposta.status).toBe(401);
+  });
+
+  it("responde 401 à consulta de ocorrências sem configuração e sem cookie, sem realizar requisições", async () => {
+    const fetchEspiao = vi.spyOn(globalThis, "fetch");
+    const ocorrencias = await import(ROTAS.ocorrencias);
+
+    const resposta = (await ocorrencias.GET(
+      new Request("https://painel.exemplo.test/api/profissional/ocorrencias"),
+    )) as Response;
+
+    expect(resposta.status).toBe(401);
+    expect(resposta.headers.get("cache-control")).toBe("no-store");
+    expect(fetchEspiao).not.toHaveBeenCalled();
   });
 
   it("não envia segredos nem variáveis BFF_* ao cliente", () => {

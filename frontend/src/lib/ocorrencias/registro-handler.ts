@@ -5,7 +5,7 @@ import { montarPayloadRegistro } from "./validacao";
 const CAMINHO_BACKEND = "/api/v1/ocorrencias";
 const LIMITE_CORPO_BYTES = 64 * 1024;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INSTANTE_ISO = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 const IDENTIFICADOR_DE_ERRO = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
@@ -62,7 +62,7 @@ function erro(status: number, codigo: CodigoErroBff): Response {
   return json(status, corpo);
 }
 
-function resolverDestino(origem: string | undefined): URL | undefined {
+export function resolverDestino(origem: string | undefined): URL | undefined {
   if (!origem) {
     return undefined;
   }
@@ -99,7 +99,7 @@ function diasNoMes(ano: number, mes: number): number {
   return mes === 2 ? (bissexto ? 29 : 28) : [4, 6, 9, 11].includes(mes) ? 30 : 31;
 }
 
-function ehInstanteValido(texto: string): boolean {
+export function ehInstanteValido(texto: string): boolean {
   const partes = INSTANTE_ISO.exec(texto);
   if (partes === null || Number.isNaN(Date.parse(texto))) {
     return false;

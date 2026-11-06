@@ -20,6 +20,7 @@ const ROTAS: Record<string, () => Promise<RotaComHead>> = {
   callback: () => import("../src/app/api/profissional/auth/callback/route"),
   login: () => import("../src/app/api/profissional/auth/login/route"),
   sessao: () => import("../src/app/api/profissional/auth/sessao/route"),
+  ocorrencias: () => import("../src/app/api/profissional/ocorrencias/route"),
 };
 
 async function carregar(nome: string): Promise<RotaComHead> {
@@ -107,6 +108,34 @@ describe("HEAD nas rotas de autenticação que têm efeitos colaterais", () => {
     expect(servico.consumirTransacao(transacao.identificador)).toBeDefined();
   });
 
+  it("HEAD /ocorrencias responde 405 sem ler a sessão, sem renovar tokens e sem consultar a API", async () => {
+    vi.stubEnv("BACKEND_API_ORIGIN", "http://127.0.0.1:9");
+    const fetchEspiao = vi.spyOn(globalThis, "fetch");
+    const servico = await servicoGlobal();
+    const sessao = servico.criarSessao({
+      assunto: "profissional-ficticio",
+      nivelAutenticacao: 2,
+      accessToken: "access-token-ficticio-confidencial",
+      accessTokenExpiraEm: Date.now() - 1,
+      refreshToken: "refresh-token-ficticio-confidencial",
+    });
+    const obterSessao = vi.spyOn(servico, "obterSessao");
+    const invalidarSessao = vi.spyOn(servico, "invalidarSessao");
+    const rota = await carregar("ocorrencias");
+
+    const resposta = (await rota.HEAD?.(
+      new Request(`${ORIGEM}/api/profissional/ocorrencias?page=0`, {
+        method: "HEAD",
+        headers: { cookie: `__Host-aph-sessao=${sessao.identificador}` },
+      }),
+    )) as Response;
+
+    expectarRespostaSemEfeitos(resposta);
+    expect(obterSessao).not.toHaveBeenCalled();
+    expect(invalidarSessao).not.toHaveBeenCalled();
+    expect(fetchEspiao).not.toHaveBeenCalled();
+  });
+
   it("HEAD responde 405 mesmo sem configuração, sem expor estado de configuração", async () => {
     vi.unstubAllEnvs();
     for (const nome of Object.keys(AMBIENTE_VALIDO)) {
@@ -119,6 +148,8 @@ describe("HEAD nas rotas de autenticação que têm efeitos colaterais", () => {
       const resposta = (await rota.HEAD?.(new Request(`${ORIGEM}/api/profissional/auth/${caminho}`, { method: "HEAD" }))) as Response;
       expectarRespostaSemEfeitos(resposta);
     }
+    const rota = await carregar("ocorrencias");
+    expectarRespostaSemEfeitos((await rota.HEAD?.(new Request(`${ORIGEM}/api/profissional/ocorrencias`, { method: "HEAD" }))) as Response);
   });
 
   it("não define HEAD de forma a alterar login e sessão", async () => {
