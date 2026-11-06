@@ -1,6 +1,6 @@
 # Contrato HTTP do BFF profissional (Next.js)
 
-Este documento descreve o comportamento **efetivamente implementado** do BFF profissional no frontend Next.js (`frontend/`), nas etapas BFF-01.1 (infraestrutura OIDC e sessões), BFF-01.2 (login e sessão), BFF-01.3 (renovação de tokens e listagem de ocorrências), incluindo as correções da revisão BFF-01.3-R1, e BFF-01.4 (logout local e cancelamento de transações OIDC identificáveis). As rotas, os códigos e os limites foram conferidos em `frontend/src/lib/autenticacao/`, `frontend/src/lib/ocorrencias/consulta-profissional-handler.ts`, `frontend/src/app/api/profissional/` e nos testes correspondentes. Quando houver diferença entre o planejamento e o código, vale o código.
+Este documento descreve o comportamento **efetivamente implementado** do BFF profissional no frontend Next.js (`frontend/`), nas etapas BFF-01.1 (infraestrutura OIDC e sessões), BFF-01.2 (login e sessão), BFF-01.3 (renovação de tokens e listagem de ocorrências), incluindo as correções da revisão BFF-01.3-R1, e BFF-01.4 (logout local e cancelamento de transações OIDC identificáveis), incluindo as correções da revisão BFF-01.4-R1 (respostas tardias de sessões encerradas e login com sessão vigente). As rotas, os códigos e os limites foram conferidos em `frontend/src/lib/autenticacao/`, `frontend/src/lib/ocorrencias/consulta-profissional-handler.ts`, `frontend/src/app/api/profissional/` e nos testes correspondentes. Quando houver diferença entre o planejamento e o código, vale o código.
 
 > **Escopo.** Protótipo **acadêmico**, para execução local, somente com **dados sintéticos**. O BFF **não** está homologado com o Keycloak real, **não** está em produção, e o client `pre-hospitalar-bff` permanece **desabilitado** no realm versionado. A autorização final continua sendo da API Spring Boot ([contrato HTTP das consultas](consulta-ocorrencias-http.md)).
 
@@ -22,7 +22,7 @@ Este documento descreve o comportamento **efetivamente implementado** do BFF pro
 | Método | Rota | Função |
 | --- | --- | --- |
 | `GET` | `/api/profissional/auth/csrf` | Com sessão profissional vigente, devolve o token CSRF **da sessão** (`200 {"csrfToken": "..."}`), sem cookie e sem contexto novo. Sem sessão vigente, cria (ou devolve) o contexto CSRF pré-login e o cookie de transação. |
-| `POST` | `/api/profissional/auth/login` | Valida `Origin` e o token CSRF (`X-CSRF-Token` ou campo `csrfToken` de formulário) e redireciona (`303`) ao provedor com PKCE `S256`, `state`, `nonce` e `acr_values`. |
+| `POST` | `/api/profissional/auth/login` | Valida `Origin` e o token CSRF (`X-CSRF-Token` ou campo `csrfToken` de formulário) e redireciona (`303`) ao provedor com PKCE `S256`, `state`, `nonce` e `acr_values`. Com sessão profissional vigente no navegador, responde `409 SESSAO_JA_AUTENTICADA` sem iniciar autenticação (seção 7). |
 | `GET` | `/api/profissional/auth/callback` | Troca o código no servidor, valida ID token (assinatura `RS256`, `iss`, `aud`, `nonce`, `acr >= 2`), cria a sessão opaca e redireciona (`303`) à raiz da origem pública. |
 | `GET` | `/api/profissional/auth/sessao` | `200 {"autenticado": true}` ou `401` (`SESSAO_AUSENTE`). |
 | `POST` | `/api/profissional/auth/logout` | Logout **local**: valida `Origin` e o token CSRF da sessão (`X-CSRF-Token`), invalida a sessão no servidor, cancela a transação OIDC identificável e responde `204` com os cookies expirados (seção 7). |
@@ -36,11 +36,12 @@ Este documento descreve o comportamento **efetivamente implementado** do BFF pro
 ## 2. Sessão e cookies
 
 - Cookies `__Host-aph-transacao` e `__Host-aph-sessao`, com `Path=/; HttpOnly; Secure; SameSite=Lax`. O valor é um identificador opaco aleatório (32 bytes, base64url); o servidor guarda somente o hash SHA-256.
-- O cookie de sessão é **obrigatório** para a listagem. Cookie ausente, duplicado, malformado, forjado ou expirado resulta em `401`; quando o identificador lido não corresponde a uma sessão vigente, a resposta também expira o cookie (`Max-Age=0`).
+- O cookie de sessão é **obrigatório** para a listagem. Cookie ausente, duplicado, malformado, forjado ou expirado resulta em `401`; quando o identificador lido **na entrada da requisição** não corresponde a uma sessão vigente, a resposta também expira o cookie (`Max-Age=0`), assim como em `GET /auth/sessao` e no logout.
+- **Invalidação no servidor e expiração no navegador são separadas (BFF-01.4-R1).** Quando a sessão é encerrada **durante** a consulta, depois de uma operação assíncrona (renovação rejeitada, indeterminada ou descartada pelo compare-and-swap, ou `401` da API), a sessão é removida do armazenamento, mas a resposta (`401 SESSAO_AUSENTE` ou `503 PROVEDOR_INDISPONIVEL`) **não** traz `Set-Cookie` de expiração. Motivo: `Set-Cookie` não permite expirar um cookie condicionalmente pelo valor anterior; uma resposta tardia de uma sessão já encerrada pelo logout poderia chegar depois de o navegador instalar o cookie de uma nova autenticação e removê-lo. O cookie inválido que permanece no navegador **não** autentica: a requisição seguinte responde `401` e expira o cookie na entrada; `GET /csrf` volta ao fluxo pré-login e `POST /login` não o considera sessão vigente.
 - Sessão: **15 minutos de inatividade** e **60 minutos absolutos**. Transações e contextos CSRF: 5 minutos. Capacidade: 100 sessões, 100 transações e 100 contextos por processo.
 - Access token, refresh token e ID token **ficam somente na memória do servidor**. O navegador nunca recebe tokens, o segredo do client nem o identificador do profissional.
 - Sessões invalidadas não podem ser restauradas por operações concorrentes antigas (compare-and-swap na publicação de credenciais).
-- O logout (seção 7) expira `__Host-aph-sessao` e `__Host-aph-transacao` com `Max-Age=0` e os mesmos atributos (`Path=/; HttpOnly; Secure; SameSite=Lax`, sem `Domain`). A expiração no navegador é complementar: o que encerra a sessão é a remoção do registro no servidor; um cookie antigo reapresentado depois do logout resulta em `401`.
+- O logout (seção 7) continua expirando `__Host-aph-sessao` e `__Host-aph-transacao` com `Max-Age=0` e os mesmos atributos (`Path=/; HttpOnly; Secure; SameSite=Lax`, sem `Domain`). A expiração no navegador é complementar: o que encerra a sessão é a remoção do registro no servidor; um cookie antigo reapresentado depois do logout resulta em `401`.
 
 ## 3. Listagem de ocorrências
 
@@ -103,20 +104,20 @@ Classificação das falhas:
 
 | Falha | Momento | Sessão | Resposta do BFF |
 | --- | --- | --- | --- |
-| `invalid_grant` com HTTP `400` ou `401` (rejeição da concessão) | Após envio do refresh token | Encerrada | `401 SESSAO_AUSENTE` (cookie expirado) |
-| `invalid_client`, `unauthorized_client`, `temporarily_unavailable`, outros códigos OAuth2, challenge `WWW-Authenticate` | Após envio | Encerrada (conservador) | `503 PROVEDOR_INDISPONIVEL` (cookie expirado) |
-| HTTP `429` ou `5xx` (com ou sem corpo OAuth2, inclusive `invalid_grant`), timeout, falha de rede, resposta malformada ou incompleta, falha do JWKS ao validar o ID token renovado | Após envio | Encerrada (conservador) | `503 PROVEDOR_INDISPONIVEL` (cookie expirado) |
+| `invalid_grant` com HTTP `400` ou `401` (rejeição da concessão) | Após envio do refresh token | Encerrada | `401 SESSAO_AUSENTE` (sem `Set-Cookie`) |
+| `invalid_client`, `unauthorized_client`, `temporarily_unavailable`, outros códigos OAuth2, challenge `WWW-Authenticate` | Após envio | Encerrada (conservador) | `503 PROVEDOR_INDISPONIVEL` (sem `Set-Cookie`) |
+| HTTP `429` ou `5xx` (com ou sem corpo OAuth2, inclusive `invalid_grant`), timeout, falha de rede, resposta malformada ou incompleta, falha do JWKS ao validar o ID token renovado | Após envio | Encerrada (conservador) | `503 PROVEDOR_INDISPONIVEL` (sem `Set-Cookie`) |
 | Discovery indisponível | Antes do envio | Preservada | `503 PROVEDOR_INDISPONIVEL` |
 | Configuração OIDC ausente ou inválida | Antes do envio | Preservada | `503 SERVICO_NAO_CONFIGURADO` |
 
-Respostas `503` são sanitizadas: não trazem o código OAuth2, a descrição do provedor, URLs internas nem tokens.
+Respostas `503` são sanitizadas: não trazem o código OAuth2, a descrição do provedor, URLs internas nem tokens. Até a BFF-01.4, as linhas "Encerrada" também expiravam o cookie; desde a BFF-01.4-R1, a sessão é encerrada no servidor e o cookie é expirado somente na requisição seguinte (seção 2).
 
 ## 5. Erros da listagem
 
 | Status | `codigo` | Situação |
 | --- | --- | --- |
 | `400` | `PAGE_NEGATIVA`, `SIZE_FORA_DO_INTERVALO`, `OFFSET_NAO_SUPORTADO`, `PARAMETRO_INVALIDO` (com `campo` `page` ou `size`) | Rejeição efetiva da API repassada sem os demais campos do problema. Outro `400` da API: `502`. |
-| `401` | `SESSAO_AUSENTE` | Sessão ausente/inválida/expirada, `invalid_grant` com HTTP `400` ou `401` na renovação, ou `401` da API. Com `401` da API, a sessão é **invalidada**, inclusive quando o `401` se refere a um token anterior já renovado (comportamento conservador). |
+| `401` | `SESSAO_AUSENTE` | Sessão ausente/inválida/expirada, `invalid_grant` com HTTP `400` ou `401` na renovação, ou `401` da API. Com `401` da API, a sessão é **invalidada**, inclusive quando o `401` se refere a um token anterior já renovado (comportamento conservador). O cookie é expirado somente quando a sessão já era desconhecida na entrada; o `401` da API e o da renovação não trazem `Set-Cookie` (seção 2). |
 | `403` | `ACESSO_NEGADO` | `403` da API (perfil sem permissão). A sessão é mantida. |
 | `500` | `ERRO_INTERNO` | Falha inesperada no BFF. |
 | `502` | `FALHA_DE_COMUNICACAO`, `RESPOSTA_INVALIDA` | Falha de conexão, redirecionamento, status inesperado, corpo inválido, acima do limite ou fora do contrato. |
@@ -169,7 +170,22 @@ O logout não redireciona, não consulta o provedor de identidade, não recebe t
 
 - Sessão vigente: `200 {"csrfToken": "<token da sessão>"}`, sem `Set-Cookie`, sem criar contexto pré-login e sem alterar transação pendente (o token da sessão tem prioridade). O corpo não contém identificador de sessão, `sub`, papéis nem tokens. A leitura conta como atividade da sessão, como em `GET /auth/sessao`.
 - Sem sessão vigente (cookie ausente, duplicado, desconhecido ou expirado): mantém o fluxo pré-login inalterado, inclusive `409 LOGIN_EM_ANDAMENTO` com transação pendente, capacidade, prazo e cookies.
-- Consequência: com sessão vigente, o navegador não obtém contexto pré-login; um novo login exige logout prévio (ou expiração da sessão).
+- Consequência: com sessão vigente, o navegador não obtém contexto pré-login; um novo login exige logout prévio (ou expiração da sessão). Desde a BFF-01.4-R1, essa regra também é aplicada no próprio `POST /login` (subseção seguinte), pois um contexto pré-login obtido antes da autenticação, ou instalado tardiamente, pode coexistir com a sessão.
+
+### `POST /login` com sessão vigente (BFF-01.4-R1)
+
+Um navegador autenticado precisa executar logout antes de iniciar outra autenticação profissional.
+
+| Situação | Status | Corpo | Efeitos |
+| --- | --- | --- | --- |
+| `Origin` e CSRF do contexto válidos, com cookie `__Host-aph-sessao` único de sessão vigente | `409` | `{"codigo": "SESSAO_JA_AUTENTICADA", "mensagem": "..."}` | nenhum |
+| `Origin` inválida, contexto ausente/expirado ou token incorreto, com ou sem sessão vigente | `403 CSRF_INVALIDO` ou `400 TRANSACAO_INVALIDA` (inalterado) | inalterado | nenhum; a sessão não é lida |
+| Cookie de sessão ausente, duplicado, malformado, forjado, expirado ou já encerrado pelo logout | fluxo pré-login inalterado (`303`) | — | — |
+
+- Ordem: configuração → `Origin` e token CSRF do contexto pré-login → sessão vigente → descoberta do provedor → consumo do contexto e criação da transação. A sessão só é lida depois de `Origin` e CSRF válidos; rejeições por `Origin` ou CSRF não renovam a inatividade da sessão. O `409` conta como atividade da sessão, como `GET /csrf`.
+- O `409` não consome o contexto nem o token CSRF, não executa descoberta, não cria transação, não redireciona, não emite `Set-Cookie` e preserva a sessão. O código `SESSAO_JA_AUTENTICADA` é novo; `LOGIN_EM_ANDAMENTO` (também `409`) continua significando transação pendente em `GET /csrf`.
+- Cookie de sessão duplicado não identifica sessão (mesma regra de `GET /csrf` e do logout) e mantém o fluxo pré-login.
+- **Concorrência.** A sessão é verificada antes da descoberta, que é o único `await` do login. Um identificador apresentado sem sessão vigente nunca se torna vigente depois (identificadores aleatórios e sessões encerradas nunca restauradas); por isso, reler a sessão após a descoberta não acrescentaria proteção. O ponto de revalidação após a descoberta é o **consumo atômico do contexto**, sem `await` até a criação da transação: se outra autenticação do mesmo navegador usou o mesmo contexto durante a descoberta (e até concluiu o callback), o login retido responde `400 TRANSACAO_INVALIDA`, sem transação e sem cookie. Uma autenticação concluída por outro contexto ou em outro navegador não é correlacionável e não é bloqueada; não há bloqueio global nem armazenamento distribuído.
 - `GET /auth/sessao` mantém o corpo `{"autenticado": true}`.
 
 ### Ordem do encerramento
@@ -192,7 +208,20 @@ O cancelamento cobre somente a sessão local identificada e a transação identi
 - O logout não aguarda descoberta nem refresh em andamento e não altera o single-flight.
 - Logout durante a descoberta: o refresh token não é enviado. Logout durante o refresh ou depois da rotação remota: o provedor pode concluir a operação, mas o compare-and-swap rejeita a publicação, a sessão não é recriada e a consulta responde `401` (ou `503`, se o refresh falhar de forma indeterminada), sempre sem restaurar a sessão.
 - Uma consulta que **já obteve** o access token antes do logout pode terminar normalmente; o logout não a interrompe retroativamente. Consultas seguintes respondem `401` sem acessar a API.
-- A política de `401` da API (invalidação conservadora) não foi alterada.
+- A política de `401` da API (invalidação conservadora) não foi alterada; desde a BFF-01.4-R1, esse `401` não expira o cookie (seção 2).
+
+### Respostas tardias de sessões encerradas (BFF-01.4-R1)
+
+Cenário corrigido: com a sessão S1, uma consulta inicia refresh (ou já foi encaminhada à API) e fica pendente; o profissional faz logout de S1, autentica-se de novo e o navegador instala o cookie de S2; em seguida a operação antiga termina com `401` (ou `503`). Antes da R1, essa resposta trazia `Set-Cookie: __Host-aph-sessao=; Max-Age=0` e removia o cookie de S2 do navegador, embora S2 continuasse válida no servidor.
+
+Garantias atuais:
+
+- A operação antiga continua rejeitada (`401 SESSAO_AUSENTE`, ou `503` em falha indeterminada do refresh), sem `Set-Cookie`.
+- S1 permanece encerrada; o compare-and-swap descarta as credenciais do refresh tardio e nenhuma credencial de S1 é restaurada ou publicada em S2.
+- S2 permanece válida no armazenamento e no cookie jar do navegador; `GET /auth/sessao` responde `200` e a listagem usa o Bearer de S2.
+- O logout explícito continua expirando os cookies; uma requisição que já chega com cookie de sessão desconhecido também.
+
+Limites: a proteção cobre as respostas determinadas **depois** de uma operação assíncrona da consulta, que são as que podem atravessar um ciclo completo de logout e novo login. Respostas determinadas na entrada (cookie já desconhecido) ainda expiram o cookie; se uma delas fosse enviada antes da instalação de S2 e entregue depois dela (reordenação de rede entre conexões ou abas), poderia remover o cookie de S2. Não há proteção universal contra reordenação de todas as respostas HTTP entre abas. Operações já autorizadas antes do logout podem concluir normalmente.
 
 ### O que o logout local não faz
 
@@ -219,6 +248,9 @@ npm run test:http  # gera o build de produção e executa a suíte HTTP obrigat�
 - Testes unitários da BFF-01.4: `tests/autenticacao-logout.test.ts` (contrato, `Origin`, CSRF, falhas, `GET /csrf` autenticado), `tests/autenticacao-transacao-cancelavel.test.ts` (reivindicação, cancelamento e corridas do callback com barreiras determinísticas) e `tests/autenticacao-logout-concorrencia.test.ts` (logout concorrente com descoberta, refresh, rotação, publicação e consultas).
 - Verificação por mutação (BFF-01.4, revertida após a execução): remover a verificação final antes da publicação, a verificação após a descoberta, a liberação do registro, o cancelamento no logout, a exclusividade da reivindicação, a validação de `Origin` ou a prioridade da sessão em `GET /csrf` fez falhar testes específicos; na suíte HTTP, remover a verificação final fez falhar o teste do callback retido.
 - Resultado da execução da BFF-01.4: `npm run test` com 26 arquivos e **933** testes aprovados; `npm run test:http` (com `next build`) com 3 arquivos e **18** testes aprovados; `lint` e `typecheck` sem erros; nenhum teste ignorado. Resultados anteriores (846 unitários e 8 HTTP) correspondem ao final da BFF-01.3.
+- Resultado da execução da BFF-01.4-R1: `npm run test` com 28 arquivos e **950** testes aprovados; `npm run test:http` (com `next build`) com 3 arquivos e **21** testes aprovados; `lint` e `typecheck` sem erros; nenhum teste ignorado.
+- Testes da BFF-01.4-R1: `tests/autenticacao-resposta-tardia.test.ts` (refresh tardio com sucesso, `invalid_grant` e falha indeterminada; `401` tardio da API; expiração preservada na entrada), `tests/autenticacao-login-sessao-vigente.test.ts` (`409` com contexto válido por cabeçalho e formulário, contexto inválido, `Origin` divergente, sessão expirada, forjada, malformada e duplicada, sessão criada durante a descoberta, novo login após logout) e três cenários acrescentados a `tests/http/autenticacao-logout.test.ts` (refresh tardio e `401` tardio da API com o mesmo cookie jar aplicando os `Set-Cookie` na ordem de chegada, e `409` com contexto pré-login instalado tardiamente). As asserções da BFF-01.3/01.4 que exigiam cookie expirado nas respostas assíncronas foram ajustadas ao novo contrato, mantendo a verificação de que a sessão é invalidada no servidor e de que a requisição seguinte expira o cookie.
+- Verificação por mutação (BFF-01.4-R1, revertida após a execução): restaurar a expiração do cookie nas respostas assíncronas e remover a verificação de sessão vigente no `POST /login` fez falhar os três cenários HTTP acrescentados (e os testes unitários correspondentes).
 - Requisitos locais da suíte HTTP: Node.js, `openssl` no `PATH` e portas livres em loopback. Não usa Keycloak, serviços externos nem credenciais reais.
 
 ## 9. Limitações
@@ -228,6 +260,8 @@ npm run test:http  # gera o build de produção e executa a suíte HTTP obrigat�
 - **Logout somente local**: sem revogação de tokens, sem RP-Initiated Logout e sem encerramento da sessão SSO do Keycloak (seção 7). O cancelamento de autenticações em andamento cobre apenas a transação identificada pelo cookie enviado no logout.
 - Sem consulta por ID, sem interface profissional nem painel.
 - O `401` da API invalida a sessão mesmo quando se refere a um token anterior já renovado (falha fechada, pode causar novo login desnecessário).
+- Depois de um encerramento assíncrono (refresh rejeitado ou indeterminado, `401` da API), o cookie inválido permanece no navegador até a próxima requisição, que responde `401` e o expira. Ele nunca autentica (seção 2).
+- A proteção contra respostas tardias não cobre respostas determinadas na entrada que sejam reordenadas pela rede depois de um novo login (seção 7).
 - O callback ainda classifica falhas `4xx` do endpoint de token como `401 AUTENTICACAO_REJEITADA` (comportamento da BFF-01.2, fora do escopo da R1).
 - Somente dados sintéticos e ambiente acadêmico; não há isolamento institucional na API.
 
