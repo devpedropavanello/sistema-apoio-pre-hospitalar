@@ -21,6 +21,8 @@ type AutorizacaoPendente = { nonce: string; desafio: string; redirectUri: string
 
 type Retencao = { promessa: Promise<void>; liberar: () => void };
 
+type RetencaoSinalizada = Retencao & { sinalizar: () => void };
+
 export type ProvedorOidcHttps = {
   issuer: string;
   caminhoCertificado: string;
@@ -30,6 +32,7 @@ export type ProvedorOidcHttps = {
   reutilizacoesRejeitadas: string[];
   emitirCodigo: (autorizacao: URL) => string;
   reterRenovacoes: () => { liberar: () => void };
+  reterConcessoesPorCodigo: () => { alcancada: Promise<void>; liberar: () => void };
   aguardarRenovacoes: (quantidade: number) => Promise<void>;
   encerrar: () => Promise<void>;
 };
@@ -109,6 +112,7 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
   const reutilizacoesRejeitadas: string[] = [];
   const aguardando: { quantidade: number; resolver: () => void }[] = [];
   let retencao: Retencao | undefined;
+  let retencaoCodigo: RetencaoSinalizada | undefined;
   let issuer = "";
 
   function emitirParDeTokens(): { access_token: string; refresh_token: string } {
@@ -134,6 +138,11 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
   async function concederPorCodigo(parametros: URLSearchParams, resposta: ServerResponse): Promise<void> {
     const autorizacao = autorizacoes.get(parametros.get("code") ?? "");
     autorizacoes.delete(parametros.get("code") ?? "");
+    const retida = retencaoCodigo;
+    if (retida !== undefined) {
+      retida.sinalizar();
+      await retida.promessa;
+    }
     const verificador = parametros.get("code_verifier") ?? "";
     const desafio = createHash("sha256").update(verificador, "ascii").digest("base64url");
     if (autorizacao === undefined || autorizacao.desafio !== desafio || autorizacao.redirectUri !== parametros.get("redirect_uri")) {
@@ -272,6 +281,27 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
         },
       };
     },
+    reterConcessoesPorCodigo() {
+      let liberar!: () => void;
+      let sinalizar!: () => void;
+      const promessa = new Promise<void>((resolver) => {
+        liberar = resolver;
+      });
+      const alcancada = new Promise<void>((resolver) => {
+        sinalizar = resolver;
+      });
+      const atual: RetencaoSinalizada = { promessa, liberar, sinalizar };
+      retencaoCodigo = atual;
+      return {
+        alcancada,
+        liberar: () => {
+          if (retencaoCodigo === atual) {
+            retencaoCodigo = undefined;
+          }
+          atual.liberar();
+        },
+      };
+    },
     aguardarRenovacoes(quantidade) {
       return new Promise<void>((resolver) => {
         aguardando.push({ quantidade, resolver });
@@ -281,6 +311,7 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
     encerrar: () =>
       new Promise<void>((resolver) => {
         retencao?.liberar();
+        retencaoCodigo?.liberar();
         servidor.closeAllConnections();
         servidor.close(() => {
           rmSync(diretorio, { recursive: true, force: true });
