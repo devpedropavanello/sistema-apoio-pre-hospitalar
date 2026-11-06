@@ -39,20 +39,22 @@ Projeto em desenvolvimento como artefato computacional de Trabalho de Conclusão
 
 **Também implementado, em desenvolvimento (frontend público):** o frontend em `frontend/` (Next.js, React e TypeScript) oferece ao cidadão um formulário de registro de ocorrência, com validação no cliente, localização atual do dispositivo opcional (somente por solicitação explícita) e tratamento de resultado incerto sem reenvio automático. O envio passa por um BFF público mínimo: o Route Handler `POST /api/v1/ocorrencias` do próprio Next.js, que valida o corpo, o encaminha ao backend pela origem configurada em `BACKEND_API_ORIGIN` e traduz as falhas. Esse BFF não usa autenticação, sessão nem cookies. O manifesto, os ícones e os metadados de instalação da PWA também estão **em desenvolvimento**. A instalação no iPhone foi **parcialmente homologada, de forma manual** (HTTPS local com Caddy, adição à Tela de Início e abertura em modo de aplicativo), e a PWA-02 **não está integralmente homologada**: permanecem pendentes o bloqueio de IP não autorizado, os testes completos de reconexão, a validação integrada no iPhone com o Spring Boot e os testes com geolocalização real. Não há Service Worker, cache nem suporte offline; é necessária conexão com o servidor para registrar uma ocorrência. Evidências e pendências em [Validação integrada A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md).
 
+**Também implementado, em desenvolvimento (BFF profissional, protótipo):** Route Handlers do Next.js em `/api/profissional/` com login OIDC (Authorization Code com PKCE `S256`, `state`, `nonce` e `acr` mínimo 2), sessão opaca em memória com cookies `__Host-` `HttpOnly`, `Secure` e `SameSite=Lax`, proteção CSRF, renovação sob demanda do access token (single-flight por sessão, rotação de refresh token e compare-and-swap) e `GET /api/profissional/ocorrencias`, que encaminha a listagem à API com o Bearer anexado somente pelo servidor. Foi validado apenas com provedores OIDC sintéticos (inclusive em HTTPS local contra o `next start` real); **não** houve login com o Keycloak real, o client BFF continua desabilitado no realm, exige um único processo Node e não possui interface, logout nem rate limiting. Contrato e limitações em [`docs/contratos/bff-profissional-http.md`](docs/contratos/bff-profissional-http.md).
+
 **Validação integrada (A1):** a comunicação HTTP entre BFF Next.js, API Spring Boot e PostgreSQL foi comprovada por requisições controladas, sem execução do formulário em navegador, segundo o relatório da etapa, em banco descartável e dados fictícios. A validação do backend **não** cobre a suíte integral (cinco classes de teste do Keycloak real excluídas e `clean verify` completo não executado). O PostgreSQL persistente de desenvolvimento **não** teve a migration `V1` aplicada nessa etapa. Veja [Validação integrada A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md) e a [validação PWA-01-A4](docs/pwa-01-a4-validacao.md).
 
 **Protótipo local:** a API é um protótipo acadêmico, destinado à execução local em loopback (`127.0.0.1`). Não é um serviço de emergência, não é publicada e não substitui os números 192 (SAMU) e 193 (Bombeiros). O status `RECEBIDA` indica apenas o registro técnico da ocorrência neste sistema, e não atendimento confirmado.
 
-**Não implementado:** atualização e exclusão de ocorrências, isolamento por instituição, fluxo profissional de autenticação (login) pronto para uso operacional, habilitação operacional do MFA, BFF profissional (com autenticação, sessão e cookies seguros) e frontend profissional (painel da central, das equipes e do hospital). Os endpoints de negócio do backend são o `POST` público e os dois `GET` protegidos. A PWA do cidadão está em desenvolvimento e não está concluída, e o frontend atual não consome as consultas. Também não existem endpoint nem persistência para o relato estruturado.
+**Não implementado:** atualização e exclusão de ocorrências, isolamento por instituição, fluxo profissional de autenticação (login) pronto para uso operacional, habilitação operacional do MFA, BFF profissional homologado com o Keycloak real e frontend profissional (painel da central, das equipes e do hospital). Os endpoints de negócio do backend são o `POST` público e os dois `GET` protegidos. A PWA do cidadão está em desenvolvimento e não está concluída, e nenhuma interface consome as consultas; somente o BFF profissional (protótipo) consome a listagem. Também não existem endpoint nem persistência para o relato estruturado.
 
 Também não há integração com SAMU, Bombeiros ou hospitais. Veja [Limitações conhecidas](#limitações-conhecidas).
 
 ## Estrutura atual
 
 - `backend/`: API Java/Spring Boot e testes.
-- `frontend/`: frontend público Next.js (formulário de registro de ocorrência, BFF público de registro e manifesto da PWA em desenvolvimento) e seus testes.
+- `frontend/`: frontend público Next.js (formulário de registro de ocorrência, BFF público de registro e manifesto da PWA em desenvolvimento), protótipo do BFF profissional (`src/app/api/profissional/`, sem interface) e seus testes.
 - `infra/`: Docker Compose e exemplo de configuração do PostgreSQL.
-- `docs/`: contratos e documentação técnica, incluindo o [contrato interno de consulta de ocorrências](docs/contratos/consulta-ocorrencias-interna.md), o [contrato HTTP protegido das consultas](docs/contratos/consulta-ocorrencias-http.md) e os registros de validação da integração ([PWA-01-A4](docs/pwa-01-a4-validacao.md) e [A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md)).
+- `docs/`: contratos e documentação técnica, incluindo o [contrato interno de consulta de ocorrências](docs/contratos/consulta-ocorrencias-interna.md), o [contrato HTTP protegido das consultas](docs/contratos/consulta-ocorrencias-http.md), o [contrato do BFF profissional](docs/contratos/bff-profissional-http.md) e os registros de validação da integração ([PWA-01-A4](docs/pwa-01-a4-validacao.md) e [A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md)).
 - `MotorPreAvaliacao` (`backend/.../ocorrencia/domain/service/`): motor técnico e determinístico de pré-avaliação, descrito no [contrato interno](docs/contratos/pre-avaliacao-interna.md). Ainda não realiza classificação clínica, sua indicação é sempre `INDETERMINADA` e não está integrado ao endpoint HTTP nem às consultas de ocorrências.
 - `AGENTS-projeto.md`: instruções específicas para agentes de desenvolvimento.
 
@@ -302,7 +304,7 @@ Regras de acesso:
 - O `POST /api/v1/ocorrencias` permanece **público** e independente de autenticação e do JWKS.
 - Os demais métodos e rotas continuam bloqueados (`denyAll`), inclusive para `CENTRAL` e `REGULADOR`.
 - Não há isolamento por instituição, central ou unidade: os dois papéis consultam **todas** as ocorrências do ambiente. Por isso o uso se restringe ao contexto acadêmico com dados sintéticos, e a funcionalidade não está liberada para uso profissional.
-- Não existe frontend nem BFF profissional que consuma essas rotas.
+- A listagem é consumida somente pelo protótipo do BFF profissional (`GET /api/profissional/ocorrencias`, sem interface e sem homologação com o Keycloak real; veja o [contrato do BFF profissional](docs/contratos/bff-profissional-http.md)). Não existe frontend profissional nem consumidor do detalhamento.
 
 ## Persistência e Flyway
 
@@ -688,6 +690,10 @@ O build gera o JAR executável em:
 backend/target/pre-hospitalar-api-0.0.1-SNAPSHOT.jar
 ```
 
+### Testes do frontend
+
+Executar dentro de `frontend/`, nesta ordem: `npm run test` (unitários e handlers, sem build), `npm run lint`, `npm run typecheck` e `npm run test:http`, que gera o build de produção e executa a suíte HTTP obrigatória contra um `next start` isolado. A suíte HTTP falha quando o build está ausente ou desatualizado e requer `openssl` no `PATH`. Detalhes na [seção 7 do contrato do BFF profissional](docs/contratos/bff-profissional-http.md#7-testes-e-ordem-de-execução).
+
 ## Segurança HTTP da API
 
 A API usa Spring Security com OAuth2 Resource Server (JWT). Há três cadeias, avaliadas nesta ordem:
@@ -797,8 +803,8 @@ Valores dinâmicos dos testes (porta, `sub`, usuários e segredos sintéticos) n
 
 - `POST /api/v1/ocorrencias` permanece **público**, e a indisponibilidade do JWKS não impede o registro.
 - Somente `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}` são autorizados por papel (`CENTRAL` ou `REGULADOR`); as demais rotas protegidas permanecem bloqueadas (`denyAll`). O endpoint `POST /__test__/acesso-profissional` existe apenas em `src/test`.
-- Não existe ambiente Keycloak de produção implantado, e o BFF profissional (autenticado) ainda não está implementado. O BFF público de registro de ocorrências existe, mas não usa autenticação. Autenticação tecnicamente validada em testes **não** equivale a autorização operacional concluída.
-- A aplicação ainda **não** possui fluxo profissional completo pronto para produção: não há login profissional, BFF profissional nem frontend profissional, e as consultas não têm isolamento por instituição.
+- Não existe ambiente Keycloak de produção implantado. O BFF profissional existe apenas como protótipo validado com provedores OIDC sintéticos, sem login com o Keycloak real e com o client BFF desabilitado no realm. O BFF público de registro de ocorrências existe, mas não usa autenticação. Autenticação tecnicamente validada em testes **não** equivale a autorização operacional concluída.
+- A aplicação ainda **não** possui fluxo profissional completo pronto para produção: o login e o BFF profissional são protótipos não homologados, não há frontend profissional, e as consultas não têm isolamento por instituição.
 
 **Pendências de segurança do MFA** (detalhes em [`docs/seguranca/oidc-api.md`](docs/seguranca/oidc-api.md#pendências-de-segurança-da-etapa-5c)):
 
@@ -845,6 +851,6 @@ Proteções existentes:
 
 O que **não** existe: autorização por perfil nas demais rotas (somente os dois `GET` de consulta a possuem), isolamento por instituição, RLS, rate limiting, HTTPS e auditoria de acesso aos dados. O endpoint de registro é público (sem credencial) e deve ser usado apenas localmente, em loopback.
 
-Sobre as consultas: `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}` exigem token válido, `acr` mínimo 2 e papel `CENTRAL` ou `REGULADOR`, mas **não** há isolamento por instituição: os dois papéis consultam todas as ocorrências do ambiente. Nenhum dado de saúde real deve ser exposto por essa API. O Resource Server JWT, a validação de claims e o conversor de papéis estão implementados (veja [Segurança HTTP da API](#segurança-http-da-api)). A validação com um Keycloak real, incluindo o MFA com TOTP e as consultas protegidas (A4.2), existe somente em testes (veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)); o MFA não está habilitado operacionalmente, e o BFF profissional com cookies seguros e o painel profissional **não existem**. O frontend público e o BFF público de registro de ocorrências existem, sem autenticação, e estão em desenvolvimento.
+Sobre as consultas: `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}` exigem token válido, `acr` mínimo 2 e papel `CENTRAL` ou `REGULADOR`, mas **não** há isolamento por instituição: os dois papéis consultam todas as ocorrências do ambiente. Nenhum dado de saúde real deve ser exposto por essa API. O Resource Server JWT, a validação de claims e o conversor de papéis estão implementados (veja [Segurança HTTP da API](#segurança-http-da-api)). A validação com um Keycloak real, incluindo o MFA com TOTP e as consultas protegidas (A4.2), existe somente em testes (veja [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak)); o MFA não está habilitado operacionalmente, o BFF profissional com cookies seguros existe apenas como protótipo não homologado com o Keycloak real, e o painel profissional **não existe**. O frontend público e o BFF público de registro de ocorrências existem, sem autenticação, e estão em desenvolvimento.
 
 Esta versão não está pronta para processar informações reais de forma pública e não afirma conformidade integral com a LGPD. Use somente dados fictícios ou anonimizados, e não versione segredos nem dados de pacientes.

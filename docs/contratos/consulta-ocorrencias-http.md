@@ -204,7 +204,7 @@ Todos usam dados sintéticos. Os testes com banco usam **PostgreSQL 17 descartá
 
 - **Acesso global:** os dois papéis veem todas as ocorrências do ambiente. Isolamento institucional **não existe** e é pré-requisito para qualquer uso real.
 - **Keycloak real somente em teste:** a validação com tokens reais e MFA foi feita na A4.2 (seção 11), em ambiente descartável. O MFA não está habilitado operacionalmente.
-- **Sem BFF profissional, login, sessão, painel Next.js, despacho, alteração de status, IA ou áudio.**
+- **Sem painel Next.js, despacho, alteração de status, IA ou áudio.** O BFF profissional, com login e sessão, existe como protótipo que consome somente a listagem, sem homologação com o Keycloak real (veja o [contrato do BFF profissional](bff-profissional-http.md)).
 - **Sem OpenAPI** para as novas rotas (o projeto não possui documentação OpenAPI).
 - **Sem paginação por cursor, filtros ou busca.** A paginação por deslocamento não é estável sob escritas concorrentes.
 - **Sem índice** em `registrada_em`: a ordenação pode degradar com grande volume (sem verificação de desempenho).

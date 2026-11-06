@@ -9,7 +9,7 @@ Este documento descreve a infraestrutura de identidade da API. Distingue o que f
 - As etapas A4.1 e A4.2 aplicaram a autorização RBAC aos dois `GET` de consulta de ocorrências (papéis `CENTRAL` e `REGULADOR`, `acr` mínimo 2) e a validaram, **também somente em testes automatizados**, com tokens reais de um Keycloak 26.8.1 descartável obtidos por Authorization Code com PKCE, senha e TOTP (veja [Etapa A4.2](#etapa-a42--consultas-protegidas-com-tokens-reais-do-keycloak)).
 - Nenhum Keycloak está implantado ou operando em produção, e a aplicação **não** possui fluxo profissional completo pronto para produção.
 
-> **Sobre afirmações históricas.** As seções das Etapas 3 a 5D descrevem o estado de cada etapa quando foi concluída. Afirmações dessas seções de que nenhum `GET` existia ou de que nenhuma rota de produção aplicava o RBAC eram verdadeiras na época e foram **superadas** pelas etapas A4.1 e A4.2 para os dois `GET` de ocorrências. O endpoint `POST /__test__/acesso-profissional` continua existindo somente em `src/test`.
+> **Sobre afirmações históricas.** As seções das Etapas 3 a 5D descrevem o estado de cada etapa quando foi concluída. Afirmações dessas seções de que nenhum `GET` existia ou de que nenhuma rota de produção aplicava o RBAC eram verdadeiras na época e foram **superadas** pelas etapas A4.1 e A4.2 para os dois `GET` de ocorrências. O endpoint `POST /__test__/acesso-profissional` continua existindo somente em `src/test`. Da mesma forma, as afirmações das Etapas 5C a A4.2 de que o BFF profissional não existia ou não havia sido implementado foram **superadas** pelas etapas BFF-01.1 a BFF-01.3, que o implementaram como protótipo não homologado (veja [Estado atual](#estado-atual)).
 
 ## Estado atual
 
@@ -26,19 +26,19 @@ Este documento descreve a infraestrutura de identidade da API. Distingue o que f
 | RBAC aplicado a rotas de produção | **Aplicado somente a `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}`** (A4.1), com a política `acessoConsultaOcorrencias`: autenticado **e** papel `CENTRAL` ou `REGULADOR`, lido somente de `resource_access.pre-hospitalar-api.roles`. O restante da cadeia protegida continua `denyAll`. O `POST` público permanece independente de token. O endpoint `POST /__test__/acesso-profissional` existe apenas em `src/test` |
 | Consultas protegidas com Keycloak real | **Validadas em teste** (A4.2): `CENTRAL` e `REGULADOR` com `acr=2` obtêm `200`; conta com MFA sem papel recebe `403`; `acr=1`, token ausente e assinatura adulterada recebem `401`. Keycloak 26.8.1 descartável, **sem** implantação nem homologação institucional |
 | Isolamento institucional | **Não existe**: os dois papéis consultam todas as ocorrências do ambiente. Uso restrito ao contexto acadêmico com dados sintéticos |
-| Frontend/BFF Next.js profissional | **Não existe**; o client do BFF permanece **desabilitado** no realm versionado (os testes o habilitam apenas no Keycloak descartável). O frontend e o BFF públicos de registro existem, sem autenticação |
+| Frontend/BFF Next.js profissional | **BFF implementado como protótipo não homologado** (BFF-01.1 a BFF-01.3; [contrato](../contratos/bff-profissional-http.md)): infraestrutura OIDC, login Authorization Code com PKCE `S256`, callback profissional, sessões opacas, consulta de sessão, renovação de tokens e listagem autenticada de ocorrências pelo BFF. Validado **somente** em testes automatizados, com provedores OIDC e API sintéticos, **sem** login com o Keycloak real. **Pendentes**: homologação com o Keycloak real; habilitação e configuração do client (redirect URI exata e segredo) no Keycloak descartável; validação integrada com MFA, `acr` e papéis; HTTPS completo no ambiente definitivo; funcionalidades profissionais posteriores (logout, consulta por ID e interface profissional); autorização para exposição compartilhada ou uso operacional. O client do BFF permanece **desabilitado** no realm versionado (os testes da API o habilitam apenas no Keycloak descartável). O frontend e o BFF públicos de registro existem, sem autenticação |
 
 Nada aqui comprova conformidade com a LGPD nem adequação a produção.
 
 ## Arquitetura de identidade
 
 ```text
-Navegador ──► (futuro) Next.js BFF ──► Keycloak (realm pre-hospitalar) ──► PostgreSQL de identidade
-                      │
-                      └── access token (aud=pre-hospitalar-api) ──► API Java (valida JWT via JWKS)
+Navegador ──► Next.js BFF (protótipo não homologado) ──► Keycloak (realm pre-hospitalar) ──► PostgreSQL de identidade
+                   │
+                   └── access token (aud=pre-hospitalar-api) ──► API Java (valida JWT via JWKS)
 ```
 
-- O Keycloak é o provedor de identidade; a API apenas **valida** tokens (exercitado com um Keycloak real somente em testes; somente os dois `GET` de consulta de ocorrências exigem token e papel). O BFF profissional Next.js ainda não existe. Não há banco de usuários próprio nem login na API.
+- O Keycloak é o provedor de identidade; a API apenas **valida** tokens (exercitado com um Keycloak real somente em testes; somente os dois `GET` de consulta de ocorrências exigem token e papel). O BFF profissional Next.js existe como protótipo validado com provedores OIDC sintéticos, sem login com o Keycloak real ([contrato](../contratos/bff-profissional-http.md)). Não há banco de usuários próprio nem login na API.
 - O PostgreSQL de identidade é **exclusivo** do Keycloak e independente do PostgreSQL da aplicação (`infra/compose.yaml`).
 
 ## Serviços e isolamento
@@ -83,9 +83,9 @@ Esta é a configuração **versionada**. A Etapa 5A confirmou, por consulta admi
 | Client | Estado | Função |
 | --- | --- | --- |
 | `pre-hospitalar-api` | Habilitado | **Audience** dos access tokens e **namespace** dos papéis. Todos os fluxos desabilitados: sem Authorization Code, Implicit, password grant e service account; sem redirect URIs |
-| `pre-hospitalar-bff` | **Desabilitado** | Futuro BFF Next.js: cliente confidencial, Authorization Code com PKCE `S256`, nível mínimo de autenticação 2 (`minimum.acr.value=2`), sem Implicit, sem password grant, sem service account, **redirect URIs vazias** |
+| `pre-hospitalar-bff` | **Desabilitado** | BFF profissional Next.js (protótipo não homologado): cliente confidencial, Authorization Code com PKCE `S256`, nível mínimo de autenticação 2 (`minimum.acr.value=2`), sem Implicit, sem password grant, sem service account, **redirect URIs vazias** |
 
-Redirect URIs, web origins e logout URIs do BFF **não foram inventados**. Serão definidos, exatas e sem curingas, quando existir o callback do BFF.
+Redirect URIs, web origins e logout URIs do BFF **não foram inventados** nem versionados no realm. O callback profissional já existe no protótipo (`/api/profissional/auth/callback`); a redirect URI exata, sem curingas (`<BFF_PUBLIC_ORIGIN>/api/profissional/auth/callback`), e os web origins serão registrados somente na homologação com o Keycloak real. Logout URIs dependem do logout, ainda não implementado.
 
 **Segredos de client:** o JSON **não contém** `secret`. A Etapa 5B define um segredo sintético aleatório apenas no Keycloak descartável. **Não foi verificado** se o Keycloak gera automaticamente um segredo ao importar um client confidencial sem `secret`. Antes de habilitar o BFF, o segredo deverá ser confirmado ou gerado/rotacionado e disponibilizado por variável de ambiente ou gestor de segredos, sem versioná-lo.
 
@@ -227,8 +227,8 @@ docker compose --env-file infra/keycloak/.env -f infra/compose.oidc.yaml down
 - Comportamento da importação para segredos de client ausentes **não verificado** (os testes definem um segredo explicitamente).
 - **MFA validado somente em testes**: o fluxo `browser-mfa` existe no realm versionado e foi comprovado com Keycloak real descartável (Etapa 5C), mas não está habilitado operacionalmente (veja [MFA](#mfa-senha--totp) e [pendências da Etapa 5C](#pendências-de-segurança-da-etapa-5c)).
 - Política de senha, eventos/auditoria e retenção não definidos.
-- Redirect URIs e segredo do BFF reais dependem da existência do frontend; o client BFF permanece desabilitado no realm versionado.
-- Nenhum fluxo profissional completo existe: não há login profissional, BFF profissional nem frontend profissional. Somente os dois `GET` de consulta de ocorrências são autorizados por papel; o restante da cadeia protegida continua `denyAll`, e não há isolamento institucional.
+- Redirect URIs e segredo do BFF reais dependem da homologação do protótipo com o Keycloak real; o client BFF permanece desabilitado no realm versionado.
+- Nenhum fluxo profissional completo existe: o login e o BFF profissional são protótipos não homologados com o Keycloak real, e não há frontend profissional. Somente os dois `GET` de consulta de ocorrências são autorizados por papel; o restante da cadeia protegida continua `denyAll`, e não há isolamento institucional.
 - Os testes criptográficos com chaves e JWKS controlados foram feitos na Etapa 4; a conferência dos claims em tokens do Keycloak real foi feita na Etapa 5B (veja a seção correspondente).
 
 ## Etapa 3 — claims JWT e RBAC

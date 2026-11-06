@@ -336,7 +336,7 @@ A infraestrutura de segurança (feature `feat/seguranca-oidc`), aplicada pela fe
 Não implementado:
 
 - Isolamento por instituição, central ou unidade; Keycloak implantado fora dos testes.
-- O futuro frontend profissional utilizará **Next.js como BFF** (*backend for frontend*), com cookies seguros; o BFF profissional e o frontend profissional **não existem**.
+- O frontend profissional utilizará **Next.js como BFF** (*backend for frontend*), com cookies seguros. O BFF profissional existe como protótipo não homologado que consome somente a listagem ([contrato](bff-profissional-http.md)); o frontend profissional **não existe**.
 - OpenAPI e controle de acesso por instituição.
 
 Pontos que o contrato HTTP já define: o mapeamento de `ParametrosConsultaInvalidosException`, `OcorrenciaNaoEncontradaException` e `DadosPersistidosInconsistentesException` (esta última resulta em `500` sanitizado, e a mensagem original omite dados pessoais) e o tratamento do identificador inexistente (`404`, cuja implicação para enumeração deve ser reavaliada junto com o isolamento institucional). A paginação por cursor continua não implementada.
