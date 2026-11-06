@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 const serverOnlyVazio = fileURLToPath(new URL("./tests/helpers/server-only-vazio.ts", import.meta.url));
 
@@ -13,6 +13,7 @@ export default defineConfig({
           environment: "node",
           alias: { "server-only": serverOnlyVazio },
           include: ["tests/**/*.test.ts"],
+          exclude: [...configDefaults.exclude, "tests/http/**"],
         },
       },
       {

@@ -12,7 +12,8 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:http": "next build && vitest run --config vitest.http.config.mts"
   },
   "dependencies": {
     "next": "16.4.5",
