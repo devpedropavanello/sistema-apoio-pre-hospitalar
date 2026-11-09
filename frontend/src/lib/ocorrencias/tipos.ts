@@ -32,3 +32,17 @@ export type ErroValidacao = {
 export type ResultadoMontagem =
   | { ok: true; payload: RegistroOcorrenciaPayload }
   | { ok: false; campo: string };
+
+export type ResumoOcorrenciaProfissional = {
+  id: string;
+  status: "RECEBIDA";
+  registradaEm: string;
+};
+
+export type PaginaOcorrenciasProfissional = {
+  itens: ResumoOcorrenciaProfissional[];
+  page: number;
+  size: number;
+  totalElementos: number;
+  totalPaginas: number;
+};

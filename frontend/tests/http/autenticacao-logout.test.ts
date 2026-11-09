@@ -113,7 +113,7 @@ async function autenticar(navegador: Navegador): Promise<{ sessao: string; csrfT
   const { state, codigo } = await iniciarLoginNoNavegador(navegador);
   const callback = await navegador.requisitar(caminhoCallback(state, codigo));
   expect(callback.status).toBe(303);
-  expect(callback.headers.get("location")).toBe(`${ORIGEM_PUBLICA}/`);
+  expect(callback.headers.get("location")).toBe(`${ORIGEM_PUBLICA}/profissional`);
   expect(navegador.cookies.has(COOKIE_TRANSACAO)).toBe(false);
 
   const csrf = await navegador.requisitar(CAMINHO_CSRF);

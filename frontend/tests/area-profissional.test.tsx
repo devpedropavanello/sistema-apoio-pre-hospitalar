@@ -1,0 +1,940 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { AreaProfissional } from "../src/features/profissional/area-profissional";
+
+const SESSAO = "GET /api/profissional/auth/sessao";
+const CSRF = "GET /api/profissional/auth/csrf";
+const LOGOUT = "POST /api/profissional/auth/logout";
+const LOGIN = "POST /api/profissional/auth/login";
+const ocorrencias = (pagina: number) => `GET /api/profissional/ocorrencias?page=${pagina}&size=20`;
+
+const TOKEN_CSRF = "csrf-token-secreto-da-interface";
+const ID_A = "9c634733-8067-4ad6-9ddc-a792a1b95b0f";
+const ID_B = "0b0e1f62-6b0a-4f4e-8a3c-1d2e3f4a5b6c";
+const ITEM_A = { id: ID_A, status: "RECEBIDA", registradaEm: "2026-10-20T15:00:00.123456Z" };
+const ITEM_B = { id: ID_B, status: "RECEBIDA", registradaEm: "2026-10-19T03:04:05Z" };
+
+class Adiada {
+  readonly promessa: Promise<Response>;
+  resolver!: (resposta: Response) => void;
+  rejeitar!: (erro: unknown) => void;
+
+  constructor() {
+    this.promessa = new Promise<Response>((resolver, rejeitar) => {
+      this.resolver = resolver;
+      this.rejeitar = rejeitar;
+    });
+  }
+}
+
+type Entrega = Response | Error | Adiada;
+
+const fetchMock = vi.fn<typeof fetch>();
+const filas = new Map<string, Entrega[]>();
+const chamadas: { chave: string; init: RequestInit }[] = [];
+const inesperadas: string[] = [];
+
+function chaveDe(entrada: RequestInfo | URL, init: RequestInit | undefined): string {
+  const url = new URL(String(entrada), "https://painel.exemplo.test");
+  return `${init?.method ?? "GET"} ${url.pathname}${url.search}`;
+}
+
+function programar(chave: string, ...entregas: Entrega[]): void {
+  filas.set(chave, [...(filas.get(chave) ?? []), ...entregas]);
+}
+
+function adiar(chave: string): Adiada {
+  const adiada = new Adiada();
+  programar(chave, adiada);
+  return adiada;
+}
+
+function quantas(chave: string): number {
+  return chamadas.filter((chamada) => chamada.chave === chave).length;
+}
+
+function json(status: number, corpo: unknown): Response {
+  return new Response(JSON.stringify(corpo), { status, headers: { "Content-Type": "application/json" } });
+}
+
+const sessaoAtiva = () => json(200, { autenticado: true });
+const sessaoAusente = () => json(401, { autenticado: false, codigo: "SESSAO_AUSENTE", mensagem: "x" });
+const csrf = () => json(200, { csrfToken: TOKEN_CSRF });
+
+function pagina(page: number, itens: unknown[], totalElementos: number): Response {
+  return json(200, { itens, page, size: 20, totalElementos, totalPaginas: Math.ceil(totalElementos / 20) });
+}
+
+function erro(status: number, codigo: string): Response {
+  return json(status, { codigo, mensagem: "mensagem do servidor que não deve aparecer" });
+}
+
+async function resolver(adiada: Adiada, resposta: Response): Promise<void> {
+  await act(async () => {
+    adiada.resolver(resposta);
+  });
+}
+
+function titulo(nome: string): HTMLElement {
+  return screen.getByRole("heading", { level: 2, name: nome });
+}
+
+function avisoDaSessao(): HTMLElement {
+  return screen.getByTestId("aviso-sessao");
+}
+
+async function renderizarAutenticado(primeira: Entrega = pagina(0, [ITEM_A], 1)) {
+  programar(SESSAO, sessaoAtiva());
+  programar(ocorrencias(0), primeira);
+  const resultado = render(<AreaProfissional />);
+  await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+  await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
+  return resultado;
+}
+
+async function renderizarAnonimo() {
+  programar(SESSAO, sessaoAusente());
+  const resultado = render(<AreaProfissional />);
+  await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+  return resultado;
+}
+
+function definirVisibilidade(estado: DocumentVisibilityState): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => estado });
+}
+
+let submissoes: HTMLFormElement[] = [];
+let camposSubmetidos: [string, FormDataEntryValue][][] = [];
+
+beforeEach(() => {
+  filas.clear();
+  chamadas.length = 0;
+  inesperadas.length = 0;
+  submissoes = [];
+  camposSubmetidos = [];
+  fetchMock.mockReset();
+  fetchMock.mockImplementation((entrada, init) => {
+    const chave = chaveDe(entrada, init);
+    chamadas.push({ chave, init: init ?? {} });
+    const proxima = filas.get(chave)?.shift();
+    if (proxima === undefined) {
+      inesperadas.push(chave);
+      return new Promise<Response>(() => undefined);
+    }
+    if (proxima instanceof Adiada) {
+      return proxima.promessa;
+    }
+    return proxima instanceof Error ? Promise.reject(proxima) : Promise.resolve(proxima);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {
+    submissoes.push(this);
+    camposSubmetidos.push([...new FormData(this).entries()]);
+  });
+  definirVisibilidade("visible");
+});
+
+afterEach(() => {
+  cleanup();
+  expect(inesperadas).toEqual([]);
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("estado da sessão na entrada", () => {
+  it("anuncia o carregamento enquanto verifica a sessão", async () => {
+    const pendente = adiar(SESSAO);
+    render(<AreaProfissional />);
+
+    const secao = titulo("Verificando a sessão").closest("section");
+    expect(secao?.getAttribute("aria-busy")).toBe("true");
+
+    await resolver(pendente, sessaoAusente());
+    expect(titulo("Entrar na área profissional")).toBeTruthy();
+  });
+
+  it("sem sessão (401) apresenta o acesso por formulário nativo, sem token no documento", async () => {
+    await renderizarAnonimo();
+
+    const formulario = screen.getByRole("button", { name: "Entrar" }).closest("form");
+    expect(formulario?.getAttribute("action")).toBe("/api/profissional/auth/login");
+    expect(formulario?.getAttribute("method")).toBe("post");
+    expect(formulario?.enctype).toBe("application/x-www-form-urlencoded");
+    const campo = formulario?.querySelector<HTMLInputElement>('input[name="csrfToken"]');
+    expect(campo?.type).toBe("hidden");
+    expect(campo?.value).toBe("");
+    expect(quantas(CSRF)).toBe(0);
+  });
+
+  it("com sessão (200) apresenta a sessão ativa e consulta a primeira página", async () => {
+    await renderizarAutenticado();
+
+    expect(titulo("Sessão profissional ativa")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sair" })).toBeTruthy();
+    expect(quantas(ocorrencias(0))).toBe(1);
+  });
+
+  it.each([
+    ["503", () => erro(503, "PROVEDOR_INDISPONIVEL")],
+    ["500", () => erro(500, "ERRO_INTERNO")],
+    ["falha de rede", () => new TypeError("Failed to fetch")],
+    ["JSON incompatível", () => json(200, { autenticado: "talvez" })],
+  ])("resultado %s deixa a sessão indeterminada, sem afirmar encerramento, e permite verificar de novo", async (_caso, entrega) => {
+    programar(SESSAO, entrega());
+    render(<AreaProfissional />);
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Estado da sessão indeterminado" })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/sessão encerrada/i);
+    expect(screen.queryByRole("button", { name: "Entrar" })).toBeNull();
+
+    programar(SESSAO, sessaoAtiva());
+    programar(ocorrencias(0), pagina(0, [], 0));
+    await userEvent.click(screen.getByRole("button", { name: "Verificar novamente" }));
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Sessão profissional ativa" })).toBeTruthy();
+  });
+});
+
+describe("login por navegação nativa", () => {
+  it("obtém o CSRF, confirma a ausência de sessão e submete o formulário nativo uma única vez", async () => {
+    await renderizarAnonimo();
+    programar(CSRF, csrf());
+    programar(SESSAO, sessaoAusente());
+
+    await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+
+    await waitFor(() => expect(submissoes).toHaveLength(1));
+    const formulario = submissoes[0];
+    expect(formulario?.getAttribute("action")).toBe("/api/profissional/auth/login");
+    expect(formulario?.getAttribute("method")).toBe("post");
+    expect(camposSubmetidos).toEqual([[["csrfToken", TOKEN_CSRF]]]);
+    expect(chamadas.map((chamada) => chamada.chave)).toEqual([SESSAO, CSRF, SESSAO]);
+    expect(quantas(LOGIN)).toBe(0);
+    expect(screen.getByRole("button", { name: "Redirecionando…" }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("impede acionamentos duplicados", async () => {
+    await renderizarAnonimo();
+    const pendente = adiar(CSRF);
+    programar(SESSAO, sessaoAusente());
+    const usuario = userEvent.setup();
+
+    await usuario.click(screen.getByRole("button", { name: "Entrar" }));
+    await usuario.click(screen.getByRole("button", { name: "Preparando o acesso…" }));
+    fireEvent.submit(screen.getByRole("button", { name: "Preparando o acesso…" }).closest("form") as HTMLFormElement);
+    await resolver(pendente, csrf());
+
+    await waitFor(() => expect(submissoes).toHaveLength(1));
+    expect(quantas(CSRF)).toBe(1);
+  });
+
+  it("não inicia login quando a sessão já está autenticada", async () => {
+    await renderizarAnonimo();
+    programar(CSRF, csrf());
+    programar(SESSAO, sessaoAtiva());
+    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
+
+    await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Sessão profissional ativa" })).toBeTruthy();
+    expect(avisoDaSessao().textContent).toMatch(/já existe uma sessão profissional ativa/i);
+    expect(submissoes).toHaveLength(0);
+  });
+
+  it.each([
+    ["login em andamento (409)", () => erro(409, "LOGIN_EM_ANDAMENTO"), /login em andamento/i],
+    ["indisponibilidade (503)", () => erro(503, "SERVICO_NAO_CONFIGURADO"), /não foi possível preparar o acesso/i],
+    ["falha de rede", () => new TypeError("Failed to fetch"), /não foi possível preparar o acesso/i],
+  ])("informa %s ao obter o CSRF e permite nova tentativa", async (_caso, entrega, mensagem) => {
+    await renderizarAnonimo();
+    programar(CSRF, entrega());
+
+    await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+
+    await waitFor(() => expect(avisoDaSessao().textContent).toMatch(mensagem));
+    expect(submissoes).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Entrar" }).getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("não submete quando a sessão fica indeterminada antes do login", async () => {
+    await renderizarAnonimo();
+    programar(CSRF, csrf());
+    programar(SESSAO, erro(503, "PROVEDOR_INDISPONIVEL"));
+
+    await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+
+    await waitFor(() => expect(avisoDaSessao().textContent).toMatch(/não foi possível confirmar o estado da sessão/i));
+    expect(submissoes).toHaveLength(0);
+  });
+
+  it("descarta a preparação do login quando a interface é desmontada", async () => {
+    const { unmount } = await renderizarAnonimo();
+    const pendente = adiar(CSRF);
+
+    await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    unmount();
+    await act(async () => {
+      pendente.resolver(csrf());
+    });
+
+    expect(submissoes).toHaveLength(0);
+    expect(quantas(SESSAO)).toBe(1);
+  });
+});
+
+describe("listagem de ocorrências", () => {
+  it("apresenta tabela semântica somente com id, status e data UTC, preservando a ordem recebida", async () => {
+    await renderizarAutenticado(
+      pagina(0, [{ ...ITEM_B, descricao: "texto clínico sintético", telefoneContato: "+5500000000000" }, ITEM_A], 2),
+    );
+
+    const tabela = screen.getByRole("table");
+    expect(within(tabela).getByText(/página 1 de 1/i, { selector: "caption" })).toBeTruthy();
+    expect(within(tabela).getAllByRole("columnheader").map((celula) => celula.textContent)).toEqual([
+      "Identificador",
+      "Status",
+      "Registrada em (UTC)",
+    ]);
+    const linhas = within(tabela).getAllByRole("row").slice(1);
+    expect(linhas.map((linha) => within(linha).getAllByRole("cell").length)).toEqual([3, 3]);
+    expect(linhas.map((linha) => within(linha).getAllByRole("cell")[0]?.textContent)).toEqual([ID_B, ID_A]);
+    expect(within(linhas[1] as HTMLElement).getByText("RECEBIDA")).toBeTruthy();
+    const instante = linhas[1]?.querySelector("time");
+    expect(instante?.getAttribute("datetime")).toBe("2026-10-20T15:00:00.123456Z");
+    expect(instante?.textContent).toBe("20/10/2026, 15:00:00 UTC");
+    expect(document.body.textContent).not.toContain("texto clínico sintético");
+    expect(document.body.textContent).not.toContain("+5500000000000");
+  });
+
+  it("pagina com Anterior e Próxima respeitando totalPaginas e numerando a partir de 1", async () => {
+    await renderizarAutenticado(pagina(0, [ITEM_A], 45));
+    const anterior = () => screen.getByRole("button", { name: "Anterior" });
+    const proxima = () => screen.getByRole("button", { name: "Próxima" });
+
+    expect(screen.getByText(/45 ocorrências no total · página 1 de 3/i)).toBeTruthy();
+    expect(anterior().hasAttribute("disabled")).toBe(true);
+
+    programar(ocorrencias(1), pagina(1, [ITEM_B], 45));
+    await userEvent.click(proxima());
+    await screen.findByText(/página 2 de 3/i, { selector: "caption" });
+
+    programar(ocorrencias(2), pagina(2, [ITEM_A], 45));
+    await userEvent.click(proxima());
+    await screen.findByText(/página 3 de 3/i, { selector: "caption" });
+    expect(proxima().hasAttribute("disabled")).toBe(true);
+
+    programar(ocorrencias(1), pagina(1, [ITEM_B], 45));
+    await userEvent.click(anterior());
+    await screen.findByText(/página 2 de 3/i, { selector: "caption" });
+    expect(chamadas.filter((chamada) => chamada.chave.includes("/ocorrencias")).map((chamada) => chamada.chave)).toEqual([
+      ocorrencias(0),
+      ocorrencias(1),
+      ocorrencias(2),
+      ocorrencias(1),
+    ]);
+  });
+
+  it("marca a listagem como ocupada e bloqueia os controles durante a consulta", async () => {
+    await renderizarAutenticado(pagina(0, [ITEM_A], 45));
+    const pendente = adiar(ocorrencias(1));
+
+    await userEvent.click(screen.getByRole("button", { name: "Próxima" }));
+
+    expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("true");
+    for (const nome of ["Anterior", "Próxima", "Atualizar"]) {
+      expect(screen.getByRole("button", { name: nome }).hasAttribute("disabled")).toBe(true);
+    }
+    await resolver(pendente, pagina(1, [ITEM_B], 45));
+    expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("durante a consulta, legenda e resumo continuam descrevendo a página exibida", async () => {
+    await renderizarAutenticado(pagina(0, [ITEM_A], 45));
+    const pendente = adiar(ocorrencias(1));
+
+    await userEvent.click(screen.getByRole("button", { name: "Próxima" }));
+
+    expect(screen.getByRole("table").querySelector("caption")?.textContent).toMatch(/página 1 de 3/i);
+    expect(screen.getByText(ID_A)).toBeTruthy();
+    await resolver(pendente, pagina(1, [ITEM_B], 45));
+    expect(screen.getByRole("table").querySelector("caption")?.textContent).toMatch(/página 2 de 3/i);
+    expect(screen.getByText(/45 ocorrências no total · página 2 de 3/i)).toBeTruthy();
+  });
+
+  it("atualiza manualmente a página atual", async () => {
+    await renderizarAutenticado(pagina(0, [ITEM_A], 1));
+    programar(ocorrencias(0), pagina(0, [ITEM_B, ITEM_A], 2));
+
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+
+    expect(await screen.findByText(ID_B)).toBeTruthy();
+    expect(quantas(ocorrencias(0))).toBe(2);
+  });
+
+  it("distingue o conjunto vazio", async () => {
+    await renderizarAutenticado(pagina(0, [], 0));
+
+    expect(screen.getByText("Nenhuma ocorrência registrada.")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByRole("button", { name: "Próxima" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("distingue a página vazia além do total e permite ir à última página", async () => {
+    await renderizarAutenticado(pagina(0, [ITEM_A], 21));
+    programar(ocorrencias(1), json(200, { itens: [], page: 1, size: 20, totalElementos: 20, totalPaginas: 1 }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Próxima" }));
+
+    expect(await screen.findByText(/a página 2 não contém ocorrências/i)).toBeTruthy();
+    expect(screen.queryByText("Nenhuma ocorrência registrada.")).toBeNull();
+    programar(ocorrencias(0), pagina(0, [ITEM_A], 20));
+    await userEvent.click(screen.getByRole("button", { name: "Ir para a última página" }));
+    expect(await screen.findByText(/página 1 de 1/i, { selector: "caption" })).toBeTruthy();
+  });
+
+  it("403 informa falta de permissão e mantém a sessão", async () => {
+    await renderizarAutenticado(erro(403, "ACESSO_NEGADO"));
+
+    expect(screen.getByRole("alert").textContent).toMatch(/não tem permissão para consultar ocorrências/i);
+    expect(titulo("Sessão profissional ativa")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sair" })).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("400 informa página inválida e permite voltar à primeira página", async () => {
+    await renderizarAutenticado(erro(400, "PAGE_NEGATIVA"));
+
+    expect(screen.getByRole("alert").textContent).toMatch(/página solicitada não é válida/i);
+    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
+    await userEvent.click(screen.getByRole("button", { name: "Voltar à primeira página" }));
+    expect(await screen.findByRole("table")).toBeTruthy();
+  });
+
+  it.each([
+    ["500", () => erro(500, "ERRO_INTERNO"), /falha interna/i],
+    ["502", () => erro(502, "FALHA_DE_COMUNICACAO"), /não respondeu de forma válida/i],
+    ["503", () => erro(503, "SERVICO_INDISPONIVEL"), /indisponível no momento/i],
+    ["504", () => erro(504, "TEMPO_ESGOTADO"), /excedeu o tempo limite/i],
+    ["falha de rede", () => new TypeError("Failed to fetch"), /não foi possível comunicar com o servidor/i],
+    ["JSON incompatível", () => json(200, { itens: "nenhum" }), /não é compatível com o formato esperado/i],
+  ])("falha %s não é confundida com listagem vazia e mantém a sessão", async (_caso, entrega, mensagem) => {
+    await renderizarAutenticado(entrega());
+
+    expect(screen.getByRole("alert").textContent).toMatch(mensagem);
+    expect(screen.getByRole("alert").textContent).not.toContain("mensagem do servidor");
+    expect(screen.queryByText("Nenhuma ocorrência registrada.")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(titulo("Sessão profissional ativa")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Atualizar" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("401 na consulta oculta os dados e apresenta a área não autenticada", async () => {
+    await renderizarAutenticado(pagina(0, [ITEM_A], 1));
+    programar(ocorrencias(0), sessaoAusente());
+
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(avisoDaSessao().textContent).toMatch(/não está mais ativa/i);
+  });
+
+  it.each([
+    ["sessão presente", () => sessaoAtiva(), /sessão continua ativa/i, "Sessão profissional ativa"],
+    ["sessão ausente", () => sessaoAusente(), /não está mais ativa/i, "Entrar na área profissional"],
+    ["sessão indeterminada", () => new TypeError("Failed to fetch"), /não foi possível confirmar a sessão/i, "Sessão profissional ativa"],
+  ])("503 PROVEDOR_INDISPONIVEL consulta a sessão uma única vez: %s", async (_caso, entrega, mensagem, estado) => {
+    programar(SESSAO, sessaoAtiva());
+    programar(ocorrencias(0), erro(503, "PROVEDOR_INDISPONIVEL"));
+    programar(SESSAO, entrega());
+    render(<AreaProfissional />);
+
+    expect(await screen.findByText(mensagem)).toBeTruthy();
+    expect(titulo(estado)).toBeTruthy();
+    expect(quantas(SESSAO)).toBe(2);
+  });
+});
+
+describe("revalidação da sessão", () => {
+  it("revalida ao recuperar foco ou visibilidade sem requisições duplicadas", async () => {
+    await renderizarAutenticado();
+    const pendente = adiar(SESSAO);
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    await resolver(pendente, sessaoAtiva());
+
+    expect(quantas(SESSAO)).toBe(2);
+    expect(quantas(ocorrencias(0))).toBe(1);
+    expect(screen.getByRole("table")).toBeTruthy();
+  });
+
+  it("ignora a mudança para documento oculto", async () => {
+    await renderizarAutenticado();
+    definirVisibilidade("hidden");
+
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(quantas(SESSAO)).toBe(1);
+  });
+
+  it("sessão encerrada em outra aba (401) oculta os dados ao recuperar o foco", async () => {
+    await renderizarAutenticado();
+    programar(SESSAO, sessaoAusente());
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("falha de comunicação na revalidação não encerra a sessão apresentada", async () => {
+    await renderizarAutenticado();
+    const pendente = adiar(SESSAO);
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => {
+      pendente.rejeitar(new TypeError("Failed to fetch"));
+    });
+
+    expect(titulo("Sessão profissional ativa")).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
+  });
+});
+
+describe("logout local", () => {
+  it("oculta os resultados imediatamente, envia o CSRF da sessão e confirma o encerramento local com 204", async () => {
+    await renderizarAutenticado();
+    const tokenPendente = adiar(CSRF);
+
+    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(titulo("Encerrando a sessão").closest("section")?.getAttribute("aria-busy")).toBe("true");
+    programar(LOGOUT, new Response(null, { status: 204 }));
+    await resolver(tokenPendente, csrf());
+
+    const acesso = await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    const logout = chamadas.find((chamada) => chamada.chave === LOGOUT);
+    expect(new Headers(logout?.init.headers).get("x-csrf-token")).toBe(TOKEN_CSRF);
+    expect(logout?.init.body).toBeUndefined();
+    expect(avisoDaSessao().textContent).toMatch(/sessão encerrada neste navegador/i);
+    expect(avisoDaSessao().textContent).toMatch(/provedor de identidade pode continuar ativa/i);
+    expect(document.activeElement).toBe(acesso);
+  });
+
+  it("401 apresenta a área não autenticada", async () => {
+    await renderizarAutenticado();
+    programar(CSRF, csrf());
+    programar(LOGOUT, sessaoAusente());
+
+    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(avisoDaSessao().textContent).toMatch(/já não estava ativa/i);
+  });
+
+  it("403 (CSRF inválido) verifica a sessão, restaura a área autenticada e permite nova tentativa sem repetir o POST", async () => {
+    await renderizarAutenticado();
+    programar(CSRF, csrf());
+    programar(LOGOUT, erro(403, "CSRF_INVALIDO"));
+    programar(SESSAO, sessaoAtiva());
+    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
+
+    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+
+    expect(await screen.findByRole("table")).toBeTruthy();
+    expect(avisoDaSessao().textContent).toMatch(/recusado pela validação de segurança/i);
+    expect(quantas(LOGOUT)).toBe(1);
+    expect(screen.getByRole("button", { name: "Sair" }).getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it.each([
+    ["500", () => erro(500, "ERRO_INTERNO")],
+    ["503", () => erro(503, "SERVICO_NAO_CONFIGURADO")],
+    ["falha de rede", () => new TypeError("Failed to fetch")],
+  ])("%s não declara logout concluído e reconcilia com a sessão ainda presente", async (_caso, entrega) => {
+    await renderizarAutenticado();
+    programar(CSRF, csrf());
+    programar(LOGOUT, entrega());
+    programar(SESSAO, sessaoAtiva());
+    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
+
+    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+
+    await waitFor(() => expect(avisoDaSessao().textContent).toMatch(/não foi possível confirmar o encerramento/i));
+    expect(avisoDaSessao().textContent).not.toMatch(/sessão encerrada/i);
+    expect(titulo("Sessão profissional ativa")).toBeTruthy();
+    expect(quantas(LOGOUT)).toBe(1);
+  });
+
+  it("falha do logout com sessão ausente na reconciliação apresenta a área não autenticada", async () => {
+    await renderizarAutenticado();
+    programar(CSRF, csrf());
+    programar(LOGOUT, erro(500, "ERRO_INTERNO"));
+    programar(SESSAO, sessaoAusente());
+
+    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(avisoDaSessao().textContent).toMatch(/não está mais ativa/i);
+  });
+
+  it("falha da reconciliação preserva o estado indeterminado", async () => {
+    await renderizarAutenticado();
+    programar(CSRF, csrf());
+    programar(LOGOUT, new TypeError("Failed to fetch"));
+    programar(SESSAO, new TypeError("Failed to fetch"));
+
+    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Estado da sessão indeterminado" })).toBeTruthy();
+    expect(avisoDaSessao().textContent).toMatch(/não foi possível confirmar o estado da sessão/i);
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("falha ao obter o CSRF não envia o logout e reconcilia a sessão", async () => {
+    await renderizarAutenticado();
+    programar(CSRF, erro(503, "SERVICO_NAO_CONFIGURADO"));
+    programar(SESSAO, sessaoAtiva());
+    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
+
+    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+
+    await waitFor(() => expect(avisoDaSessao().textContent).toMatch(/não foi possível confirmar o encerramento/i));
+    expect(quantas(LOGOUT)).toBe(0);
+  });
+
+  it("clique duplo envia um único logout", async () => {
+    await renderizarAutenticado();
+    const pendente = adiar(CSRF);
+    programar(LOGOUT, new Response(null, { status: 204 }));
+    const botao = screen.getByRole("button", { name: "Sair" });
+
+    await userEvent.dblClick(botao);
+    await resolver(pendente, csrf());
+
+    await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(LOGOUT)).toBe(1);
+  });
+});
+
+async function sairComSucesso(): Promise<void> {
+  programar(CSRF, csrf());
+  programar(LOGOUT, new Response(null, { status: 204 }));
+  await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+  await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+}
+
+describe("respostas obsoletas", () => {
+  it("200 tardio da listagem não restaura dados após o logout e o sinal da consulta é abortado", async () => {
+    await renderizarAutenticado();
+    const tardia = adiar(ocorrencias(0));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    const sinal = chamadas.at(-1)?.init.signal;
+
+    await sairComSucesso();
+    await resolver(tardia, pagina(0, [ITEM_B], 1));
+
+    expect(sinal?.aborted).toBe(true);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(ID_B)).toBeNull();
+    expect(avisoDaSessao().textContent).toMatch(/sessão encerrada neste navegador/i);
+  });
+
+  it("401 tardio de uma geração anterior não encerra a sessão restabelecida", async () => {
+    await renderizarAutenticado();
+    const tardia = adiar(ocorrencias(0));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await sairComSucesso();
+
+    programar(SESSAO, sessaoAtiva());
+    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await screen.findByRole("table");
+    await resolver(tardia, sessaoAusente());
+
+    expect(titulo("Sessão profissional ativa")).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
+  });
+
+  it("503 tardio não dispara verificação de sessão após o logout", async () => {
+    await renderizarAutenticado();
+    const tardia = adiar(ocorrencias(0));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await sairComSucesso();
+
+    await resolver(tardia, erro(503, "PROVEDOR_INDISPONIVEL"));
+
+    expect(quantas(SESSAO)).toBe(1);
+    expect(titulo("Entrar na área profissional")).toBeTruthy();
+  });
+
+  it("rejeição de rede tardia não sobrescreve a consulta mais recente", async () => {
+    await renderizarAutenticado(pagina(0, [ITEM_A], 45));
+    const antiga = adiar(ocorrencias(1));
+    await userEvent.click(screen.getByRole("button", { name: "Próxima" }));
+    await sairComSucesso();
+    programar(SESSAO, sessaoAtiva());
+    const atual = adiar(ocorrencias(0));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+
+    await act(async () => {
+      antiga.rejeitar(new TypeError("Failed to fetch"));
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("true");
+
+    await resolver(atual, pagina(0, [ITEM_B], 1));
+    expect(screen.getByText(ID_B)).toBeTruthy();
+    expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("verificação de sessão tardia (200) não restaura a área autenticada após o logout", async () => {
+    await renderizarAutenticado();
+    const tardia = adiar(SESSAO);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    const sinal = chamadas.at(-1)?.init.signal;
+
+    await sairComSucesso();
+    await resolver(tardia, sessaoAtiva());
+
+    expect(sinal?.aborted).toBe(true);
+    expect(titulo("Entrar na área profissional")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("em StrictMode, as consultas descartadas pela remontagem não alteram o estado vigente", async () => {
+    adiar(SESSAO);
+    const sessaoVigente = adiar(SESSAO);
+    render(
+      <StrictMode>
+        <AreaProfissional />
+      </StrictMode>,
+    );
+    await act(async () => undefined);
+    expect(titulo("Verificando a sessão")).toBeTruthy();
+
+    adiar(ocorrencias(0));
+    const consultaVigente = adiar(ocorrencias(0));
+    await resolver(sessaoVigente, sessaoAtiva());
+    await act(async () => undefined);
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("true");
+    await resolver(consultaVigente, pagina(0, [ITEM_A], 1));
+    expect(screen.getByRole("table")).toBeTruthy();
+  });
+
+  it("desmontagem aborta as consultas pendentes e descarta seus resultados", async () => {
+    programar(SESSAO, sessaoAtiva());
+    const consulta = adiar(ocorrencias(0));
+    const { unmount } = render(<AreaProfissional />);
+    await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+    const sinal = chamadas.at(-1)?.init.signal;
+
+    unmount();
+    await resolver(consulta, pagina(0, [ITEM_A], 1));
+
+    expect(sinal?.aborted).toBe(true);
+    expect(document.body.textContent).toBe("");
+  });
+});
+
+function montarEmStrictMode(vigente: Entrega) {
+  adiar(SESSAO);
+  programar(SESSAO, sessaoAtiva());
+  const consultaDescartada = adiar(ocorrencias(0));
+  programar(ocorrencias(0), vigente);
+  const resultado = render(
+    <StrictMode>
+      <AreaProfissional />
+    </StrictMode>,
+  );
+  return { ...resultado, consultaDescartada };
+}
+
+async function renderizarAutenticadoEmStrictMode(vigente: Entrega = pagina(0, [ITEM_A], 1)) {
+  const montagem = montarEmStrictMode(vigente);
+  await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+  await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
+  return montagem;
+}
+
+function prepararNovaListagemEmStrictMode(vigente: Entrega): Adiada {
+  const consultaDescartada = adiar(ocorrencias(0));
+  programar(ocorrencias(0), vigente);
+  return consultaDescartada;
+}
+
+function expectarListagemVigenteIntacta(): void {
+  expect(titulo("Sessão profissional ativa")).toBeTruthy();
+  expect(screen.getByText(ID_A)).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false");
+  expect(screen.getByRole("button", { name: "Atualizar" }).hasAttribute("disabled")).toBe(false);
+}
+
+describe("StrictMode e geração do ciclo de sessão", () => {
+  it("monta e remonta os efeitos descartando a primeira verificação e a primeira consulta", async () => {
+    await renderizarAutenticadoEmStrictMode();
+
+    expect(quantas(SESSAO)).toBe(2);
+    expect(quantas(ocorrencias(0))).toBe(2);
+    expectarListagemVigenteIntacta();
+  });
+
+  it("401 vigente da listagem oculta os dados, encerra o carregamento e apresenta o acesso profissional", async () => {
+    await renderizarAutenticadoEmStrictMode();
+    expect(screen.getByText(ID_A)).toBeTruthy();
+    programar(ocorrencias(0), sessaoAusente());
+
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+
+    const acesso = await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(ID_A)).toBeNull();
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(avisoDaSessao().textContent).toMatch(/não está mais ativa/i);
+    expect(screen.getByRole("button", { name: "Entrar" }).getAttribute("aria-disabled")).toBe("false");
+    expect(document.activeElement).toBe(acesso);
+  });
+
+  it("401 vigente da primeira página também é processado em StrictMode", async () => {
+    montarEmStrictMode(sessaoAusente());
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
+    expect(avisoDaSessao().textContent).toMatch(/não está mais ativa/i);
+  });
+
+  it.each([
+    ["200", (tardia: Adiada) => resolver(tardia, pagina(0, [ITEM_B], 1))],
+    ["401", (tardia: Adiada) => resolver(tardia, sessaoAusente())],
+    ["503 PROVEDOR_INDISPONIVEL", (tardia: Adiada) => resolver(tardia, erro(503, "PROVEDOR_INDISPONIVEL"))],
+    ["rejeição da Promise", (tardia: Adiada) => act(async () => tardia.rejeitar(new TypeError("Failed to fetch")))],
+  ])("%s tardio da consulta descartada pela remontagem não altera a listagem vigente", async (_caso, entregar) => {
+    const { consultaDescartada } = await renderizarAutenticadoEmStrictMode();
+
+    await entregar(consultaDescartada);
+
+    expectarListagemVigenteIntacta();
+    expect(screen.queryByText(ID_B)).toBeNull();
+    expect(quantas(SESSAO)).toBe(2);
+  });
+
+  it("logout durante a listagem e nova sessão: o 401 tardio é descartado e o 401 vigente é processado", async () => {
+    await renderizarAutenticadoEmStrictMode();
+    const tardia = adiar(ocorrencias(0));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    const sinalAnterior = chamadas.at(-1)?.init.signal;
+    await sairComSucesso();
+    expect(sinalAnterior?.aborted).toBe(true);
+
+    programar(SESSAO, sessaoAtiva());
+    prepararNovaListagemEmStrictMode(pagina(0, [ITEM_B], 1));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await screen.findByText(ID_B);
+    await resolver(tardia, sessaoAusente());
+    expect(titulo("Sessão profissional ativa")).toBeTruthy();
+    expect(screen.getByText(ID_B)).toBeTruthy();
+
+    programar(ocorrencias(0), sessaoAusente());
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
+    expect(screen.queryByText(ID_B)).toBeNull();
+  });
+
+  it("o finally de uma verificação de geração anterior não libera a verificação vigente", async () => {
+    await renderizarAutenticadoEmStrictMode();
+    const anterior = adiar(SESSAO);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await sairComSucesso();
+
+    const vigente = adiar(SESSAO);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(quantas(SESSAO)).toBe(4);
+
+    await resolver(anterior, sessaoAtiva());
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(titulo("Entrar na área profissional")).toBeTruthy();
+    expect(quantas(SESSAO)).toBe(4);
+
+    prepararNovaListagemEmStrictMode(pagina(0, [ITEM_B], 1));
+    await resolver(vigente, sessaoAtiva());
+    expect(await screen.findByText(ID_B)).toBeTruthy();
+    expect(titulo("Sessão profissional ativa")).toBeTruthy();
+  });
+
+  it("desmontagem efetiva aborta a consulta vigente e descarta o resultado tardio", async () => {
+    const { unmount } = await renderizarAutenticadoEmStrictMode();
+    const pendente = adiar(ocorrencias(0));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    const sinal = chamadas.at(-1)?.init.signal;
+
+    unmount();
+    await resolver(pendente, pagina(0, [ITEM_B], 1));
+
+    expect(sinal?.aborted).toBe(true);
+    expect(document.body.textContent).toBe("");
+  });
+
+  it("apresenta uma listagem válida após desmontar e montar novamente a área", async () => {
+    const primeira = await renderizarAutenticadoEmStrictMode();
+    primeira.unmount();
+    expect(document.body.textContent).toBe("");
+
+    await renderizarAutenticadoEmStrictMode(pagina(0, [ITEM_B], 1));
+
+    expect(screen.getByText(ID_B)).toBeTruthy();
+    expect(screen.queryByText(ID_A)).toBeNull();
+    expect(screen.getByRole("table")).toBeTruthy();
+  });
+});
+
+describe("confidencialidade na interface", () => {
+  it("não expõe o token CSRF nem persiste credenciais no navegador", async () => {
+    await renderizarAutenticado();
+    programar(CSRF, csrf());
+    programar(LOGOUT, new Response(null, { status: 204 }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+
+    expect(document.documentElement.outerHTML).not.toContain(TOKEN_CSRF);
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+    expect(document.cookie).toBe("");
+  });
+});

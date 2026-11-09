@@ -133,7 +133,7 @@ describe("GET /api/profissional/auth/callback — sucesso", () => {
     expect(sessao).not.toHaveProperty("refreshTokenExpiraEm");
   });
 
-  it("redireciona para a raiz da origem pública sem expor parâmetros OIDC, tokens ou cache", async () => {
+  it("redireciona para a área profissional da origem pública sem expor parâmetros OIDC, tokens ou cache", async () => {
     const ambiente = criarAmbiente();
     const login = await iniciarLogin(ambiente);
 
@@ -141,7 +141,8 @@ describe("GET /api/profissional/auth/callback — sucesso", () => {
       requisicaoCallback({ cookie: login.cookie, state: login.state, code: "codigo-secreto-de-autorizacao" }),
     );
 
-    expect(resposta.headers.get("location")).toBe(`${ORIGEM_PUBLICA}/`);
+    expect(resposta.status).toBe(303);
+    expect(resposta.headers.get("location")).toBe(`${ORIGEM_PUBLICA}/profissional`);
     expect(resposta.headers.get("cache-control")).toBe("no-store");
     expect(resposta.headers.get("referrer-policy")).toBe("no-referrer");
     const texto = await resposta.text();
@@ -162,6 +163,25 @@ describe("GET /api/profissional/auth/callback — sucesso", () => {
 
     expect(resposta.status).toBe(303);
     expect(ambiente.provedor.requisicoesToken[0]?.corpo.get("redirect_uri")).toBe(URL_CALLBACK);
+  });
+
+  it("redireciona sempre ao destino fixo, ignorando Host, X-Forwarded-Host e parâmetros de retorno", async () => {
+    const ambiente = criarAmbiente();
+    const login = await iniciarLogin(ambiente);
+    const original = requisicaoCallback({
+      cookie: login.cookie,
+      state: login.state,
+      base: "https://atacante.exemplo.test",
+      extras: { returnTo: "https://atacante.exemplo.test/", next: "//atacante.exemplo.test", redirect_uri: "https://atacante.exemplo.test/" },
+    });
+    const requisicao = new Request(original, {
+      headers: { cookie: login.cookie, host: "atacante.exemplo.test", "x-forwarded-host": "atacante.exemplo.test" },
+    });
+
+    const resposta = await ambiente.handlers.callback(requisicao);
+
+    expect(resposta.status).toBe(303);
+    expect(resposta.headers.get("location")).toBe(`${ORIGEM_PUBLICA}/profissional`);
   });
 });
 
