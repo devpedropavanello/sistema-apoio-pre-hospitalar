@@ -1,0 +1,353 @@
+import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+
+import * as client from "openid-client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ConfiguracaoProfissional } from "../src/lib/autenticacao/configuracao";
+import {
+  ALGORITMO_ID_TOKEN,
+  ProvedorOidcIndisponivelError,
+  criarProvedorOidc,
+  type DescobrirProvedor,
+} from "../src/lib/autenticacao/oidc";
+
+const SEGREDO = "segredo-ficticio-para-testes";
+const ISSUER = "https://identidade.exemplo.test/realms/pre-hospitalar";
+
+const CONFIGURACAO: ConfiguracaoProfissional = {
+  issuer: ISSUER,
+  origemPublica: "https://painel.exemplo.test",
+  urlCallback: "https://painel.exemplo.test/api/profissional/auth/callback",
+  clientId: "pre-hospitalar-bff",
+  clientSecret: SEGREDO,
+  acrMinimo: 2,
+};
+
+const METADADOS_VALIDOS: client.ServerMetadata = {
+  issuer: ISSUER,
+  authorization_endpoint: `${ISSUER}/protocol/openid-connect/auth`,
+  token_endpoint: `${ISSUER}/protocol/openid-connect/token`,
+  jwks_uri: `${ISSUER}/protocol/openid-connect/certs`,
+  response_types_supported: ["code", "none", "id_token"],
+  code_challenge_methods_supported: ["plain", "S256"],
+  id_token_signing_alg_values_supported: ["PS256", "RS256", "ES256"],
+};
+
+function descobridorFalso(metadados: client.ServerMetadata = METADADOS_VALIDOS) {
+  const chamadas: Parameters<DescobrirProvedor>[] = [];
+  const descobrir: DescobrirProvedor = async (servidor, clientId, metadata, autenticacao, opcoes) => {
+    chamadas.push([servidor, clientId, metadata, autenticacao, opcoes]);
+    return new client.Configuration(
+      metadados,
+      clientId,
+      typeof metadata === "object" ? metadata : undefined,
+      autenticacao,
+    );
+  };
+  return { descobrir, chamadas };
+}
+
+async function falhaDe(promessa: Promise<unknown>): Promise<Error> {
+  try {
+    await promessa;
+  } catch (erro) {
+    return erro as Error;
+  }
+  throw new Error("A operação deveria ter falhado.");
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("integração inicial OIDC", () => {
+  it("não realiza nenhuma requisição durante a importação dos módulos nem ao criar o provedor", async () => {
+    vi.resetModules();
+    const fetchEspiao = vi.spyOn(globalThis, "fetch");
+
+    const configuracaoImportada = await import("../src/lib/autenticacao/configuracao");
+    const oidcImportado = await import("../src/lib/autenticacao/oidc");
+
+    expect(fetchEspiao).not.toHaveBeenCalled();
+
+    const { descobrir, chamadas } = descobridorFalso();
+    oidcImportado.criarProvedorOidc(CONFIGURACAO, { descobrir });
+
+    expect(configuracaoImportada.CAMINHO_CALLBACK).toBe("/api/profissional/auth/callback");
+    expect(chamadas).toHaveLength(0);
+    expect(fetchEspiao).not.toHaveBeenCalled();
+  });
+
+  it("executa a descoberta somente quando a configuração é solicitada, com o issuer e o client configurados", async () => {
+    const { descobrir, chamadas } = descobridorFalso();
+    const provedor = criarProvedorOidc(CONFIGURACAO, { descobrir });
+
+    const configuracao = await provedor.obterConfiguracao();
+
+    expect(chamadas).toHaveLength(1);
+    expect(chamadas[0]?.[0]).toEqual(new URL(ISSUER));
+    expect(chamadas[0]?.[1]).toBe("pre-hospitalar-bff");
+    expect(configuracao.serverMetadata().issuer).toBe(ISSUER);
+  });
+
+  it("restringe o algoritmo do ID token a RS256", async () => {
+    const { descobrir, chamadas } = descobridorFalso();
+    const provedor = criarProvedorOidc(CONFIGURACAO, { descobrir });
+
+    const configuracao = await provedor.obterConfiguracao();
+
+    expect(ALGORITMO_ID_TOKEN).toBe("RS256");
+    expect(chamadas[0]?.[2]).toMatchObject({ id_token_signed_response_alg: "RS256" });
+    expect(configuracao.clientMetadata().id_token_signed_response_alg).toBe("RS256");
+  });
+
+  it("autentica o client com client_secret_basic sem expor o segredo no corpo", async () => {
+    const { descobrir, chamadas } = descobridorFalso();
+    await criarProvedorOidc(CONFIGURACAO, { descobrir }).obterConfiguracao();
+
+    const headers = new Headers();
+    const corpo = new URLSearchParams();
+    chamadas[0]?.[3]?.(METADADOS_VALIDOS, { client_id: "pre-hospitalar-bff" }, corpo, headers);
+
+    const autorizacao = headers.get("authorization") ?? "";
+    expect(autorizacao).toMatch(/^Basic /);
+    const [usuario, senha] = Buffer.from(autorizacao.slice("Basic ".length), "base64")
+      .toString("utf8")
+      .split(":")
+      .map(decodeURIComponent);
+    expect(usuario).toBe("pre-hospitalar-bff");
+    expect(senha).toBe(SEGREDO);
+    expect(corpo.toString()).not.toContain(SEGREDO);
+  });
+
+  it("reutiliza a configuração descoberta, inclusive em chamadas concorrentes", async () => {
+    const { descobrir, chamadas } = descobridorFalso();
+    const provedor = criarProvedorOidc(CONFIGURACAO, { descobrir });
+
+    const [a, b, c] = await Promise.all([
+      provedor.obterConfiguracao(),
+      provedor.obterConfiguracao(),
+      provedor.obterConfiguracao(),
+    ]);
+    const d = await provedor.obterConfiguracao();
+
+    expect(chamadas).toHaveLength(1);
+    expect(new Set([a, b, c, d]).size).toBe(1);
+  });
+
+  it("falha com mensagem sanitizada e tenta novamente na chamada seguinte", async () => {
+    let tentativas = 0;
+    const { descobrir: bemSucedido } = descobridorFalso();
+    const descobrir: DescobrirProvedor = (...argumentos) => {
+      tentativas += 1;
+      if (tentativas === 1) {
+        return Promise.reject(new Error(`falha de rede com ${SEGREDO} em ${ISSUER}`));
+      }
+      return bemSucedido(...argumentos);
+    };
+    const provedor = criarProvedorOidc(CONFIGURACAO, { descobrir });
+
+    const erro = await falhaDe(provedor.obterConfiguracao());
+
+    expect(erro).toBeInstanceOf(ProvedorOidcIndisponivelError);
+    expect(erro.message).toBe("O provedor de identidade está indisponível ou é incompatível com a configuração.");
+    expect(`${erro.message}${erro.stack}`).not.toContain(SEGREDO);
+    expect(`${erro.message}${erro.stack}`).not.toContain("exemplo.test");
+    expect(erro.cause).toBeUndefined();
+
+    await expect(provedor.obterConfiguracao()).resolves.toBeDefined();
+    expect(tentativas).toBe(2);
+  });
+
+  it.each([
+    ["sem PKCE S256", { code_challenge_methods_supported: ["plain"] }],
+    ["sem anúncio de PKCE", { code_challenge_methods_supported: undefined }],
+    ["sem RS256", { id_token_signing_alg_values_supported: ["PS256", "ES256"] }],
+    ["sem anúncio de algoritmos", { id_token_signing_alg_values_supported: undefined }],
+    ["sem response_type code", { response_types_supported: ["id_token"] }],
+    ["sem jwks_uri", { jwks_uri: undefined }],
+    ["com endpoint de autorização em HTTP", { authorization_endpoint: "http://identidade.exemplo.test/auth" }],
+    ["com endpoint de token em HTTP", { token_endpoint: "http://identidade.exemplo.test/token" }],
+    ["com jwks_uri em HTTP", { jwks_uri: "http://identidade.exemplo.test/certs" }],
+  ])("rejeita provedor %s", async (_descricao, alteracoes) => {
+    const { descobrir } = descobridorFalso({ ...METADADOS_VALIDOS, ...alteracoes } as client.ServerMetadata);
+    const provedor = criarProvedorOidc(CONFIGURACAO, { descobrir });
+
+    const erro = await falhaDe(provedor.obterConfiguracao());
+
+    expect(erro).toBeInstanceOf(ProvedorOidcIndisponivelError);
+  });
+
+  it.each([
+    ["com metadados incompatíveis", { code_challenge_methods_supported: ["plain"] }],
+    ["com issuer divergente", { issuer: "https://outro-emissor.exemplo.test/realms/pre-hospitalar" }],
+  ])("não reutiliza uma configuração rejeitada %s", async (_descricao, alteracoes) => {
+    const { descobrir, chamadas } = descobridorFalso({ ...METADADOS_VALIDOS, ...alteracoes });
+    const provedor = criarProvedorOidc(CONFIGURACAO, { descobrir });
+
+    await falhaDe(provedor.obterConfiguracao());
+    await falhaDe(provedor.obterConfiguracao());
+
+    expect(chamadas).toHaveLength(2);
+  });
+});
+
+function descobridorReal(metadados: Record<string, unknown>) {
+  const urlsConsultadas: string[] = [];
+  const descobrir: DescobrirProvedor = (servidor, clientId, metadata, autenticacao, opcoes) =>
+    client.discovery(servidor, clientId, metadata, autenticacao, {
+      ...opcoes,
+      [client.customFetch]: async (url) => {
+        urlsConsultadas.push(url);
+        return Response.json(metadados);
+      },
+    });
+  return { descobrir, urlsConsultadas };
+}
+
+describe("validação estrita do issuer após a descoberta", () => {
+  const URL_WELL_KNOWN = `${ISSUER}/.well-known/openid-configuration`;
+
+  it("aceita metadados cujo issuer é exatamente o configurado", async () => {
+    const { descobrir } = descobridorFalso();
+
+    const configuracao = await criarProvedorOidc(CONFIGURACAO, { descobrir }).obterConfiguracao();
+
+    expect(configuracao.serverMetadata().issuer).toBe(ISSUER);
+  });
+
+  it.each([
+    ["outro host", "https://outro-emissor.exemplo.test/realms/pre-hospitalar"],
+    ["outro realm", "https://identidade.exemplo.test/realms/outro"],
+    ["barra final adicional", `${ISSUER}/`],
+    ["caixa diferente", ISSUER.toUpperCase()],
+  ])("rejeita issuer divergente em discovery normal: %s", async (_descricao, issuerDivergente) => {
+    const { descobrir } = descobridorFalso({ ...METADADOS_VALIDOS, issuer: issuerDivergente });
+
+    const erro = await falhaDe(criarProvedorOidc(CONFIGURACAO, { descobrir }).obterConfiguracao());
+
+    expect(erro).toBeInstanceOf(ProvedorOidcIndisponivelError);
+    expect(erro.message).toBe("O provedor de identidade está indisponível ou é incompatível com a configuração.");
+    expect(erro.cause).toBeUndefined();
+  });
+
+  it("rejeita metadados sem issuer", async () => {
+    const { descobrir } = descobridorFalso({ ...METADADOS_VALIDOS, issuer: undefined } as unknown as client.ServerMetadata);
+
+    const erro = await falhaDe(criarProvedorOidc(CONFIGURACAO, { descobrir }).obterConfiguracao());
+
+    expect(erro).toBeInstanceOf(ProvedorOidcIndisponivelError);
+  });
+
+  it("aceita a descoberta real quando o issuer retornado é o configurado", async () => {
+    const { descobrir, urlsConsultadas } = descobridorReal(METADADOS_VALIDOS);
+
+    const configuracao = await criarProvedorOidc(CONFIGURACAO, { descobrir }).obterConfiguracao();
+
+    expect(urlsConsultadas).toEqual([`${ISSUER}/.well-known/openid-configuration`]);
+    expect(configuracao.serverMetadata().issuer).toBe(ISSUER);
+  });
+
+  it("rejeita issuer divergente quando a descoberta real recebe uma URL /.well-known/ direta", async () => {
+    const { descobrir, urlsConsultadas } = descobridorReal(METADADOS_VALIDOS);
+    const configuracaoWellKnown: ConfiguracaoProfissional = { ...CONFIGURACAO, issuer: URL_WELL_KNOWN };
+
+    const erro = await falhaDe(criarProvedorOidc(configuracaoWellKnown, { descobrir }).obterConfiguracao());
+
+    expect(urlsConsultadas).toEqual([URL_WELL_KNOWN]);
+    expect(erro).toBeInstanceOf(ProvedorOidcIndisponivelError);
+    expect(erro.cause).toBeUndefined();
+  });
+
+  it("não reutiliza o resultado rejeitado da variante /.well-known/", async () => {
+    const { descobrir, urlsConsultadas } = descobridorReal(METADADOS_VALIDOS);
+    const provedor = criarProvedorOidc({ ...CONFIGURACAO, issuer: URL_WELL_KNOWN }, { descobrir });
+
+    await falhaDe(provedor.obterConfiguracao());
+    await falhaDe(provedor.obterConfiguracao());
+
+    expect(urlsConsultadas).toHaveLength(2);
+  });
+});
+
+type ParDeChaves = { privada: KeyObject; jwk: JsonWebKey & { kid: string } };
+
+function gerarParRs256(): ParDeChaves {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  return { privada: privateKey, jwk: { ...publicKey.export({ format: "jwk" }), kid: "chave-ficticia", alg: "RS256", use: "sig" } };
+}
+
+function base64url(valor: object | Buffer): string {
+  const bytes = Buffer.isBuffer(valor) ? valor : Buffer.from(JSON.stringify(valor));
+  return bytes.toString("base64url");
+}
+
+function idTokenAssinado(privada: KeyObject, claims: Record<string, unknown>) {
+  const cabecalho = base64url({ alg: "RS256", typ: "JWT", kid: "chave-ficticia" });
+  const corpo = base64url(claims);
+  const assinatura = base64url(sign("sha256", Buffer.from(`${cabecalho}.${corpo}`), privada));
+  return { cabecalho, corpo, assinatura };
+}
+
+describe("verificação criptográfica da assinatura do ID token", () => {
+  const STATE = "state-ficticio";
+  const NONCE = "nonce-ficticio";
+  const VERIFICADOR = "verificador-ficticio-com-entropia-suficiente-para-o-teste";
+  const CALLBACK_RECEBIDO = new URL(`${CONFIGURACAO.urlCallback}?code=codigo-ficticio&state=${STATE}`);
+
+  function claimsValidas() {
+    const agora = Math.floor(Date.now() / 1000);
+    return { iss: ISSUER, sub: "usuario-ficticio", aud: CONFIGURACAO.clientId, exp: agora + 300, iat: agora, nonce: NONCE };
+  }
+
+  async function trocarCodigo(idToken: string, jwk: ParDeChaves["jwk"]) {
+    const { descobrir } = descobridorFalso();
+    const configuracao = await criarProvedorOidc(CONFIGURACAO, { descobrir }).obterConfiguracao();
+    const urlsConsultadas: string[] = [];
+    configuracao[client.customFetch] = async (url) => {
+      urlsConsultadas.push(url);
+      if (url === METADADOS_VALIDOS.token_endpoint) {
+        return Response.json({ access_token: "access-token-ficticio", token_type: "Bearer", expires_in: 300, id_token: idToken });
+      }
+      if (url === METADADOS_VALIDOS.jwks_uri) {
+        return Response.json({ keys: [jwk] });
+      }
+      return new Response(null, { status: 404 });
+    };
+    const resultado = await client.authorizationCodeGrant(configuracao, CALLBACK_RECEBIDO, {
+      pkceCodeVerifier: VERIFICADOR,
+      expectedState: STATE,
+      expectedNonce: NONCE,
+      idTokenExpected: true,
+    });
+    return { resultado, urlsConsultadas };
+  }
+
+  it("aceita ID token RS256 com assinatura válida, consultando o jwks_uri do issuer", async () => {
+    const { privada, jwk } = gerarParRs256();
+    const { cabecalho, corpo, assinatura } = idTokenAssinado(privada, claimsValidas());
+
+    const { resultado, urlsConsultadas } = await trocarCodigo(`${cabecalho}.${corpo}.${assinatura}`, jwk);
+
+    expect(resultado.claims()?.sub).toBe("usuario-ficticio");
+    expect(urlsConsultadas).toContain(METADADOS_VALIDOS.jwks_uri);
+  });
+
+  it("rejeita ID token cujo conteúdo foi adulterado após a assinatura", async () => {
+    const { privada, jwk } = gerarParRs256();
+    const original = idTokenAssinado(privada, claimsValidas());
+    const corpoAdulterado = base64url({ ...claimsValidas(), sub: "usuario-adulterado" });
+
+    await expect(trocarCodigo(`${original.cabecalho}.${corpoAdulterado}.${original.assinatura}`, jwk)).rejects.toBeInstanceOf(
+      client.ClientError,
+    );
+  });
+
+  it("rejeita ID token assinado por uma chave que não pertence ao issuer", async () => {
+    const legitima = gerarParRs256();
+    const intrusa = gerarParRs256();
+    const { cabecalho, corpo, assinatura } = idTokenAssinado(intrusa.privada, claimsValidas());
+
+    await expect(trocarCodigo(`${cabecalho}.${corpo}.${assinatura}`, legitima.jwk)).rejects.toBeInstanceOf(client.ClientError);
+  });
+});

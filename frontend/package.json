@@ -12,10 +12,12 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:http": "next build && vitest run --config vitest.http.config.mts"
   },
   "dependencies": {
     "next": "16.4.5",
+    "openid-client": "6.8.9",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
