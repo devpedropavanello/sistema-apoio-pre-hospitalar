@@ -1,6 +1,6 @@
 # Contrato HTTP do BFF profissional (Next.js)
 
-Este documento descreve o comportamento **efetivamente implementado** do BFF profissional no frontend Next.js (`frontend/`), nas etapas BFF-01.1 (infraestrutura OIDC e sessões), BFF-01.2 (login e sessão), BFF-01.3 (renovação de tokens e listagem de ocorrências), incluindo as correções da revisão BFF-01.3-R1, e BFF-01.4 (logout local e cancelamento de transações OIDC identificáveis), incluindo as correções da revisão BFF-01.4-R1 (respostas tardias de sessões encerradas e login com sessão vigente). As rotas, os códigos e os limites foram conferidos em `frontend/src/lib/autenticacao/`, `frontend/src/lib/ocorrencias/consulta-profissional-handler.ts`, `frontend/src/app/api/profissional/` e nos testes correspondentes. Quando houver diferença entre o planejamento e o código, vale o código.
+Este documento descreve o comportamento **efetivamente implementado** do BFF profissional no frontend Next.js (`frontend/`), nas etapas BFF-01.1 (infraestrutura OIDC e sessões), BFF-01.2 (login e sessão), BFF-01.3 (renovação de tokens e listagem de ocorrências), incluindo as correções da revisão BFF-01.3-R1, BFF-01.4 (logout local e cancelamento de transações OIDC identificáveis), incluindo as correções da revisão BFF-01.4-R1 (respostas tardias de sessões encerradas e login com sessão vigente), e BFF-01.5 (interface profissional mínima em `/profissional`, destino fixo do callback e representação HTML dos erros de navegação). As rotas, os códigos e os limites foram conferidos em `frontend/src/lib/autenticacao/`, `frontend/src/lib/ocorrencias/consulta-profissional-handler.ts`, `frontend/src/app/api/profissional/`, `frontend/src/app/profissional/`, `frontend/src/features/profissional/` e nos testes correspondentes. Quando houver diferença entre o planejamento e o código, vale o código.
 
 > **Escopo.** Protótipo **acadêmico**, para execução local, somente com **dados sintéticos**. O BFF **não** está homologado com o Keycloak real, **não** está em produção, e o client `pre-hospitalar-bff` permanece **desabilitado** no realm versionado. A autorização final continua sendo da API Spring Boot ([contrato HTTP das consultas](consulta-ocorrencias-http.md)).
 
@@ -13,24 +13,27 @@ Este documento descreve o comportamento **efetivamente implementado** do BFF pro
 5. [Erros da listagem](#5-erros-da-listagem)
 6. [Validade e tipo do token no callback](#6-validade-e-tipo-do-token-no-callback)
 7. [Logout local](#7-logout-local)
-8. [Testes e ordem de execução](#8-testes-e-ordem-de-execução)
-9. [Limitações](#9-limitações)
-10. [Pendências para homologação com Keycloak real](#10-pendências-para-homologação-com-keycloak-real)
+8. [Erros de navegação em HTML](#8-erros-de-navegação-em-html)
+9. [Interface profissional](#9-interface-profissional)
+10. [Testes e ordem de execução](#10-testes-e-ordem-de-execução)
+11. [Limitações](#11-limitações)
+12. [Pendências para homologação com Keycloak real](#12-pendências-para-homologação-com-keycloak-real)
 
 ## 1. Rotas
 
 | Método | Rota | Função |
 | --- | --- | --- |
 | `GET` | `/api/profissional/auth/csrf` | Com sessão profissional vigente, devolve o token CSRF **da sessão** (`200 {"csrfToken": "..."}`), sem cookie e sem contexto novo. Sem sessão vigente, cria (ou devolve) o contexto CSRF pré-login e o cookie de transação. |
-| `POST` | `/api/profissional/auth/login` | Valida `Origin` e o token CSRF (`X-CSRF-Token` ou campo `csrfToken` de formulário) e redireciona (`303`) ao provedor com PKCE `S256`, `state`, `nonce` e `acr_values`. Com sessão profissional vigente no navegador, responde `409 SESSAO_JA_AUTENTICADA` sem iniciar autenticação (seção 7). |
-| `GET` | `/api/profissional/auth/callback` | Troca o código no servidor, valida ID token (assinatura `RS256`, `iss`, `aud`, `nonce`, `acr >= 2`), cria a sessão opaca e redireciona (`303`) à raiz da origem pública. |
+| `POST` | `/api/profissional/auth/login` | Valida `Origin` e o token CSRF (`X-CSRF-Token` ou campo `csrfToken` de formulário) e redireciona (`303`) ao provedor com PKCE `S256`, `state`, `nonce` e `acr_values`. Com sessão profissional vigente no navegador, responde `409 SESSAO_JA_AUTENTICADA` sem iniciar autenticação (seção 7). Erros em HTML quando a navegação prefere `text/html` (seção 8). |
+| `GET` | `/api/profissional/auth/callback` | Troca o código no servidor, valida ID token (assinatura `RS256`, `iss`, `aud`, `nonce`, `acr >= 2`), cria a sessão opaca e redireciona (`303`) ao destino fixo `<BFF_PUBLIC_ORIGIN>/profissional` (até a BFF-01.4, à raiz da origem pública). Erros em HTML quando a navegação prefere `text/html` (seção 8). |
 | `GET` | `/api/profissional/auth/sessao` | `200 {"autenticado": true}` ou `401` (`SESSAO_AUSENTE`). |
 | `POST` | `/api/profissional/auth/logout` | Logout **local**: valida `Origin` e o token CSRF da sessão (`X-CSRF-Token`), invalida a sessão no servidor, cancela a transação OIDC identificável e responde `204` com os cookies expirados (seção 7). |
 | `GET` | `/api/profissional/ocorrencias` | Listagem paginada de ocorrências pelo BFF (seção 3). |
 
 - `HEAD` em `/csrf`, `/callback` e `/ocorrencias` responde `405` com `Allow: GET`, sem efeitos colaterais, sem ler a sessão e sem emitir cookie.
 - `GET` e `HEAD` em `/logout` respondem `405` com `Allow: POST`, sem corpo, sem ler a sessão e sem emitir cookie.
-- Todas as respostas JSON do BFF trazem `Cache-Control: no-store`, `Referrer-Policy: no-referrer` e `X-Content-Type-Options: nosniff`.
+- Todas as respostas JSON do BFF trazem `Cache-Control: no-store`, `Referrer-Policy: no-referrer` e `X-Content-Type-Options: nosniff`. As representações HTML de erro (seção 8) mantêm esses cabeçalhos.
+- O destino do callback é fixo e derivado somente de `BFF_PUBLIC_ORIGIN`, validada na configuração (HTTPS, sem caminho, query, fragmento ou credenciais). Não existem parâmetros `returnTo`/`next`, e `Host`, `X-Forwarded-Host` e parâmetros da URL do callback não influenciam o destino. A redirect URI OIDC registrada (`<BFF_PUBLIC_ORIGIN>/api/profissional/auth/callback`) não mudou.
 - O `POST /api/v1/ocorrencias` (BFF público do cidadão) permanece independente do OIDC, da sessão e das variáveis `BFF_OIDC_*`.
 
 ## 2. Sessão e cookies
@@ -229,7 +232,92 @@ Limites: a proteção cobre as respostas determinadas **depois** de uma operaç�
 - **Não** executa RP-Initiated Logout: não usa `end_session_endpoint`, `buildEndSessionUrl`, `id_token_hint` nem `post_logout_redirect_uri`, e não redireciona ao Keycloak. O ID token continua não armazenado.
 - A sessão SSO do Keycloak **pode permanecer ativa**; um novo login pode reaproveitá-la, sem novo desafio de senha ou de MFA.
 
-## 8. Testes e ordem de execução
+## 8. Erros de navegação em HTML
+
+Desde a BFF-01.5, os erros de `POST /api/profissional/auth/login` e `GET /api/profissional/auth/callback` têm uma representação HTML para navegações do navegador (formulário nativo de login e retorno do provedor). As demais rotas do BFF continuam somente JSON.
+
+**Negociação pelo cabeçalho `Accept`.** A resposta é HTML somente quando `text/html` aparece **explicitamente**, com qualidade válida e **estritamente maior** que a qualidade atribuída a `application/json` pela faixa mais específica que o abrange (`application/json`, `application/*` ou `*/*`). Em todos os demais casos, o JSON legado é preservado integralmente.
+
+| `Accept` | Formato |
+| --- | --- |
+| Navegação do Firefox (`text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8`) ou do Chromium | HTML |
+| `text/html`, `application/json;q=0.5, text/html`, `text/html, */*;q=0.1` | HTML |
+| Ausente, vazio, `application/json`, `*/*`, `text/*` | JSON |
+| `text/html;q=0`, empate (`application/json, text/html`), `text/html;q=0.5, */*`, `text/html;q=0.4, application/*;q=0.6` | JSON |
+| Qualidade inválida (`q=2`, `q=alta`, `q=`, `q=-1`), `q` sem valor (`text/html;q`), `q` repetido na mesma faixa (`text/html;q=0.8;q=1`, `text/html;q=alta;q=1`) ou tipo semelhante (`text/htmlx`) | JSON |
+
+Uma faixa com `q` inválido, sem valor ou repetido é descartada por inteiro: o `q` seguinte não a torna válida, ela não é lida como qualidade 1 e `text/html` não é inferido de `text/*` ou `*/*`. As demais faixas continuam sendo avaliadas de forma independente (`application/json;q, text/html` resulta em HTML).
+
+**Aspas e escapes.** Vírgula e ponto e vírgula separam faixas e parâmetros somente **fora** de valores entre aspas duplas; dentro delas, uma barra invertida escapa o caractere seguinte (`\"`, `\\`, `\,`). O conteúdo entre aspas nunca inicia uma faixa nem contribui com `q`: `application/xml;note="a,text/html,b";q=0.5` resulta em JSON, e `text/html;note="a;q=1";q=0.9, application/json;q=0.5` resulta em HTML com qualidade 0,9 para `text/html`. Se as aspas ficarem sem fechamento (inclusive por escape incompleto no fim), a posição das faixas seguintes é indeterminável: o cabeçalho inteiro é desconsiderado e o JSON é preservado. `q` entre aspas (`q="0.9"`) é inválido e descarta a faixa. Nenhum parâmetro do `Accept` é refletido na página HTML.
+
+**Garantias da representação HTML:**
+
+- Mesmo status e mesmo código de erro da resposta JSON; somente erros produzidos pelo próprio BFF são convertidos. Sucessos (`303`) nunca são convertidos, e erros não viram redirecionamentos.
+- Todos os `Set-Cookie` são preservados (inclusive múltiplos), assim como `Cache-Control: no-store`, `Referrer-Policy: no-referrer` e `X-Content-Type-Options: nosniff`. A invalidação de contextos, transações e sessões não muda: a conversão ocorre depois que o handler concluiu seus efeitos.
+- Documento estático e acessível (`lang="pt-BR"`, um `main`, título de nível 1), com a mensagem sanitizada da tabela de erros do BFF, o código (por exemplo, `TRANSACAO_INVALIDA`), o status e um link fixo para `/profissional`. Não reflete URL, `code`, `state`, `error`, `error_description`, mensagens do provedor nem parâmetros arbitrários.
+- Sem JavaScript. `Content-Security-Policy: default-src 'none'; style-src 'sha256-…'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` (o estilo inline é autorizado somente pelo hash; `img-src 'self'` permite o ícone do próprio site).
+- `Content-Type: text/html; charset=utf-8`. Não há `Vary: Accept`, porque as respostas são `no-store`.
+
+## 9. Interface profissional
+
+A página `/profissional` (BFF-01.5) é um Server Component de estrutura estática (título, aviso de protótipo acadêmico e link de retorno à área pública) com dois Client Components pequenos: `AreaProfissional` (sessão, login e logout) e `ListaOcorrencias` (listagem). O módulo `cliente-bff.ts` interpreta as respostas dos endpoints, sem React. Os tipos `ResumoOcorrenciaProfissional` e `PaginaOcorrenciasProfissional` foram extraídos para `lib/ocorrencias/tipos.ts` (sem `server-only`); toda a validação de resposta continua no BFF. Não há middleware de autenticação, biblioteca de estado, persistência local nem polling.
+
+### Estados de sessão
+
+| Resultado de `GET /auth/sessao` | Estado apresentado |
+| --- | --- |
+| `200 {"autenticado": true}` | Sessão ativa, com listagem e botão Sair |
+| `401` | Não autenticado, com o formulário de login |
+| `5xx`, falha de rede, tempo esgotado ou JSON incompatível | Indeterminado: não afirma que a sessão foi encerrada e oferece "Verificar novamente" |
+
+A sessão é revalidada ao recuperar foco ou visibilidade (eventos `focus`, `visibilitychange` e `pageshow` restaurado do cache), sem requisições duplicadas: uma verificação em andamento, ou um login ou logout em andamento, impede outra. Na revalidação, somente resultados definitivos alteram o estado (`401` oculta os dados; `200` apresenta a área autenticada); falhas de comunicação mantêm o estado atual.
+
+### Login por navegação nativa
+
+Ao acionar "Entrar": `GET /auth/csrf` (token mantido somente em memória) → `GET /auth/sessao` (com sessão vigente, apresenta a área autenticada e não inicia login) → preenchimento do campo oculto `csrfToken` → `HTMLFormElement.submit()` de um formulário `POST` `application/x-www-form-urlencoded` para `/api/profissional/auth/login`. O navegador envia `Origin` e cookies e segue o `303` ao provedor; nada disso é definido manualmente, e o POST de login não usa `fetch`. Acionamentos repetidos são ignorados. `409 LOGIN_EM_ANDAMENTO`, falhas ao obter o CSRF e sessão indeterminada são informados sem submeter. O BFF continua responsável por validar a sessão e recusar login duplicado (`409 SESSAO_JA_AUTENTICADA`).
+
+### Listagem e paginação
+
+- Usa somente `GET /api/profissional/ocorrencias?page=<n>&size=20`. Exibe somente `id` (UUID integral), `status` (valor técnico recebido) e `registradaEm` em UTC (`20/10/2026, 15:00:00 UTC`), preservando o ISO original em `<time datetime>`. Campos extras são descartados no cliente.
+- Tabela semântica com `caption` e cabeçalhos `scope="col"`, em região rolável focável; a ordem recebida é preservada, sem busca, filtros ou ordenação no cliente.
+- Página inicial `0`, tamanho fixo `20`, numeração apresentada a partir de 1 e controles Anterior, Próxima e Atualizar. Próxima respeita `totalPaginas` e o limite de deslocamento da API (`page * 20 <= 2147483647`). A legenda e o resumo descrevem sempre a página efetivamente exibida.
+- Conjunto vazio (`totalElementos = 0`): "Nenhuma ocorrência registrada." Página vazia além do total: mensagem própria com "Ir para a última página". Falhas nunca são apresentadas como listagem vazia.
+- O cliente confere que a página recebida corresponde à solicitada, com `size` 20, totais inteiros não negativos, no máximo 20 itens, UUID e `status` `RECEBIDA`; caso contrário, apresenta "resposta incompatível".
+
+| Resposta da listagem | Comportamento |
+| --- | --- |
+| `400` | Página inválida, com "Voltar à primeira página" |
+| `401` | Oculta os dados e apresenta a área não autenticada |
+| `403` | Sem permissão; a sessão é mantida |
+| `500` / `502` / `503` / `504` | Falha interna / comunicação ou resposta inválida / indisponibilidade / tempo esgotado; a sessão é mantida |
+| `503 PROVEDOR_INDISPONIVEL` | Consulta `GET /auth/sessao` uma única vez: `401` oculta os dados; `200` informa que a sessão continua ativa; falha informa que a sessão não pôde ser confirmada |
+| Falha de rede, JSON incompatível, tempo esgotado no cliente (20 s) | Mensagem específica; a sessão é mantida |
+
+### Logout local
+
+"Sair" bloqueia novos cliques, avança a geração local, cancela as consultas pendentes e oculta os resultados imediatamente; em seguida, obtém o CSRF da sessão (`GET /auth/csrf`) e envia `POST /auth/logout` sem corpo com `X-CSRF-Token`. O corpo de `204` não é lido.
+
+| Resultado | Comportamento |
+| --- | --- |
+| `204` | Logout local confirmado; permanece em `/profissional` e informa que a sessão no provedor de identidade pode continuar ativa |
+| `401` | Área não autenticada ("a sessão já não estava ativa") |
+| `403` | Consulta a sessão e, se ativa, restaura a área autenticada permitindo nova tentativa |
+| `500`, `503`, rede, tempo esgotado ou falha ao obter o CSRF | Não declara o logout concluído; consulta a sessão e informa o estado observado |
+| Falha da reconciliação | Estado indeterminado |
+
+O POST nunca é repetido automaticamente, cookies `HttpOnly` não são manipulados e o encerramento da sessão SSO do Keycloak não é prometido. Após mudanças de estado provocadas pelo usuário, o foco vai ao título do novo estado.
+
+### Respostas obsoletas
+
+- Cada consulta tem um identificador de requisição e um `AbortController`; a área mantém uma geração de sessão, avançada no logout e quando a sessão deixa de estar ativa. Resultados só alteram o estado se a requisição ainda for a vigente, se o sinal não tiver sido abortado e se a geração não tiver mudado. Na listagem, o resultado é aplicado em um único ponto, protegido, depois de `try/catch`; na área, cada continuação após `await` confere a geração e o sinal antes de alterar o estado, e o `finally` só libera a operação que ele próprio iniciou.
+- A espera é feita em corrida com o sinal de aborto, de modo que a substituição, a desmontagem e o tempo limite não dependem de o `fetch` respeitar o aborto. Abortar o `fetch` **não** garante cancelamento no servidor: uma consulta já autorizada pode terminar no BFF, mas seu resultado é descartado na interface.
+- A desmontagem aborta as operações pendentes. A listagem pertence à geração em que foi montada (`key`), então dados de uma geração anterior não são restaurados após o logout. A geração entregue à listagem é sempre a vigente: o cleanup dos efeitos (inclusive a desmontagem e remontagem simuladas do `StrictMode`) avança a geração e a propaga ao estado que alimenta a listagem, de modo que um `401` vigente é processado e um `401` de geração anterior é descartado.
+
+### Acessibilidade e responsividade
+
+Um único `main`, hierarquia `h1` → `h2`, regiões `role="status"` (polite) para estados e avisos e `role="alert"` para erros da listagem, `aria-busy` nos carregamentos, botões com nomes acessíveis (`aria-disabled` durante operações, preservando o foco), `:focus-visible` com contorno de 3 px, mensagens com rótulos textuais ("Erro.", "Atenção.", "Concluído."), além da cor, e cores dos temas claro e escuro alinhadas às do formulário público. Em telas de até 30 rem, a tabela reduz espaçamentos e fonte para caber em 320 px.
+
+## 10. Testes e ordem de execução
 
 Executar dentro de `frontend/`:
 
@@ -252,22 +340,28 @@ npm run test:http  # gera o build de produção e executa a suíte HTTP obrigat�
 - Testes da BFF-01.4-R1: `tests/autenticacao-resposta-tardia.test.ts` (refresh tardio com sucesso, `invalid_grant` e falha indeterminada; `401` tardio da API; expiração preservada na entrada), `tests/autenticacao-login-sessao-vigente.test.ts` (`409` com contexto válido por cabeçalho e formulário, contexto inválido, `Origin` divergente, sessão expirada, forjada, malformada e duplicada, sessão criada durante a descoberta, novo login após logout) e três cenários acrescentados a `tests/http/autenticacao-logout.test.ts` (refresh tardio e `401` tardio da API com o mesmo cookie jar aplicando os `Set-Cookie` na ordem de chegada, e `409` com contexto pré-login instalado tardiamente). As asserções da BFF-01.3/01.4 que exigiam cookie expirado nas respostas assíncronas foram ajustadas ao novo contrato, mantendo a verificação de que a sessão é invalidada no servidor e de que a requisição seguinte expira o cookie.
 - Verificação por mutação (BFF-01.4-R1, revertida após a execução): restaurar a expiração do cookie nas respostas assíncronas e remover a verificação de sessão vigente no `POST /login` fez falhar os três cenários HTTP acrescentados (e os testes unitários correspondentes).
 - Requisitos locais da suíte HTTP: Node.js, `openssl` no `PATH` e portas livres em loopback. Não usa Keycloak, serviços externos nem credenciais reais.
+- Resultado da execução da BFF-01.5: `npm run test` com 32 arquivos e **1206** testes aprovados; `npm run test:http` (com `next build`) com 4 arquivos e **32** testes aprovados; `lint` e `typecheck` sem erros; nenhum teste ignorado.
+- Testes da BFF-01.5: `tests/autenticacao-erros-html.test.ts` (negociação de `Accept`, HTML por código de erro, `Set-Cookie` múltiplos, CSP, confidencialidade, JSON legado, invalidação preservada), caso de destino fixo em `tests/autenticacao-callback.test.ts`, `tests/cliente-bff-profissional.test.ts` (interpretação dos endpoints, validação da página, tempo limite e aborto sem cooperação do `fetch`), `tests/pagina-profissional.test.tsx` (estrutura da página e página pública preservada), `tests/area-profissional.test.tsx` (estados de sessão, login nativo, listagem, paginação, erros, revalidação, logout e respostas obsoletas, inclusive em `StrictMode`) e `tests/http/interface-profissional.test.ts` (`GET /profissional`, página inicial e manifesto, login por formulário com callback para `/profissional`, listagem, logout, HTML e JSON dos erros, POST público e ausência de segredos). As asserções de destino do callback em `tests/http/autenticacao-logout.test.ts` e `tests/http/consulta-ocorrencias-concorrencia.test.ts` passaram a exigir `/profissional`.
+- Verificação por mutação (BFF-01.5, revertida após a execução): remover a conferência da requisição vigente na listagem, a conferência de geração na verificação de sessão, a corrida com o sinal de aborto, o bloqueio de revalidação duplicada, o aborto na desmontagem, o bloqueio de login duplicado ou o critério de desempate da negociação fez falhar testes específicos. Três proteções são redundantes por construção e não foram isoladas por testes: a conferência de geração no `401` da listagem e o avanço de geração no logout (a desmontagem da listagem já descarta seus resultados) e o bloqueio de clique duplo no Sair (o botão deixa de existir após o primeiro clique).
+- **Ensaio em navegador real (BFF-01.5)**, executado com ferramentas já instaladas e **sem** dependências novas: Firefox 159 headless controlado por WebDriver BiDi, com `acceptInsecureCerts=false`; HTTPS local em `https://localhost` por proxy na frente do `next start` de produção; CA temporária confiada somente por um perfil temporário do Firefox (`certutil`) e pelo processo Next (`NODE_EXTRA_CA_CERTS`); provedor OIDC sintético com endpoint de autorização navegável e API sintética com 25 ocorrências fictícias. Nos temas claro e escuro, foram comprovados: formulário nativo (`POST` `application/x-www-form-urlencoded` com `Origin` e `Accept: text/html`, `303`), autorização com PKCE `S256` e `acr_values=2`, callback `303` para `/profissional`, cookie `__Host-aph-sessao` `HttpOnly`, `Secure`, `SameSite=Lax` e `Path=/` (inacessível a `document.cookie`), listagem com três colunas e data UTC, paginação, logout `204` com cookies removidos e foco no título, recarga sem sessão, página HTML de erro do callback sem reflexão de parâmetros e com link funcional, página pública preservada, nenhum token, segredo ou assunto no documento, `localStorage`, `sessionStorage` e IndexedDB vazios, ausência de rolagem horizontal em 320 px e em 640 px (equivalente a 200% de zoom), tabela sem rolagem interna em 320 px, contraste mínimo medido de 6,39:1 (claro) e 8,52:1 (escuro) nos elementos verificados e nenhum erro no console. **Limitação:** as teclas sintetizadas pelo BiDi nesse ambiente não ativam nem um `<button>` nativo isolado e não acionam `:focus-visible`; por isso, a ativação foi feita por clique de ponteiro, e a ordem de foco por `Tab` foi comprovada, mas a ativação por teclado e o contorno de foco **não** foram comprovados em navegador. O ensaio não usa Keycloak e não constitui homologação.
 
-## 9. Limitações
+## 11. Limitações
 
 - **Armazenamento em memória**: sessões, transações e o controle de single-flight vivem no processo Node. Reiniciar o processo encerra todas as sessões. Exige **um único processo Node** (sem cluster, múltiplas réplicas ou serverless); com mais de um processo, a unicidade da renovação e o compare-and-swap **não** valem entre processos.
 - **Sem rate limiting operacional** no BFF; a capacidade é limitada apenas pelos limites de memória (100 sessões).
 - **Logout somente local**: sem revogação de tokens, sem RP-Initiated Logout e sem encerramento da sessão SSO do Keycloak (seção 7). O cancelamento de autenticações em andamento cobre apenas a transação identificada pelo cookie enviado no logout.
-- Sem consulta por ID, sem interface profissional nem painel.
+- Sem consulta por ID e sem painel de regulação, triagem, despacho ou atendimento. A interface profissional (seção 9) é mínima: login, listagem paginada e logout local.
+- A interface não tem paginação refletida na URL nem atualização automática; a revalidação ocorre apenas ao recuperar foco ou visibilidade.
 - O `401` da API invalida a sessão mesmo quando se refere a um token anterior já renovado (falha fechada, pode causar novo login desnecessário).
 - Depois de um encerramento assíncrono (refresh rejeitado ou indeterminado, `401` da API), o cookie inválido permanece no navegador até a próxima requisição, que responde `401` e o expira. Ele nunca autentica (seção 2).
-- A proteção contra respostas tardias não cobre respostas determinadas na entrada que sejam reordenadas pela rede depois de um novo login (seção 7).
+- A proteção contra respostas tardias não cobre respostas determinadas na entrada que sejam reordenadas pela rede depois de um novo login (seção 7). Na interface, respostas obsoletas são descartadas (seção 9), mas isso não impede que um `Set-Cookie` tardio do servidor seja aplicado pelo navegador.
 - O callback ainda classifica falhas `4xx` do endpoint de token como `401 AUTENTICACAO_REJEITADA` (comportamento da BFF-01.2, fora do escopo da R1).
 - Somente dados sintéticos e ambiente acadêmico; não há isolamento institucional na API.
 
-## 10. Pendências para homologação com Keycloak real
+## 12. Pendências para homologação com Keycloak real
 
-- **Login real com Keycloak não realizado** pelo BFF: os testes usam provedores OIDC sintéticos.
+- **Login real com Keycloak não realizado** pelo BFF nem pela interface `/profissional`: os testes e o ensaio de navegador usam provedores OIDC sintéticos.
+- Ativação dos controles por teclado (`Enter`/`Espaço`) e indicador `:focus-visible` não comprovados em navegador automatizado (seção 10); validar manualmente.
 - Habilitar o client `pre-hospitalar-bff` (hoje desabilitado) com redirect URI exata (`<BFF_PUBLIC_ORIGIN>/api/profissional/auth/callback`) e segredo fornecido externamente.
 - Confirmar `token_type`, `expires_in` e `refresh_expires_in` emitidos pelo Keycloak 26.8.1 e o comportamento de `refresh_expires_in: 0` (tokens offline).
 - Avaliar a política de rotação de refresh token no realm (`revokeRefreshToken` não está configurado no realm versionado) e os códigos de erro reais de refresh (`invalid_grant`, `invalid_client`, limitação de chamadas).

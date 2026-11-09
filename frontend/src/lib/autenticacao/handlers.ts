@@ -9,7 +9,9 @@ import { COOKIE_SESSAO, COOKIE_TRANSACAO, expirarCookie, lerCookie, serializarCo
 import { compararTokensCsrf, validarOrigem, validarRequisicaoCsrf } from "./csrf";
 import type { ProvedorOidc } from "./oidc";
 import {
+  preferenciaPorHtml,
   respostaErro,
+  respostaErroEmHtml,
   respostaJson,
   respostaRedirecionamento,
   respostaSemConteudo,
@@ -28,6 +30,7 @@ const CABECALHO_CSRF = "x-csrf-token";
 const CAMPO_CSRF = "csrfToken";
 const LIMITE_CORPO_LOGIN_BYTES = 4096;
 const NIVEL_NUMERICO = /^\d{1,9}$/;
+const CAMINHO_AREA_PROFISSIONAL = "/profissional";
 
 export type DependenciasAutenticacao = {
   obterConfiguracao: () => ConfiguracaoProfissional;
@@ -93,6 +96,13 @@ function protegido(handler: HandlerAutenticacao): HandlerAutenticacao {
     } catch {
       return respostaErro("ERRO_INTERNO");
     }
+  };
+}
+
+function navegavel(handler: HandlerAutenticacao): HandlerAutenticacao {
+  return async (request) => {
+    const resposta = await handler(request);
+    return preferenciaPorHtml(request.headers.get("accept")) ? respostaErroEmHtml(resposta) : resposta;
   };
 }
 
@@ -285,7 +295,7 @@ export function criarHandlersAutenticacaoProfissional(
         ...(tokens.refresh_token ? { refreshToken: tokens.refresh_token } : {}),
         ...(refreshTokenExpiraEm === undefined ? {} : { refreshTokenExpiraEm }),
       });
-      return respostaRedirecionamento(`${configuracao.origemPublica}/`, [
+      return respostaRedirecionamento(`${configuracao.origemPublica}${CAMINHO_AREA_PROFISSIONAL}`, [
         serializarCookie(COOKIE_SESSAO, sessao.identificador, DURACAO_ABSOLUTA_SESSAO_MS / 1000),
         ...limpeza,
       ]);
@@ -353,8 +363,8 @@ export function criarHandlersAutenticacaoProfissional(
 
   return {
     csrf: protegido(csrf),
-    login: protegido(login),
-    callback: protegido(callback),
+    login: navegavel(protegido(login)),
+    callback: navegavel(protegido(callback)),
     sessao: protegido(sessao),
     logout: protegido(logout),
   };

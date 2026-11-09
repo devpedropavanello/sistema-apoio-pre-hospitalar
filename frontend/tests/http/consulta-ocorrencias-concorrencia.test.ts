@@ -62,7 +62,7 @@ async function autenticar(base: string, oidc: ProvedorOidcHttps): Promise<string
     headers: { cookie: cookieDe(login, COOKIE_TRANSACAO) },
   });
   expect(callback.status).toBe(303);
-  expect(callback.headers.get("location")).toBe(`${ORIGEM_PUBLICA}/`);
+  expect(callback.headers.get("location")).toBe(`${ORIGEM_PUBLICA}/profissional`);
   return cookieDe(callback, COOKIE_SESSAO);
 }
 

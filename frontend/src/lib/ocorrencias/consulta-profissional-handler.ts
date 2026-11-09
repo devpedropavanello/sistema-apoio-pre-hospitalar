@@ -6,6 +6,7 @@ import { respostaErro, respostaJson } from "../autenticacao/respostas";
 import type { ServicoSessoes } from "../autenticacao/sessao";
 import { CorpoIlegivelError, lerTextoLimitado } from "./leitura-limitada";
 import { UUID, ehInstanteValido, resolverDestino } from "./registro-handler";
+import type { PaginaOcorrenciasProfissional, ResumoOcorrenciaProfissional } from "./tipos";
 
 const LIMITE_CORPO_BYTES = 64 * 1024;
 const PARAMETROS_PAGINACAO = ["page", "size"] as const;
@@ -40,15 +41,9 @@ const ERROS: Record<CodigoErroConsulta, { status: number; mensagem: string }> = 
 
 const MENSAGEM_PAGINACAO_INVALIDA = "Os parâmetros de paginação são inválidos.";
 
-type ResumoOcorrencia = { id: string; status: "RECEBIDA"; registradaEm: string };
+type ResumoOcorrencia = ResumoOcorrenciaProfissional;
 
-type PaginaOcorrencias = {
-  itens: ResumoOcorrencia[];
-  page: number;
-  size: number;
-  totalElementos: number;
-  totalPaginas: number;
-};
+type PaginaOcorrencias = PaginaOcorrenciasProfissional;
 
 export type DependenciasConsultaProfissional = {
   servico: ServicoSessoes;
