@@ -1,0 +1,127 @@
+# Ambiente descartável da INT-01: Compose INDEPENDENTE, nunca combinado com
+# compose.yaml nem com compose.oidc.yaml. Uso, convenções e barreiras em
+# docs/validacao-integrada-int-01.md.
+#
+# Sempre informe --env-file com o arquivo da execução (modelo em
+# infra/int01/.env.example). Todas as variáveis usam o prefixo INT01_ e são
+# obrigatórias: o infra/.env da aplicação nunca preenche nenhuma delas.
+# Não há volumes persistentes, redes externas nem nomes globais fixos.
+
+name: ${INT01_PROJETO:?Defina INT01_PROJETO com um nome exclusivo desta execução}
+
+services:
+  app-postgres:
+    image: postgres:17.11
+    environment:
+      POSTGRES_DB: ${INT01_APP_DB_NAME:?Defina INT01_APP_DB_NAME}
+      POSTGRES_USER: ${INT01_APP_DB_USER:?Defina INT01_APP_DB_USER}
+      POSTGRES_PASSWORD: ${INT01_APP_DB_PASSWORD:?Defina INT01_APP_DB_PASSWORD}
+    ports:
+      - "127.0.0.1::5432"
+    volumes:
+      - type: tmpfs
+        target: /var/lib/postgresql/data
+        tmpfs:
+          size: 268435456
+          mode: 0700
+    networks:
+      - app
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  identity-postgres:
+    image: postgres:17.11
+    environment:
+      POSTGRES_DB: ${INT01_IDENTITY_DB_NAME:?Defina INT01_IDENTITY_DB_NAME}
+      POSTGRES_USER: ${INT01_IDENTITY_DB_USER:?Defina INT01_IDENTITY_DB_USER}
+      POSTGRES_PASSWORD: ${INT01_IDENTITY_DB_PASSWORD:?Defina INT01_IDENTITY_DB_PASSWORD}
+    volumes:
+      - type: tmpfs
+        target: /var/lib/postgresql/data
+        tmpfs:
+          size: 268435456
+          mode: 0700
+    networks:
+      - identity
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.1
+    command:
+      - start
+      - --import-realm
+      - --http-enabled=false
+      - --https-certificate-file=/opt/keycloak/conf/tls/keycloak.pem
+      - --https-certificate-key-file=/opt/keycloak/conf/tls/keycloak-key.pem
+    depends_on:
+      identity-postgres:
+        condition: service_healthy
+    environment:
+      KC_DB: postgres
+      KC_DB_URL_HOST: identity-postgres
+      KC_DB_URL_PORT: "5432"
+      KC_DB_URL_DATABASE: ${INT01_IDENTITY_DB_NAME:?Defina INT01_IDENTITY_DB_NAME}
+      KC_DB_USERNAME: ${INT01_IDENTITY_DB_USER:?Defina INT01_IDENTITY_DB_USER}
+      KC_DB_PASSWORD: ${INT01_IDENTITY_DB_PASSWORD:?Defina INT01_IDENTITY_DB_PASSWORD}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${INT01_KEYCLOAK_ADMIN_USERNAME:?Defina INT01_KEYCLOAK_ADMIN_USERNAME}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${INT01_KEYCLOAK_ADMIN_PASSWORD:?Defina INT01_KEYCLOAK_ADMIN_PASSWORD}
+      KC_HOSTNAME: https://${INT01_KEYCLOAK_HOSTNAME:?Defina INT01_KEYCLOAK_HOSTNAME}:${INT01_KEYCLOAK_HTTPS_PORT:?Defina INT01_KEYCLOAK_HTTPS_PORT}
+      KC_HTTP_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${INT01_KEYCLOAK_HTTPS_PORT:?Defina INT01_KEYCLOAK_HTTPS_PORT}:8443"
+    volumes:
+      - type: bind
+        source: ./keycloak/pre-hospitalar-realm.json
+        target: /opt/keycloak/data/import/pre-hospitalar-realm.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${INT01_KEYCLOAK_TLS_DIR:?Defina INT01_KEYCLOAK_TLS_DIR}
+        target: /opt/keycloak/conf/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - identity
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+networks:
+  app: {}
+  identity: {}
