@@ -1,6 +1,14 @@
-# Validação integrada INT-01 — INT-01.1: preparação do ambiente isolado
+# Validação integrada INT-01
 
-> **Escopo desta etapa.** Somente a **preparação estática** da infraestrutura. **Nenhum serviço foi iniciado**, nenhum container, rede ou volume Docker foi criado, nenhuma migration foi executada e nenhum certificado foi gerado. Este documento **não** declara TLS funcional, login realizado, Keycloak operacional nem persistência comprovada. Toda a validação futura usará **somente dados sintéticos**.
+## Estado por etapa
+
+| Etapa | Escopo | Situação | Registro |
+| --- | --- | --- | --- |
+| INT-01.1 | Preparação estática do ambiente isolado | Concluída; registro histórico preservado | Seções 1 a 12 |
+| INT-01.2 | Ambiente descartável real, TLS, Keycloak, client e contas sintéticas, proxy HTTPS (etapas A, B, C, C2 e D) | Concluída no escopo planejado; sem login real, sem MFA e sem fluxo com API ou Next.js | [Seção 13](#13-validação-operacional-da-int-012-etapas-a-a-d) |
+| INT-01.3 | Primeiro fluxo completo com API, Flyway, Next.js, navegador e autenticação real | Pendente | [Seção 13.13](#1313-pendências-e-condições-de-entrada-da-int-013) |
+
+> **Escopo da INT-01.1 (registro histórico preservado).** As seções 1 a 12 descrevem o estado ao final da INT-01.1 e não foram reescritas, **com uma única exceção normativa**: as barreiras 2 a 7 da [seção 9](#9-barreiras-antes-de-iniciar-a-api-e-o-flyway) foram revisadas na INT-01.2-DOC-FIX (identidade do PostgreSQL), com a mudança registrada na própria seção. O que ali consta como pendente, não iniciado ou não verificado é reconciliado com a INT-01.2 na [seção 13.14](#1314-reconciliação-com-as-pendências-da-int-011). Somente a **preparação estática** da infraestrutura. **Nenhum serviço foi iniciado**, nenhum container, rede ou volume Docker foi criado, nenhuma migration foi executada e nenhum certificado foi gerado. Este documento **não** declara TLS funcional, login realizado, Keycloak operacional nem persistência comprovada. Toda a validação futura usará **somente dados sintéticos**.
 
 ## Sumário
 
@@ -16,6 +24,22 @@
 10. [Validação estática](#10-validação-estática)
 11. [Pendências para a INT-01.2](#11-pendências-para-a-int-012)
 12. [Limitações ainda não verificadas](#12-limitações-ainda-não-verificadas)
+13. [Validação operacional da INT-01.2 (etapas A a D)](#13-validação-operacional-da-int-012-etapas-a-a-d)
+    - [13.1 Identificação da execução e versões](#131-identificação-da-execução-e-versões)
+    - [13.2 Matriz de etapas](#132-matriz-de-etapas)
+    - [13.3 Ambiente descartável e recursos criados](#133-ambiente-descartável-e-recursos-criados)
+    - [13.4 Isolamento e preservação dos recursos anteriores](#134-isolamento-e-preservação-dos-recursos-anteriores)
+    - [13.5 Certificados e TLS](#135-certificados-e-tls)
+    - [13.6 PostgreSQL descartáveis (etapa B)](#136-postgresql-descartáveis-etapa-b)
+    - [13.7 Keycloak (etapa C)](#137-keycloak-etapa-c)
+    - [13.8 Client e contas sintéticas (etapa C2)](#138-client-e-contas-sintéticas-etapa-c2)
+    - [13.9 Testes negativos de segurança](#139-testes-negativos-de-segurança)
+    - [13.10 Proxy HTTPS (etapa D)](#1310-proxy-https-etapa-d)
+    - [13.11 Testes não realizados](#1311-testes-não-realizados)
+    - [13.12 Limitações](#1312-limitações)
+    - [13.13 Pendências e condições de entrada da INT-01.3](#1313-pendências-e-condições-de-entrada-da-int-013)
+    - [13.14 Reconciliação com as pendências da INT-01.1](#1314-reconciliação-com-as-pendências-da-int-011)
+    - [13.15 Lacunas de evidência e segurança do registro](#1315-lacunas-de-evidência-e-segurança-do-registro)
 
 ## 1. Objetivo acadêmico
 
@@ -163,19 +187,22 @@ Não se exigem labels de container nas redes. Para as redes, a identificação �
 
 **Configuração efetiva (verificada nos arquivos).** `backend/src/main/resources/application.yaml` lê `spring.datasource.url|username|password` de `${DB_URL}`, `${DB_USERNAME}` e `${DB_PASSWORD}` **sem valor padrão**, e `spring.flyway.enabled: true` sem URL própria (o Flyway usa o datasource). Não existe `application-*.yaml` em `src/main`, nem `config/`, `.properties` ou `.env` em `backend/`; os arquivos em `src/test/resources/config` não fazem parte da execução normal. Sem `DB_URL`, a API **não** inicia. A proteção de Testcontainers de `src/test` **não** se aplica à execução normal.
 
-**Barreiras obrigatórias na INT-01.2, antes de executar a API (qualquer falha encerra o procedimento):**
+> **Revisão normativa (INT-01.2-DOC-FIX).** Na redação da INT-01.1, a barreira 2 exigia que o nome do banco tivesse o prefixo `int01_`. A INT-01.2 criou bancos com o padrão `prehosp_int01_<app|idp>_<sufixo da execução>` (13.6), o que descumpria a regra literal. A regra de prefixo foi **substituída** por igualdade com o nome exato configurado, e as barreiras 3, 4 e 6 foram detalhadas e a nova barreira 6 (repetição imediata) foi acrescentada. Como a API e o Flyway não foram iniciados na INT-01.2, as barreiras passam a valer para a INT-01.3. Os nomes dos bancos e os arquivos operacionais **não** foram alterados. A identidade do banco **nunca** é validada por busca de substring ou de prefixo: um nome parecido não prova que se trata do banco descartável.
+
+**Barreiras obrigatórias na INT-01.3, antes de executar a API (qualquer divergência encerra o procedimento, sem correção automática):**
 
 1. **Ambiente limpo:** executar a API com `env -i` e somente as variáveis necessárias (`PATH`, `JAVA_HOME`, `DB_*`, `OIDC_*`, `SERVER_*`). Confirmar a ausência de `SPRING_*` (`SPRING_DATASOURCE_*`, `SPRING_FLYWAY_*`, `SPRING_PROFILES_ACTIVE`, `SPRING_CONFIG_*`), `JAVA_TOOL_OPTIONS` e `JDK_JAVA_OPTIONS` herdados.
-2. **`DB_URL` exclusivo do descartável:** `jdbc:postgresql://127.0.0.1:<porta>/<INT01_APP_DB_NAME>`, com a porta obtida de `docker compose port app-postgres 5432`. A porta não pode ser 5432, 5433 nem 55000, e o nome do banco deve ter o prefixo `int01_` e diferir de `pre_hospitalar`.
-3. **Inspeção do container** (`docker inspect`, somente leitura): o label `com.docker.compose.project` é igual a `INT01_PROJETO`; as montagens do container contêm **apenas** `tmpfs` em `/var/lib/postgresql/data` (nenhum `volume` ou `bind`); a publicação é `127.0.0.1` com a porta usada em `DB_URL`; `docker volume ls` não ganhou volumes.
-4. **Identidade independente do banco, por TCP, antes da API.** Abrir uma conexão SQL **distinta da API** com um cliente do host (`psql`), usando exatamente o mesmo endereço e a mesma porta publicada que irão no `DB_URL` (`host=127.0.0.1 port=<porta de docker compose port app-postgres 5432>`), com `PGOPTIONS='-c default_transaction_read_only=on'`; a senha só pode ir por `PGPASSWORD` no processo do cliente ou por arquivo temporário `0600` (nunca em argumento). Conferir:
+2. **`DB_URL` exclusivo do descartável:** `jdbc:postgresql://127.0.0.1:<porta>/<INT01_APP_DB_NAME>`, com a porta obtida de `docker compose port app-postgres 5432`. A porta não pode ser 5432, 5433 nem 55000. O nome do banco no `DB_URL` deve ser **exatamente igual** (comparação de igualdade de texto, não de prefixo nem de substring) ao valor de `INT01_APP_DB_NAME` do arquivo de ambiente da execução descartável, e igual ao `POSTGRES_DB` do container e ao `current_database()` obtido na barreira 4. O nome deve diferir de `pre_hospitalar`. O padrão `prehosp_int01_app_<sufixo da execução>`, efetivamente usado na INT-01.2, serve apenas como verificação de coerência do nome; ele **não** comprova a identidade do banco, que depende das barreiras 3 e 4.
+3. **Inspeção do container** (`docker inspect`, somente leitura), confirmando **projeto, serviço, container, labels e mapeamento TCP**: o label `com.docker.compose.project` é igual a `INT01_PROJETO`; o label `com.docker.compose.service` é `app-postgres`; o label `com.docker.compose.project.config_files` aponta somente para `infra/compose.int01.yaml` deste repositório; o nome e o ID completo do container são exatamente os registrados para esta execução e coincidem com o resultado de `docker compose ... ps` do mesmo projeto, e não existe outro container com esse serviço e esse projeto; as montagens do container contêm **apenas** `tmpfs` em `/var/lib/postgresql/data` (nenhum `volume` ou `bind`); a publicação `5432/tcp` é `127.0.0.1` com a `HostPort` usada em `DB_URL`; `docker volume ls` não ganhou volumes.
+4. **Identidade independente do banco, por TCP, antes da API.** Abrir uma conexão SQL **distinta da API** com um cliente do host (`psql` ou uma sonda JDBC independente da API, como a da INT-01.2-B), usando exatamente o mesmo endereço e a mesma porta publicada que irão no `DB_URL` (`host=127.0.0.1 port=<porta de docker compose port app-postgres 5432>`), com `PGOPTIONS='-c default_transaction_read_only=on'`; a senha só pode ir por `PGPASSWORD` no processo do cliente ou por arquivo temporário `0600` (nunca em argumento). Conferir:
    - `current_database()` = `INT01_APP_DB_NAME` e `current_user` = `INT01_APP_DB_USER`;
-   - identificação do cluster: `SELECT system_identifier FROM pg_control_system()` pela conexão TCP **deve ser igual** ao obtido, no mesmo instante, por `docker compose ... exec app-postgres psql` (soquete local do container deste projeto); diferença interrompe o procedimento;
+   - identificação do cluster: `SELECT system_identifier FROM pg_control_system()` pela conexão TCP do host (`psql` ou JDBC) **deve ser igual** ao obtido, no mesmo instante, por `docker compose ... exec app-postgres psql` (soquete local do container deste projeto, identificado na barreira 3); diferença interrompe o procedimento e nada é iniciado;
    - `current_setting('data_directory')` = `/var/lib/postgresql/data`, `to_regclass('public.flyway_schema_history')` nulo (banco vazio) e `stat -f -c %T /var/lib/postgresql/data` (por `exec`) igual a `tmpfs`;
    - metadados do container (somente leitura, com `docker inspect --format`; **nunca** imprimir `.Config.Env`, que contém a senha): `POSTGRES_DB` e `POSTGRES_USER` lidos por filtro de template devem coincidir com `current_database()` e `current_user`; labels `com.docker.compose.project` (= `INT01_PROJETO`), `com.docker.compose.service` (= `app-postgres`) e `com.docker.compose.project.config_files`; `.Mounts` somente com `tmpfs` em `/var/lib/postgresql/data` (nenhum `volume` ou `bind`); `.NetworkSettings.Ports["5432/tcp"]` com `HostIp` `127.0.0.1` e a `HostPort` usada no `DB_URL`; `docker volume ls` sem volumes novos.
    - `inet_server_port()` informa a porta **de escuta do PostgreSQL**, normalmente a interna `5432`, e **não** a porta publicada dinâmica do host; portanto não se exige igualdade entre os dois valores. A correspondência entre a porta publicada e o container é provada pela comparação do identificador do cluster e pelo `docker inspect`.
 5. **Listener e processo da API.** `ss -ltn` confirma a escuta em `127.0.0.1:<porta de DB_URL>` e que a `5432` continua do `sfimoveis`. O dono do listener pode não ser identificável no Docker Desktop; ele **não** substitui a prova do item 4. A API é iniciada com `env -i` e lista fixa de variáveis (item 1) e com argumentos controlados: apenas o comando do Maven Wrapper definido para a execução, **sem** `--spring.*`, `-Dspring.*` nem arquivos de configuração externos.
-6. Somente então iniciar a API pelo Maven Wrapper; o Flyway rodará exclusivamente nesse banco.
+6. **Repetição imediata antes da API e do Flyway.** As verificações das barreiras 2, 3, 4 e 5 (nome exato do banco, projeto, serviço, container, labels e mapeamento TCP, identificador do cluster por TCP e no container, `tmpfs`, ausência de volumes e listener) devem ser **repetidas imediatamente antes** de iniciar a API, na mesma sessão e com a mesma porta, ainda que já tenham sido executadas antes (inclusive na INT-01.2-B). Resultados anteriores não substituem a repetição, porque o ambiente pode ter sido recriado e a porta dinâmica pode ter mudado. Qualquer divergência, em qualquer item, **interrompe o procedimento**: a API e o Flyway não são iniciados, nada é corrigido automaticamente e o operador investiga manualmente.
+7. Somente então iniciar a API pelo Maven Wrapper; o Flyway rodará exclusivamente nesse banco.
 
 ## 10. Validação estática
 
@@ -234,6 +261,8 @@ Estado do Docker **antes e depois** idêntico: mesmos três containers, três vo
 
 ## 11. Pendências para a INT-01.2
 
+> *Registro histórico da INT-01.1. Situação após a INT-01.2: [seção 13.14](#1314-reconciliação-com-as-pendências-da-int-011).*
+
 - Escolher e confirmar livres as portas; gerar CA, certificados e truststores temporários (seção 6) em caminho compartilhado com o Docker.
 - Subir somente o `identity-postgres` e o Keycloak e verificar: TLS, issuer, JWKS e SANs; `KC_HOSTNAME` com porta; leitura da chave pelo usuário do container; importação do realm; readiness (seção 5) e comportamento da porta 9000.
 - Habilitar o client `pre-hospitalar-bff` **somente no Keycloak descartável** (redirect URI exata, segredo sintético), criar contas sintéticas, papéis e TOTP, sem alterar o realm versionado.
@@ -241,6 +270,8 @@ Estado do Docker **antes e depois** idêntico: mesmos três containers, três vo
 - Executar o fluxo completo do navegador e as verificações de persistência; encerrar e comprovar a limpeza pelo procedimento "Antes de encerrar" da seção 8 (conferência de containers e redes, `down` sem `-v` e sem `--remove-orphans`, e listagens por label vazias).
 
 ## 12. Limitações ainda não verificadas
+
+> *Registro histórico da INT-01.1. Situação após a INT-01.2: [seção 13.14](#1314-reconciliação-com-as-pendências-da-int-011).*
 
 Tudo abaixo foi **inferido ou não testado**, pois nenhum serviço foi iniciado:
 
@@ -252,3 +283,318 @@ Tudo abaixo foi **inferido ou não testado**, pois nenhum serviço foi iniciado:
 - O proxy `proxy-https.mjs` (apenas sintaxe verificada). Testes funcionais **pendentes** para a INT-01.2 (exigem iniciar servidores): tempo limite com origem lenta, cancelamento quando o cliente desconecta, origem que fecha no meio do corpo, preservação de métodos, corpo, caminho, query, `Host`, `Location` e `Set-Cookie`, e recusa de destinos diferentes do loopback fixo.
 - Digests das imagens não fixados; `restart` desativado (um reinício do Docker Desktop descarta os bancos `tmpfs`, o que é o comportamento desejado).
 - O `.env.example` e este documento não substituem uma auditoria independente.
+
+## 13. Validação operacional da INT-01.2 (etapas A a D)
+
+> **Escopo e leitura.** A INT-01.2 criou e operou o ambiente descartável real (dois PostgreSQL e um Keycloak), validou TLS, discovery e JWKS, configurou o client profissional e duas contas sintéticas **somente no Keycloak descartável** e testou funcionalmente o proxy HTTPS com uma origem sintética. **Não** comprovou login real pelo BFF, MFA, emissão ou validação de tokens, autorização `401`/`403`, Flyway, API Java, Next.js nem o fluxo cidadão → central. Todos os dados são sintéticos; nada aqui indica integração com SAMU, SUS ou adequação à LGPD ou a produção.
+>
+> **Base documental.** Esta seção foi redigida a partir de relatórios e evidências sanitizados do diretório da execução, que fica **fora do Git**. Os testes **não foram reexecutados** para esta documentação, e os arquivos com senhas, segredos, tokens, TOTP ou chaves privadas **não foram consultados**.
+>
+> **Situação da evidência.** *Evidenciado*: há saída ou relatório sanitizado consultado. *Reportado*: afirmado em manifesto, em relatório ou pelo executor da etapa, sem a saída bruta ou o artefato auditável correspondente; **não** é evidência independente, mas também **não** equivale a "não realizado". *Não realizado*: sem execução ou sem registro.
+
+### 13.1 Identificação da execução e versões
+
+| Item | Valor |
+| --- | --- |
+| Identificador da execução | `int01-20261110t123210z-46fabe15` (também é o nome do projeto Compose) |
+| Branch e HEAD | `feat/int-01-2-validacao-operacional` e `84adcad` |
+| Diretório da execução | `~/.cache/prehosp-int01/<identificador>`, fora do repositório, com permissão `0700`; contém CA, chaves, truststore e arquivos de ambiente, e **nada disso entra no Git** |
+| Linha do tempo (UTC, 10/11/2026) | A: 12:32; B: bancos iniciados às 13:24:39; C: Keycloak iniciado às 13:44:13 e pronto às 13:44:52; C2: aproximadamente 13:57 a 13:58 (horário dos arquivos de evidência); D: execuções de 14:13:58 a 14:14:38 e de 14:15:08 a 14:15:47 |
+| PostgreSQL | imagem `postgres:17.11` (PostgreSQL 17.11, Debian 17.11-1.pgdg13+2) |
+| Keycloak | imagem `quay.io/keycloak/keycloak:26.8.1` (Quarkus 3.40.1); ID local da imagem `sha256:3f3c5f8e03c6…`; digest de registro **não** fixado |
+| Node.js | v22.23.1 (harness e proxy) |
+| Hostnames | `identidade-46fabe15.int01.localhost` (Keycloak) e `painel-46fabe15.int01.localhost` (painel) |
+| Portas | Keycloak HTTPS 18443; proxy HTTPS 19443; origem sintética do harness 19081; banco da aplicação 40349 (dinâmica, somente `127.0.0.1`); reservadas e não utilizadas: Next.js 13000 e API 18081 |
+| Issuer | `https://identidade-46fabe15.int01.localhost:18443/realms/pre-hospitalar` |
+| Redirect URI do client | `https://painel-46fabe15.int01.localhost:19443/api/profissional/auth/callback` |
+
+### 13.2 Matriz de etapas
+
+| Etapa | Escopo | Resultado | Situação da evidência |
+| --- | --- | --- | --- |
+| A | Configuração e certificados temporários | CA descartável, dois certificados de servidor e truststore PKCS12; validações de OpenSSL, de x509 no Node, do truststore e do Compose estático aprovadas (seção 13.5) | **Reportado** (manifesto da execução, gerado na etapa A; seu `servicos_iniciados: false` reflete apenas aquele instante). O TLS do Keycloak foi depois **evidenciado** na etapa C |
+| B | PostgreSQL descartáveis | Dois containers criados, iniciados e `healthy`; identidade do banco da aplicação confirmada por TCP (seção 13.6) | **Evidenciado** |
+| C | Keycloak real, TLS, discovery e JWKS | Realm importado; TLS estrito aprovado; discovery e JWKS coerentes com o issuer (seções 13.5 e 13.7) | **Evidenciado** |
+| C2 | Client OIDC e contas sintéticas | Client habilitado e endurecido somente no Keycloak descartável; duas contas criadas (seção 13.8). Testes negativos de protocolo OIDC relatados pelo executor (seção 13.9) | **Evidenciado** (relatório sanitizado) para a configuração; **Reportado**, sem artefato auditável, para os testes negativos |
+| D | Testes funcionais do proxy HTTPS | 40 cenários aprovados e 0 falhas na segunda execução; a primeira teve 37 aprovados e 3 falhas do harness; S13 com ressalva de cobertura (seção 13.10) | **Evidenciado** (relatório e resultados das duas execuções) |
+
+### 13.3 Ambiente descartável e recursos criados
+
+A estratégia é a da [seção 2](#2-estratégia-de-isolamento): Compose independente (`infra/compose.int01.yaml`), projeto exclusivo por execução, bancos em `tmpfs`, publicações somente em `127.0.0.1` e montagens somente leitura. Recursos criados **exclusivamente** para a INT-01:
+
+| Tipo | Nome | ID (12 caracteres) | Observação |
+| --- | --- | --- | --- |
+| Rede | `int01-20261110t123210z-46fabe15_identity` | `54324e13b4dc` | Contém somente `identity-postgres` e `keycloak` |
+| Rede | `int01-20261110t123210z-46fabe15_app` | `e2e89d530c7b` | Contém somente `app-postgres` |
+| Container | `int01-20261110t123210z-46fabe15-identity-postgres-1` | `462e9c9ffedf` | `postgres:17.11`; sem porta publicada |
+| Container | `int01-20261110t123210z-46fabe15-app-postgres-1` | `46a4eefb7832` | `postgres:17.11`; `127.0.0.1:40349` → 5432 |
+| Container | `int01-20261110t123210z-46fabe15-keycloak-1` | `475636f5bfcf` | `keycloak:26.8.1`; `127.0.0.1:18443` → 8443 |
+| Volumes | nenhum | — | Volumes com o label do projeto: 0; a lista de volumes é idêntica à anterior à INT-01.2 |
+| Processos temporários | harness e proxy HTTPS (etapa D) | — | Encerrados por `SIGTERM` ao final de cada execução; limpeza comprovada pelo cenário N14 da execução final |
+
+Estado ao final da etapa D: os três containers e as duas redes **continuam em execução, de propósito**, para a INT-01.3. Estado de saúde registrado após a etapa D: `app-postgres` e `identity-postgres` `healthy`; `keycloak` em execução, **sem healthcheck configurado** (o Docker não informa estado de saúde para ele), e não `healthy`. A configuração do Keycloak não foi alterada para criar um healthcheck. Nenhuma limpeza foi executada; o procedimento "Antes de encerrar" da [seção 8](#8-proteção-dos-recursos-anteriores) **não foi exercitado**.
+
+### 13.4 Isolamento e preservação dos recursos anteriores
+
+Os recursos anteriores foram comparados em seis momentos: antes da etapa B, no fim da B, após o Keycloak, na linha de base da C2 (somente listagem) e antes e depois da D. Em todos os registros, estado, contagem de reinícios, instante de início (quando registrado), redes e volumes ficaram **idênticos**.
+
+| Recurso anterior | ID | Estado observado em todos os momentos |
+| --- | --- | --- |
+| `prehosp-a42-wkzyobiv-postgres-1` | `1fd887ed3005` | Parado; iniciado em 04/11/2026; sem volume; reinícios 0 |
+| `pre-hospitalar-postgres-1` | `5479f7c8468f` | Parado; iniciado em 05/11/2026; volume `pre-hospitalar_postgres_data`; reinícios 0 |
+| `sfimoveis-postgres-1` | `11e0b00072a5` | Ativo e `healthy`; iniciado em 10/11/2026 às 11:08:47 UTC; `127.0.0.1:5432` mantida; reinícios 0 |
+| Volumes anteriores | — | `fded3d74ddd9…`, `pre-hospitalar_postgres_data` e `sfimoveis_postgres-data`, inalterados |
+| Redes anteriores | — | `pre-hospitalar_default`, `prehosp-a42-wkzyobiv_default` e `sfimoveis_default`, inalteradas, além de `bridge`, `host` e `none` |
+
+Evidências complementares de isolamento:
+
+- **Portas.** Nenhuma porta proibida (5432, 5433, 8080, 55000) foi usada pelo ambiente. O listener `8080` de outro processo Java permaneceu nos instantâneos de antes e depois da etapa D.
+- **Segregação de redes.** A rede `identity` contém só `identity-postgres` e `keycloak`; a `app` contém só `app-postgres`. O Keycloak conecta apenas ao `identity-postgres` (conexões originadas no IP do Keycloak) e o `app-postgres` não tem tabelas do Keycloak nem conexões dele.
+- **Labels do Keycloak.** `com.docker.compose.project` igual ao identificador da execução, serviço `keycloak` e `config_files` apontando somente para `infra/compose.int01.yaml` deste repositório.
+- **Realm versionado.** O `sha256` de `infra/keycloak/pre-hospitalar-realm.json`, registrado antes da C2 (`65ef2240…d584`), é igual ao do arquivo atual do repositório.
+- **Proxy.** O `sha256` de `infra/int01/proxy-https.mjs` (`3b535495…f3fe`) é o mesmo antes e depois de cada execução da etapa D e igual ao do arquivo atual: o proxy **não foi modificado**.
+- **Docker na etapa D.** As listagens de containers, estados, redes e volumes de antes e de depois da etapa D são idênticas.
+- **Não atribuído.** Um listener `127.0.0.1:39037` aparece no instantâneo posterior à etapa D e não no anterior. Nenhuma evidência o associa a processo (não é a porta do proxy nem a da origem sintética) e ele não existia na verificação feita ao redigir esta seção. Registrado como lacuna (13.15).
+
+### 13.5 Certificados e TLS
+
+**Certificados temporários (etapa A, reportado).** Todos com validade curta e emitidos pela CA descartável, cuja chave não está entre as montagens do Keycloak (somente o realm versionado e o diretório TLS).
+
+| Certificado | `notBefore` | `notAfter` |
+| --- | --- | --- |
+| CA descartável | 10/11/2026 12:32:10 GMT | 17/11/2026 12:32:10 GMT |
+| Servidor do Keycloak | 10/11/2026 12:32:10 GMT | **15/11/2026 12:32:10 GMT** |
+| Servidor do painel (proxy) | 10/11/2026 12:32:10 GMT | **15/11/2026 12:32:10 GMT** |
+
+Validações reportadas no manifesto: OpenSSL (cadeia, `serverAuth`, hostname exato, IP `127.0.0.1` e `::1`, SAN exato, `CA:FALSE`, rejeição de hostname errado), x509 no Node (`checkHost`, `checkIP`, emissor e assinatura, sem rede), truststore PKCS12 (uma `trustedCertEntry` com fingerprint igual ao da CA) e `infra/int01/validar-estatico.sh` sem falhas.
+
+**TLS do Keycloak (etapa C, evidenciado).**
+
+| Verificação | Resultado |
+| --- | --- |
+| `openssl s_client` estrito (cadeia, hostname e IP) | Conexão estabelecida; `Verification: OK`; nome verificado igual ao hostname do Keycloak; TLSv1.3 com `TLS_AES_256_GCM_SHA384`; assinatura ECDSA P-256 com SHA-256; certificado com `O=TCC INT-01 descartavel` |
+| `curl --cacert` no discovery e no JWKS | `200` nos dois, com verificação TLS bem-sucedida |
+| Sem a CA | Falha de verificação (emissor local não encontrado) |
+| Hostname fora dos SANs | Falha de verificação (nenhum nome alternativo corresponde) |
+| HTTP puro na porta 18443 | Sem resposta HTTP (resposta vazia) |
+
+A versão do TLS vem do `openssl`: a variável `ssl_version` não existe no `--write-out` do `curl` instalado (falha de ferramenta, sem efeito no resultado).
+
+**TLS do proxy (etapa D, evidenciado).** Ver 13.10: certificado válido com CA confiável (TLSv1.3, fingerprint conferido), conexão por nome e por IP, e rejeição de CA não confiável, de CA alheia e de hostname incompatível, sem requisição chegar à origem.
+
+### 13.6 PostgreSQL descartáveis (etapa B)
+
+| Verificação | Resultado | Situação |
+| --- | --- | --- |
+| Criação e início | Duas redes e dois containers criados e iniciados | Evidenciado |
+| Saúde | Ambos `healthy`, sem reinícios e sem OOM | Evidenciado |
+| Publicação | `app-postgres` em `127.0.0.1:40349` → 5432; `identity-postgres` somente em `5432/tcp` interno | Evidenciado |
+| Volumes | Nenhum volume nomeado ou anônimo criado (volumes com o label do projeto: 0; lista de volumes inalterada) | Evidenciado |
+| `tmpfs` em `/var/lib/postgresql/data` | O entrypoint concluiu com o conjunto reduzido de capacidades (containers `healthy`) e a ausência de volume é compatível com o `tmpfs`; **a inspeção direta da montagem não consta nas evidências sanitizadas** | Parcial |
+| Nomes dos bancos | `prehosp_int01_app_46fabe15` e `prehosp_int01_idp_46fabe15`, distintos de `pre_hospitalar` | Evidenciado |
+| Banco da identidade | Mesmo identificador de cluster na etapa B e na C (o Keycloak escreveu nele, sem trocá-lo); distinto do cluster da aplicação | Evidenciado |
+| Banco da aplicação | Vazio: `flyway_schema_history` ausente, 0 relações em esquemas de usuário e 0 tabelas em `public` | Evidenciado |
+
+**Identidade TCP do banco da aplicação (comprovada).** Uma sonda JDBC independente da API (`SondaIdentidade.java`, no diretório da execução) conectou por TCP em `127.0.0.1`, host exigido pelo próprio código, em sessão somente leitura (`default_transaction_read_only=on`, `transaction_read_only=on`). O resultado foi comparado com a referência registrada a partir do container:
+
+| Campo | Referência do container | Sonda por TCP | Resultado |
+| --- | --- | --- | --- |
+| Banco | `prehosp_int01_app_46fabe15` | igual | Igual |
+| Usuário | usuário sintético da aplicação | igual | Igual |
+| Identificador do cluster (`system_identifier`) | `7706533175604465703` | `7706533175604465703` | Igual |
+| Diretório de dados | `/var/lib/postgresql/data` | igual | Igual |
+| `flyway_schema_history` | ausente | ausente | Igual |
+
+O identificador do cluster da identidade (`7706533175670497319`) é diferente do da aplicação.
+
+Divergências em relação ao procedimento da [seção 9](#9-barreiras-antes-de-iniciar-a-api-e-o-flyway), item 4: a prova usou JDBC e não `psql`; **não constam** nas evidências sanitizadas a porta efetivamente usada pela sonda (a única publicada era a 40349), `stat -f` com o tipo `tmpfs`, a inspeção do container (`POSTGRES_DB`, `POSTGRES_USER`, labels dos bancos e `.Mounts`) e a identificação do dono do listener. Esses itens devem ser repetidos na INT-01.3 antes de iniciar a API.
+
+**Inconsistência reconciliada (INT-01.2-DOC-FIX).** A redação original da barreira 2 da seção 9 exigia o prefixo `int01_` no nome do banco, enquanto os nomes efetivos usam `prehosp_int01_`. A intenção (nome exclusivo e distinto de `pre_hospitalar`) foi atendida, mas a regra escrita não foi cumprida literalmente. A **regra foi corrigida** na seção 9: o padrão efetivo desta execução é reconhecido, e a validação exige igualdade com o nome exato configurado (`INT01_APP_DB_NAME`), confirmação de projeto, serviço, container, labels e mapeamento TCP, comparação do identificador do cluster entre a conexão por TCP e o container, inspeção de `tmpfs` e ausência de volumes, e **repetição de tudo isso imediatamente antes de iniciar a API e o Flyway**, com interrupção diante de qualquer divergência. Os nomes dos bancos e os arquivos operacionais não foram alterados. Esta correção é **documental**: nenhuma dessas verificações foi reexecutada para a reconciliação, e a evidência desta execução continua sendo a descrita acima (com as lacunas do parágrafo anterior).
+
+### 13.7 Keycloak (etapa C)
+
+| Verificação | Resultado | Situação |
+| --- | --- | --- |
+| Container | Criado e iniciado depois de o `identity-postgres` ficar `healthy`; usuário 1000, `privileged=false`, `cap_drop: ALL`, sem `cap_add`, `no-new-privileges`, política de reinício `no`, IPC privado; no processo, `CapEff` zerado e `NoNewPrivs=1` | Evidenciado |
+| Comando | `start --import-realm --http-enabled=false` com certificado e chave montados | Evidenciado |
+| Publicação | Somente `127.0.0.1:18443` → 8443; **nenhum** listener na porta 9000 e nenhuma porta HTTP; as portas do JGroups (7800 e 57800) escutam só dentro da rede interna | Evidenciado |
+| Montagens | Realm versionado e diretório TLS, ambos `RW=false`; escrita no diretório TLS recusada (sistema de arquivos somente leitura) e no diretório do import recusada por permissão; chave legível pelo usuário 1000 (modo `0600`), sem exibir o conteúdo | Evidenciado |
+| Inicialização | Esquema criado por Liquibase no `identity-postgres`; realm `master` inicializado; importação com estratégia `IGNORE_EXISTING`; realm `pre-hospitalar` importado com sucesso; servidor iniciado em 24,567 s escutando HTTPS em 8443; administrador temporário de bootstrap criado (credenciais não registradas) | Evidenciado |
+| Logs | Três avisos `WARN` (funcionalidades descontinuadas `identity-brokering-api:v1` e `twitter-broker:v1`, registradas duas vezes, e a opção `shouldAttachRoute` do sticky session); nenhum `ERROR` nem `FATAL` | Evidenciado |
+| Estado do realm | Realms `master` e `pre-hospitalar` presentes no banco (indicador de habilitação `t`); client `pre-hospitalar-bff` **desabilitado** logo após a importação, como no arquivo versionado | Evidenciado |
+| Discovery | `200`; `issuer` igual ao esperado; todos os endpoints anunciados no host e na porta configurados; 0 URLs `http://`; `jwks_uri` igual a issuer + `/protocol/openid-connect/certs`; PKCE `plain` e `S256` anunciados | Evidenciado |
+| JWKS | `200`; duas chaves RSA, `RS256` (`use=sig`) e `RSA-OAEP` (`use=enc`), com `x5c` e **sem** material privado | Evidenciado |
+| Prontidão | O Keycloak não tem healthcheck no Compose; a prontidão foi verificada por requisição externa ao discovery (`200`), como previsto na [seção 5](#5-keycloak) | Evidenciado |
+
+O relatório de C registra `algs_do_jwks_dentro_do_discovery: false`. Conferindo os metadados públicos, `RS256` consta na lista de algoritmos de assinatura do `id_token` e `RSA-OAEP` na lista de criptografia: o `false` vem de a verificação comparar as duas chaves contra a lista de assinatura, e não indica divergência.
+
+### 13.8 Client e contas sintéticas (etapa C2)
+
+Configuração sanitizada, aplicada **somente** no Keycloak descartável:
+
+| Item | Valor |
+| --- | --- |
+| Client | `pre-hospitalar-bff`, habilitado e confidencial; o segredo é sintético e fica fora do Git |
+| Fluxos | `standardFlow` ativo; implicit, direct grants e service accounts **desativados** |
+| PKCE | `S256` |
+| `fullScopeAllowed` | `false` |
+| ACR mínimo | `minimum.acr.value=2`; nenhum mapper de `acr` |
+| Redirect URI e web origin | Exatos, **sem curingas** |
+| Post-logout redirect URIs | Vazio (o `+` herdado da importação foi esvaziado) |
+| Mappers | Mapper de audience preservado; configuração esperada da API: audiência `pre-hospitalar-api` e `azp` `pre-hospitalar-bff` |
+| Conta `central-46fabe15` | Papel de negócio `CENTRAL` |
+| Conta `semacesso-46fabe15` | Sem papéis de negócio (alvo previsto do teste de `403`) |
+| Credenciais | Senhas e segredo do client existem apenas no arquivo de ambiente sintético da execução, modo `0600`, **fora do Git** |
+| TOTP | **Não matriculado**; a matrícula ocorrerá no primeiro login (fluxo `browser-mfa`) |
+| Realm versionado | Sem alteração (13.4) |
+
+Os dados do Keycloak vivem em `tmpfs`: se o `identity-postgres` for parado ou recriado, o client e as contas se perdem, e uma nova importação recria o client desabilitado.
+
+O relatório da C2 registra expressamente: **login real, tokens e `401`/`403` não foram testados**.
+
+### 13.9 Testes negativos de segurança
+
+**TLS (evidenciado).** Keycloak: sem CA, hostname fora dos SANs e HTTP puro falham (13.5). Proxy: CA não confiável, CA alheia, hostnames incompatíveis, HTTP em texto puro e requisições com `Content-Length` e `Transfer-Encoding` conflitantes são recusados antes de alcançar a origem (13.10).
+
+**OIDC de protocolo (reportado pelo executor da C2, sem artefato auditável).** O executor da etapa C2 **reportou** os resultados abaixo para requisições de autorização e de token contra o client `pre-hospitalar-bff` do Keycloak descartável:
+
+| Teste negativo | Resultado reportado |
+| --- | --- |
+| PKCE ausente | Rejeitado |
+| PKCE `plain` | Rejeitado |
+| `redirect_uri` divergente | HTTP 400 |
+| Implicit Flow | Rejeitado |
+| Client secret incorreto | Rejeitado |
+| Password Grant e Client Credentials | Rejeitados |
+
+**Classificação da evidência.** Esses resultados são **reportados**, e **não** constituem evidência independente: nem o relatório sanitizado da C2, nem o manifesto, nem os demais arquivos sanitizados consultados contêm as requisições, as respostas ou os códigos de erro correspondentes. Esta documentação **não afirma que os testes não foram realizados**; afirma que **não há artefato auditável** que os comprove, e essa é uma **lacuna documental** preservada (13.15). Nada foi inferido nem reconstruído além do que o executor reportou. Os dados reportados não detalham os motivos de cada rejeição, e não se registra código de resposta além do HTTP 400 do `redirect_uri` divergente.
+
+**Não registrados** nem reportados, e portanto sem resultado afirmado:
+
+- ausência ou divergência de `state` e `nonce`;
+- recusa, pela API, de token com `iss`, `aud`, `azp` ou `acr` incorretos, expirado ou reaproveitado;
+- qualquer comportamento com **tokens reais**, MFA e autorização `401`/`403`, que dependem do login real e permanecem **pendentes**.
+
+O discovery (`discovery.json` sanitizado) anuncia, para o servidor em geral, `plain` entre os métodos de PKCE (13.7) e os `grant_types` implicit, password e client credentials; a configuração do client desativa esses fluxos (13.8), e a recusa por parte do servidor consta apenas do relato acima. Os testes entram nas pendências da INT-01.3 (13.13): obter registro auditável dessas recusas e validar tokens reais, MFA e autorização.
+
+### 13.10 Proxy HTTPS (etapa D)
+
+O proxy `infra/int01/proxy-https.mjs` foi exercitado por um harness Node com **origem sintética em processo** (porta 19081) e certificado do painel (porta 19443), sem Next.js. Cenários de timeout usaram os 30 s reais do proxy.
+
+| Execução | Início e fim (UTC) | PASS | FAIL | INFO |
+| --- | --- | --- | --- | --- |
+| 1 | 14:13:58 a 14:14:38 | 37 | 3 | 4 |
+| 2 (final) | 14:15:08 a 14:15:47 | **40** | **0** | 4 |
+
+**Três falhas do harness na primeira execução.** O `sha256` do proxy é o mesmo nas duas execuções: nenhuma falha exigiu mudança no proxy, e a versão do harness da primeira execução **não foi preservada** (somente a final).
+
+| Teste | Sintoma na execução 1 | Causa | Resultado na execução 2 |
+| --- | --- | --- | --- |
+| S01 | Exceção `Cannot read properties of null (reading 'name')` | Leitura da cifra negociada (`getCipher()`) devolveu nulo; falha na leitura do atributo TLS pelo harness, inferida pela mensagem de erro | Aprovado: `authorized=true`, TLSv1.3, `TLS_AES_256_GCM_SHA384`, fingerprint do painel conferido, status `200` |
+| N14 | Exceção `Command failed: pgrep -P <pid>` | O `pgrep -P` retorna código 1 quando não há processos-filho, que é o resultado esperado; o harness final trata o código 1 como "sem filhos" (conferido no código) | Aprovado: encerrado por `SIGTERM`, PID inexistente, sem filhos, portas 19443 e 19081 sem `LISTEN` nem `ESTAB` |
+| S13 | 2 ocorrências na varredura de segredos nas evidências (9 arquivos, 26 valores procurados) | **Reportada pelo executor, não comprovada**: o executor atribuiu a falha à classificação indevida do `RUN_ID` como segredo. Os registros sanitizados consultados informam apenas as contagens (2 ocorrências, 9 arquivos, 26 valores); **não indicam qual valor ou arquivo gerou as ocorrências**, de modo que a ocorrência exata não está documentalmente comprovada | Aprovado: 0 ocorrências (11 arquivos, 16 valores procurados) |
+
+**Reconciliação S13 (INT-01.2-DOC-FIX).** Execução 1: 37 aprovados e três falhas do harness (S01, N14 e S13); execução 2: 40 aprovados e nenhuma falha. Os **conjuntos verificados foram diferentes** (26 valores em 9 arquivos na execução 1; 16 valores em 11 arquivos na execução 2) e a mudança não está documentada. Por isso **não se declara equivalência de cobertura** entre as duas execuções: o PASS de S13 na execução 2 vale somente para o conjunto de 16 valores e 11 arquivos então varridos, e não prova que as 2 ocorrências da execução 1 eram falsos positivos nem que o conjunto da execução 2 cobre o da execução 1. A causa atribuída (classificação indevida do `RUN_ID` como segredo) é um relato do executor, sem artefato que a demonstre. **Pendência:** realizar, antes de publicar as evidências finais da INT-01.3, uma varredura **reproduzível e sanitizada** (conjunto de arquivos e de valores explícito e registrado, saída sem os valores procurados). Essa varredura **não foi executada** nesta documentação (13.13 e 13.15).
+
+**Cenários aprovados na execução final** (agrupados):
+
+| Grupo | IDs | O que foi verificado |
+| --- | --- | --- |
+| Inicialização | S11, S12 | Porta inválida (12 casos) e certificado ou chave ausente, inexistente ou incompatível impedem a inicialização, sem listener e sem PEM no erro |
+| TLS e fronteira | S01 a S06, S08 | Certificado válido com CA confiável; conexão por nome (`*.localhost`) e por IP; CA não confiável, CA alheia e hostname incompatível rejeitados sem chegar à origem; HTTP em texto puro sem resposta |
+| Superfície de rede | S09, S10, S10b | Listener somente em `127.0.0.1` (`127.0.0.2` e `::1` recusam); URL absoluta, `//host`, `CONNECT`, `Upgrade` e cabeçalhos arbitrários não desviam o destino fixo; `Content-Length` com `Transfer-Encoding` rejeitado antes da origem |
+| Encaminhamento | F01 a F13 | Método, path, query, codificação e parâmetros repetidos preservados byte a byte; corpos de 1 MiB, chunked, vazio e de resposta de 2 MiB íntegros (SHA-256); `HEAD`; `Host` original; `X-Forwarded-Proto` igual a `https` (inclusive sobrescrevendo `http`); `X-Forwarded-Host` e `X-Forwarded-For` do cliente removidos; status, `Location` e múltiplos `Set-Cookie` (inclusive `Expires` com vírgula) preservados |
+| Falhas da origem | N01, N01b, N02 | Origem indisponível: `502` sanitizado (inclusive com o proxy em uso); origem inativa antes dos headers: `504` aos 30,014 s |
+| Interrupções | N03, N04, N10 | Resposta cortada, chunked sem terminador e origem silenciosa após corpo parcial: conexão encerrada, sem segunda resposta nem `504` anexado |
+| Cancelamento | N05, N06, N07 | Cliente que desconecta no upload, aguardando a origem ou no download cancela o trabalho na origem |
+| Tempo limite por inatividade | N08, N09 | Download e upload com atividade contínua por mais de 34 s não são encerrados |
+| Limpeza e sigilo | N12, N13, N14, S13 | Sem conexões pendentes após ociosidade; proxy sem saída em `stdout` e `stderr` (nenhum log de cabeçalhos, cookies ou corpos); encerramento limpo por `SIGTERM`; varredura de segredos nas evidências sem ocorrências **no conjunto da execução 2, com ressalva de cobertura** (ver "Reconciliação S13" abaixo) |
+
+**Observações informativas (não são falhas).**
+
+| ID | Observação | Consequência |
+| --- | --- | --- |
+| S11b | O parser de porta usa `Number()`: formas como `0x4A3B`, `1e4` e ` 19443 ` seriam aceitas (análise de código; não executado para não abrir portas não autorizadas) | Risco baixo, pois a porta é definida pelo operador; **não corrigido** nesta etapa |
+| F14 | Cabeçalhos hop-by-hop são repassados nos dois sentidos (`Connection: keep-alive` e `Keep-Alive: timeout=5` ao cliente) | Informativo |
+| F15 | Cabeçalhos de proxy arbitrários do cliente (`Forwarded`, `X-Real-IP`, `X-Forwarded-Port`) chegam à origem | O proxy só remove `X-Forwarded-Host` e `X-Forwarded-For` e define `X-Forwarded-Proto`; exige inspeção da fronteira de confiança antes da integração com o Next.js |
+| S07 | TLS 1.1 não pôde ser exercitado: o cliente local o recusou (`ERR_SSL_NO_PROTOCOLS_AVAILABLE`) | Evidência parcial; a versão mínima aceita pelo proxy **não foi comprovada** |
+| S02 | `*.localhost` resolveu para `::1` e `127.0.0.1`; o proxy escuta só em IPv4 e o Node concluiu pelo fallback | Fallback comprovado no Node; Java e Firefox **não verificados** |
+
+### 13.11 Testes não realizados
+
+- Login real pelo BFF (Authorization Code com PKCE, callback, cookies de sessão em HTTPS), MFA e matrícula de TOTP.
+- Emissão e validação de tokens, autorização `401`/`403`, renovação de sessão e logout.
+- Validação com **tokens reais**, MFA e autorização `401`/`403` (acima). Os testes negativos de protocolo OIDC foram **reportados** como executados na C2, mas **não têm artefato auditável** (13.9); a lacuna documental permanece.
+- Flyway e migrations; inicialização da API Java; uso real do banco da aplicação.
+- Next.js e o proxy HTTPS com o Next.js real; navegador com perfil temporário.
+- Fluxo completo PWA do cidadão → BFF público → API → PostgreSQL → BFF profissional → `/profissional`, persistência e correlação de UUIDs.
+- Conexão da JVM da API ao Keycloak com o truststore temporário (o truststore só foi validado por listagem, de forma reportada).
+- Resolução de `*.localhost` por Java e Firefox; versão mínima de TLS do proxy.
+- Healthcheck interno do Keycloak e encerramento e limpeza do ambiente.
+
+### 13.12 Limitações
+
+- Os certificados temporários **expiram em 15/11/2026** (a CA, em 17/11/2026); depois disso, TLS, truststore e login deixam de funcionar e o ambiente precisa ser recriado.
+- O client e as duas contas existem **apenas** no Keycloak descartável, em `tmpfs`; o realm versionado continua sem usuários e com o client desabilitado.
+- O logout do BFF é **local**: invalida a sessão no servidor e não consulta o Keycloak (ver [contrato](contratos/bff-profissional-http.md)); a sessão no provedor de identidade não é encerrada por ele.
+- O proxy ainda **não foi exercitado com o Next.js real**; os resultados valem para a origem sintética.
+- O banco da aplicação **ainda não recebeu a migration** (sem `flyway_schema_history` e sem tabelas).
+- O fluxo completo cidadão → central **ainda não foi executado**.
+- Os cabeçalhos encaminhados pelo proxy (13.10, F15) exigem inspeção da fronteira de confiança antes da integração com o Next.js.
+- MFA e login real pelo BFF **ainda não foram comprovados**.
+- Imagens sem digest fixado; `restart` desativado, de modo que um reinício do Docker descarta os bancos `tmpfs` (comportamento desejado, mas apaga o client e as contas).
+- Este documento não substitui uma auditoria independente.
+
+### 13.13 Pendências e condições de entrada da INT-01.3
+
+**Condições de entrada (verificar antes de iniciar):**
+
+1. Os três containers e as duas redes do identificador `int01-20261110t123210z-46fabe15` seguem ativos (`app-postgres` e `identity-postgres` com saúde `healthy`; `keycloak` em execução, **sem healthcheck configurado**, portanto sem estado de saúde), ou o ambiente é recriado e as etapas B, C e C2 são repetidas. A prontidão do Keycloak é conferida por requisição externa ao discovery (13.7).
+2. Os certificados estão dentro da validade (até 15/11/2026 12:32:10 GMT).
+3. As portas 13000 (Next.js), 18081 (API), 19443 (proxy) e 18443 (Keycloak) estão livres ou ocupadas somente pelo ambiente; o listener `39037` foi esclarecido.
+4. As barreiras da seção 9, na redação revisada (igualdade com o nome exato do banco, em vez do prefixo `int01_`), foram executadas em `env -i` e **repetidas imediatamente antes de iniciar a API e o Flyway** (barreira 6), incluindo os itens ausentes das evidências (13.6); qualquer divergência interrompe a INT-01.3.
+5. A fronteira de confiança dos cabeçalhos encaminhados pelo proxy foi inspecionada contra o Next.js e o BFF, com decisão registrada sobre removê-los ou ignorá-los.
+
+**Verificações objetivas da INT-01.3:**
+
+- Flyway executado **somente** no banco descartável, a partir do estado vazio documentado em 13.6.
+- API com validação real do issuer, do JWKS e do truststore temporário.
+- Next.js atrás do proxy, com `NODE_EXTRA_CA_CERTS` restrito ao processo.
+- Login real pelo BFF: Authorization Code com PKCE, matrícula de TOTP e MFA para `central-46fabe15`, `acr` mínimo, callback e atributos dos cookies.
+- **Autenticação efetiva e autorização**: `401` sem sessão ou token, `403` para `semacesso-46fabe15` e acesso permitido para o papel `CENTRAL`.
+- **Migrations**: criação do esquema e contagens pós-Flyway.
+- **Correlação de UUIDs** ao longo do fluxo cidadão → API → banco → `/profissional`.
+- Testes negativos de protocolo OIDC (13.9): obter registro auditável (reexecução ou captura sanitizada) das recusas reportadas na C2, e validar com tokens reais, MFA e autorização; logout local.
+- Varredura de segredos **reproduzível e sanitizada** sobre as evidências, com conjunto de arquivos e de valores definido e registrado, **antes de publicar as evidências finais da INT-01.3** (13.10 e 13.15). Não foi executada nesta documentação.
+- Encerramento pelo procedimento "Antes de encerrar" da seção 8 e remoção do diretório da execução (chaves e segredos).
+
+### 13.14 Reconciliação com as pendências da INT-01.1
+
+| Pendência ou limitação da INT-01.1 | Situação após a INT-01.2 |
+| --- | --- |
+| Portas, CA, certificados e truststores temporários | Cumprido (reportado); TLS do Keycloak evidenciado |
+| Subir `identity-postgres` e Keycloak; verificar TLS, issuer, JWKS e SANs | Cumprido e evidenciado |
+| `KC_HOSTNAME` com porta e leitura da chave pelo usuário do container | Cumprido; issuer correto e chave legível pelo usuário 1000 |
+| Importação do realm e `start` (não `start-dev`) | Cumprido; realm importado e servidor iniciado em 24,567 s |
+| Prontidão e porta 9000 | Sem listener na 9000; prontidão por discovery externo; sem healthcheck interno |
+| Habilitar o client e criar contas sintéticas | Cumprido, sem TOTP; papéis `CENTRAL` e sem papéis |
+| Subir `app-postgres` e executar barreiras da seção 9 | Banco subido; identidade por TCP comprovada por sonda JDBC; barreiras completas, API, Flyway e Next.js **adiados** à INT-01.3 |
+| `tmpfs` com modo `0700` e `chown` com capacidades reduzidas; ausência de volume anônimo | Containers `healthy` e nenhum volume criado; montagem não inspecionada diretamente |
+| Resolução de `*.localhost` e fallback IPv6 para IPv4 | Comprovado no Node; Java e Firefox pendentes |
+| Testes funcionais do proxy (timeout, cancelamento, corte no meio do corpo, preservação de método, corpo, path, query, `Host`, `Location`, `Set-Cookie`, recusa de outros destinos) | Cumprido: 40 aprovados e 0 falhas |
+| Fluxo completo no navegador, persistência e limpeza | **Pendente** (INT-01.3) |
+| Digests das imagens não fixados | Mantido; ID local da imagem do Keycloak registrado |
+| Caminhos de bind e permissão da chave | Bind em `~/.cache` funcionou e a chave foi lida pelo usuário 1000 |
+
+### 13.15 Lacunas de evidência e segurança do registro
+
+**Lacunas.**
+
+1. Etapa A: só o manifesto; a saída bruta das validações de certificados e do truststore não foi sanitizada.
+2. Banco da aplicação: sem registro da montagem `tmpfs`, dos labels e da porta efetiva da sonda (13.6).
+3. Testes negativos de protocolo OIDC: resultados **reportados** pelo executor da C2 (PKCE ausente e `plain`, `redirect_uri` divergente, Implicit Flow, client secret incorreto, Password Grant e Client Credentials), **sem artefato auditável**; não são evidência independente (13.9).
+4. S13: as 2 ocorrências da execução 1 foram atribuídas pelo executor à classificação indevida do `RUN_ID` como segredo, causa **não comprovada**; os conjuntos varridos nas duas execuções foram diferentes (26 valores e 9 arquivos; 16 valores e 11 arquivos), sem equivalência de cobertura declarada; o harness da execução 1 não foi preservado, nem a diferença que corrigiu S01. Pendente: varredura reproduzível e sanitizada antes de publicar as evidências finais da INT-01.3 (13.10).
+5. Listener `127.0.0.1:39037` posterior à etapa D, sem atribuição (13.4).
+6. Algumas consultas ao banco do Keycloak têm saída sem rótulo ou falharam por ambiguidade de coluna e foram repetidas; só se registram os resultados que a saída identifica.
+
+**O que não foi copiado para o Git.** Senhas e segredos (inclusive o segredo do client), tokens OIDC ou administrativos, cookies, chaves privadas e a chave da CA, arquivos de ambiente operacionais, truststore e sua senha, segredos e QR codes de TOTP, nome e credencial do administrador de bootstrap do Keycloak, HAR bruto e qualquer evidência que permita reutilizar uma sessão. Os identificadores citados (IDs de containers, identificadores de cluster, nomes de bancos e de contas sintéticas) não são credenciais.
