@@ -334,6 +334,23 @@ describe("GET /api/profissional/ocorrencias — consulta autenticada", () => {
     ]);
   });
 
+  it("aceita os estados RECEBIDA e AVALIADA preservando o formato do resumo", async () => {
+    const corpo = {
+      ...PAGINA,
+      itens: [
+        { id: ID, status: "AVALIADA", registradaEm: REGISTRADA_EM },
+        { id: ID_2, status: "RECEBIDA", registradaEm: "2026-10-20T14:59:59Z" },
+      ],
+    };
+    const ambiente = await cenario((_requisicao, resposta) => responderJson(resposta, 200, corpo));
+    const { cookie } = ambiente.criarSessao();
+
+    const resposta = await ambiente.handler(requisicao("", { cookie }));
+
+    expect(resposta.status).toBe(200);
+    expect(await resposta.json()).toEqual(corpo);
+  });
+
   it("descarta campos não autorizados devolvidos pela API", async () => {
     const ambiente = await cenario((_requisicao, resposta) =>
       responderJson(resposta, 200, {
@@ -670,6 +687,13 @@ describe("GET /api/profissional/ocorrencias — respostas da API", () => {
     ["totalElementos ausente", { ...PAGINA, totalElementos: undefined }],
     ["id ausente", { ...PAGINA, itens: [{ status: "RECEBIDA", registradaEm: REGISTRADA_EM }] }],
     ["status ausente", { ...PAGINA, itens: [{ id: ID, registradaEm: REGISTRADA_EM }] }],
+    ["status desconhecido", { ...PAGINA, itens: [{ id: ID, status: "OUTRO", registradaEm: REGISTRADA_EM }] }],
+    ["status em minúsculas", { ...PAGINA, itens: [{ id: ID, status: "avaliada", registradaEm: REGISTRADA_EM }] }],
+    ["status com espaço", { ...PAGINA, itens: [{ id: ID, status: "AVALIADA ", registradaEm: REGISTRADA_EM }] }],
+    ["status vazio", { ...PAGINA, itens: [{ id: ID, status: "", registradaEm: REGISTRADA_EM }] }],
+    ["status nulo", { ...PAGINA, itens: [{ id: ID, status: null, registradaEm: REGISTRADA_EM }] }],
+    ["status numérico", { ...PAGINA, itens: [{ id: ID, status: 1, registradaEm: REGISTRADA_EM }] }],
+    ["status como lista", { ...PAGINA, itens: [{ id: ID, status: ["AVALIADA"], registradaEm: REGISTRADA_EM }] }],
     ["registradaEm ausente", { ...PAGINA, itens: [{ id: ID, status: "RECEBIDA" }] }],
   ])("contrato inesperado da API (%s) responde 502", async (_caso, corpo) => {
     const ambiente = await cenario((_requisicao, resposta) => responderJson(resposta, 200, corpo));

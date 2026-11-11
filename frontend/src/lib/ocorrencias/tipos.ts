@@ -33,9 +33,17 @@ export type ResultadoMontagem =
   | { ok: true; payload: RegistroOcorrenciaPayload }
   | { ok: false; campo: string };
 
+export const STATUS_OCORRENCIA_PROFISSIONAL = ["RECEBIDA", "AVALIADA"] as const;
+
+export type StatusOcorrenciaProfissional = (typeof STATUS_OCORRENCIA_PROFISSIONAL)[number];
+
+export function ehStatusOcorrenciaProfissional(valor: unknown): valor is StatusOcorrenciaProfissional {
+  return STATUS_OCORRENCIA_PROFISSIONAL.some((status) => status === valor);
+}
+
 export type ResumoOcorrenciaProfissional = {
   id: string;
-  status: "RECEBIDA";
+  status: StatusOcorrenciaProfissional;
   registradaEm: string;
 };
 

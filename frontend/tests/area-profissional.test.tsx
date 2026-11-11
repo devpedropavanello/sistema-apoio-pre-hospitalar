@@ -286,6 +286,14 @@ describe("login por navegação nativa", () => {
 });
 
 describe("listagem de ocorrências", () => {
+  it("exibe os estados RECEBIDA e AVALIADA na tabela existente", async () => {
+    await renderizarAutenticado(pagina(0, [{ ...ITEM_B, status: "AVALIADA" }, ITEM_A], 2));
+
+    const linhas = within(screen.getByRole("table")).getAllByRole("row").slice(1);
+    expect(within(linhas[0] as HTMLElement).getByText("AVALIADA")).toBeTruthy();
+    expect(within(linhas[1] as HTMLElement).getByText("RECEBIDA")).toBeTruthy();
+  });
+
   it("apresenta tabela semântica somente com id, status e data UTC, preservando a ordem recebida", async () => {
     await renderizarAutenticado(
       pagina(0, [{ ...ITEM_B, descricao: "texto clínico sintético", telefoneContato: "+5500000000000" }, ITEM_A], 2),

@@ -115,6 +115,18 @@ describe("consultarOcorrencias", () => {
     expect(resultado).toMatchObject({ tipo: "pagina", pagina: { page: 3, totalElementos: 61, totalPaginas: 4 } });
   });
 
+  it("aceita os estados RECEBIDA e AVALIADA na mesma página", async () => {
+    const itens = [
+      { ...ITEM, status: "AVALIADA" },
+      { ...ITEM, id: "1b2c3d4e-5f60-4a1b-8c2d-3e4f5a6b7c8d", status: "RECEBIDA" },
+    ];
+    fetchMock.mockResolvedValue(json(200, { ...PAGINA, itens, totalElementos: 2 }));
+
+    const resultado = await consultarOcorrencias(0, sinal());
+
+    expect(resultado).toEqual({ tipo: "pagina", pagina: { ...PAGINA, itens, totalElementos: 2 } });
+  });
+
   it("aceita a página coerente e remove campos fora do resumo", async () => {
     fetchMock.mockResolvedValue(json(200, { ...PAGINA, extra: 1, itens: [{ ...ITEM, descricao: "texto" }] }));
 
@@ -133,6 +145,10 @@ describe("consultarOcorrencias", () => {
     ["mais itens que o tamanho", { ...PAGINA, itens: Array.from({ length: 21 }, () => ITEM) }],
     ["UUID inválido", { ...PAGINA, itens: [{ ...ITEM, id: "123" }] }],
     ["status desconhecido", { ...PAGINA, itens: [{ ...ITEM, status: "OUTRO" }] }],
+    ["status em minúsculas", { ...PAGINA, itens: [{ ...ITEM, status: "avaliada" }] }],
+    ["status vazio", { ...PAGINA, itens: [{ ...ITEM, status: "" }] }],
+    ["status nulo", { ...PAGINA, itens: [{ ...ITEM, status: null }] }],
+    ["status ausente", { ...PAGINA, itens: [{ ...ITEM, status: undefined }] }],
     ["data ausente", { ...PAGINA, itens: [{ ...ITEM, registradaEm: undefined }] }],
     ["total negativo", { ...PAGINA, totalElementos: -1 }],
     ["total fracionário", { ...PAGINA, totalPaginas: 1.5 }],

@@ -86,8 +86,9 @@ Somente os campos aprovados, revalidados pelo BFF:
 | `page * size <= 2147483647` | `PaginacaoOcorrencias.OFFSET_MAXIMO` |
 | `itens.length <= size` | `PaginaOcorrenciasResult` |
 | `totalPaginas = ceil(totalElementos / size)` (aritmética inteira exata) | `PaginaOcorrenciasResult.totalPaginas()` (`Math.ceilDiv`) |
-| `id` UUID; `status` `RECEBIDA`; `registradaEm` instante ISO-8601 válido | `OcorrenciaResumoResponse` |
+| `id` UUID; `status` `RECEBIDA` ou `AVALIADA`; `registradaEm` instante ISO-8601 válido | `OcorrenciaResumoResponse`; `AVALIADA` é aceito antecipadamente pelo BFF (REG-01.1), e o backend atual produz somente `RECEBIDA` |
 
+- **Status aceitos (REG-01.1).** O BFF e o cliente da interface profissional reconhecem estritamente `RECEBIDA` e `AVALIADA`; qualquer outro valor (inclusive variações de caixa ou estados desconhecidos) torna a resposta inválida (`502 RESPOSTA_INVALIDA` no BFF; "resposta incompatível" na interface). A compatibilidade é **antecipada**: o backend atual continua produzindo somente `RECEBIDA` (enum `StatusOcorrencia` e restrição `ck_ocorrencias_status`), e a transição para `AVALIADA` ainda não foi implementada. A REG-01.1 não alterou endpoints, payloads, autorização nem regras de negócio. A confirmação do `POST /api/v1/ocorrencias` (BFF público do cidadão) continua restrita a `RECEBIDA`.
 - Página vazia além do total (`itens: []`, `page >= totalPaginas`) é aceita, como na API. O BFF não exige que a quantidade de itens corresponda ao total global (a API não oferece essa garantia sob escritas concorrentes).
 - Metadados inconsistentes **não** são corrigidos: resultam em `502 RESPOSTA_INVALIDA`.
 - `registradaEm` é repassado como texto, preservando os microssegundos.
@@ -282,7 +283,7 @@ Ao acionar "Entrar": `GET /auth/csrf` (token mantido somente em memória) → `G
 - Tabela semântica com `caption` e cabeçalhos `scope="col"`, em região rolável focável; a ordem recebida é preservada, sem busca, filtros ou ordenação no cliente.
 - Página inicial `0`, tamanho fixo `20`, numeração apresentada a partir de 1 e controles Anterior, Próxima e Atualizar. Próxima respeita `totalPaginas` e o limite de deslocamento da API (`page * 20 <= 2147483647`). A legenda e o resumo descrevem sempre a página efetivamente exibida.
 - Conjunto vazio (`totalElementos = 0`): "Nenhuma ocorrência registrada." Página vazia além do total: mensagem própria com "Ir para a última página". Falhas nunca são apresentadas como listagem vazia.
-- O cliente confere que a página recebida corresponde à solicitada, com `size` 20, totais inteiros não negativos, no máximo 20 itens, UUID e `status` `RECEBIDA`; caso contrário, apresenta "resposta incompatível".
+- O cliente confere que a página recebida corresponde à solicitada, com `size` 20, totais inteiros não negativos, no máximo 20 itens, UUID e `status` `RECEBIDA` ou `AVALIADA`; caso contrário, apresenta "resposta incompatível".
 
 | Resposta da listagem | Comportamento |
 | --- | --- |

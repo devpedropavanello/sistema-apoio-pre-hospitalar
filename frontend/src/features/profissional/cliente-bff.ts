@@ -1,4 +1,8 @@
-import type { PaginaOcorrenciasProfissional, ResumoOcorrenciaProfissional } from "../../lib/ocorrencias/tipos";
+import {
+  ehStatusOcorrenciaProfissional,
+  type PaginaOcorrenciasProfissional,
+  type ResumoOcorrenciaProfissional,
+} from "../../lib/ocorrencias/tipos";
 
 export const TAMANHO_PAGINA = 20;
 export const PAGINA_MAXIMA = Math.floor(2_147_483_647 / TAMANHO_PAGINA);
@@ -121,7 +125,7 @@ function resumoValido(valor: unknown): ResumoOcorrenciaProfissional | undefined 
     return undefined;
   }
   const { id, status, registradaEm } = valor;
-  if (typeof id === "string" && UUID.test(id) && status === "RECEBIDA" && typeof registradaEm === "string" && registradaEm !== "") {
+  if (typeof id === "string" && UUID.test(id) && ehStatusOcorrenciaProfissional(status) && typeof registradaEm === "string" && registradaEm !== "") {
     return { id, status, registradaEm };
   }
   return undefined;

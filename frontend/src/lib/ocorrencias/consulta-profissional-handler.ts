@@ -6,7 +6,7 @@ import { respostaErro, respostaJson } from "../autenticacao/respostas";
 import type { ServicoSessoes } from "../autenticacao/sessao";
 import { CorpoIlegivelError, lerTextoLimitado } from "./leitura-limitada";
 import { UUID, ehInstanteValido, resolverDestino } from "./registro-handler";
-import type { PaginaOcorrenciasProfissional, ResumoOcorrenciaProfissional } from "./tipos";
+import { ehStatusOcorrenciaProfissional, type PaginaOcorrenciasProfissional, type ResumoOcorrenciaProfissional } from "./tipos";
 
 const LIMITE_CORPO_BYTES = 64 * 1024;
 const PARAMETROS_PAGINACAO = ["page", "size"] as const;
@@ -106,7 +106,7 @@ function resumoValido(valor: unknown): ResumoOcorrencia | undefined {
     return undefined;
   }
   const { id, status, registradaEm } = valor;
-  if (typeof id === "string" && UUID.test(id) && status === "RECEBIDA" && typeof registradaEm === "string" && ehInstanteValido(registradaEm)) {
+  if (typeof id === "string" && UUID.test(id) && ehStatusOcorrenciaProfissional(status) && typeof registradaEm === "string" && ehInstanteValido(registradaEm)) {
     return { id, status, registradaEm };
   }
   return undefined;
