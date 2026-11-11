@@ -29,9 +29,20 @@ const TEMPO_LIMITE_ORIGEM_MS = 30_000;
 const escuta = porta("listen-port");
 const upstream = porta("upstream-port");
 
+function alvoLocalValido(alvo) {
+  if (typeof alvo !== "string" || alvo[0] !== "/" || alvo[1] === "/") return false;
+  return !alvo.split("?", 1)[0].includes("\\");
+}
+
 const servidor = createServer(
   { key: readFileSync(values.key), cert: readFileSync(values.cert) },
   (entrada, saida) => {
+    if (!alvoLocalValido(entrada.url)) {
+      entrada.resume();
+      saida.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      saida.end("Requisição inválida");
+      return;
+    }
     const cabecalhos = { ...entrada.headers, "x-forwarded-proto": "https" };
     delete cabecalhos["x-forwarded-host"];
     delete cabecalhos["x-forwarded-for"];
