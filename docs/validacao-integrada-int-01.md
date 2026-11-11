@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | INT-01.1 | Preparação estática do ambiente isolado | Concluída; registro histórico preservado | Seções 1 a 12 |
 | INT-01.2 | Ambiente descartável real, TLS, Keycloak, client e contas sintéticas, proxy HTTPS (etapas A, B, C, C2 e D) | Concluída no escopo planejado; sem login real, sem MFA e sem fluxo com API ou Next.js | [Seção 13](#13-validação-operacional-da-int-012-etapas-a-a-d) |
-| INT-01.3 | Primeiro fluxo completo com API, Flyway, Next.js, navegador e autenticação real | Pendente | [Seção 13.13](#1313-pendências-e-condições-de-entrada-da-int-013) |
+| INT-01.3 | Primeiro fluxo completo com API, Flyway, Next.js, navegador e autenticação real | Fluxo executado e registrado; auditorias Codex R1 e R2 com ajustes (sem P0/P1); laboratório ainda ativo, sem encerramento | [Seção 14](#14-validação-funcional-da-int-013-etapas-a1-a-d-e-consolidação); as pendências originais estão em [13.13](#1313-pendências-e-condições-de-entrada-da-int-013), reconciliadas em [14.13](#1413-reconciliação-com-as-pendências-da-seção-1313) |
 
 > **Escopo da INT-01.1 (registro histórico preservado).** As seções 1 a 12 descrevem o estado ao final da INT-01.1 e não foram reescritas, **com uma única exceção normativa**: as barreiras 2 a 7 da [seção 9](#9-barreiras-antes-de-iniciar-a-api-e-o-flyway) foram revisadas na INT-01.2-DOC-FIX (identidade do PostgreSQL), com a mudança registrada na própria seção. O que ali consta como pendente, não iniciado ou não verificado é reconciliado com a INT-01.2 na [seção 13.14](#1314-reconciliação-com-as-pendências-da-int-011). Somente a **preparação estática** da infraestrutura. **Nenhum serviço foi iniciado**, nenhum container, rede ou volume Docker foi criado, nenhuma migration foi executada e nenhum certificado foi gerado. Este documento **não** declara TLS funcional, login realizado, Keycloak operacional nem persistência comprovada. Toda a validação futura usará **somente dados sintéticos**.
 
@@ -40,6 +40,23 @@
     - [13.13 Pendências e condições de entrada da INT-01.3](#1313-pendências-e-condições-de-entrada-da-int-013)
     - [13.14 Reconciliação com as pendências da INT-01.1](#1314-reconciliação-com-as-pendências-da-int-011)
     - [13.15 Lacunas de evidência e segurança do registro](#1315-lacunas-de-evidência-e-segurança-do-registro)
+14. [Validação funcional da INT-01.3 (etapas A1 a D e consolidação)](#14-validação-funcional-da-int-013-etapas-a1-a-d-e-consolidação)
+    - [14.1 Resultado em síntese](#141-resultado-em-síntese)
+    - [14.2 Identificação, ambiente e versões](#142-identificação-ambiente-e-versões)
+    - [14.3 Arquitetura efetivamente exercitada](#143-arquitetura-efetivamente-exercitada)
+    - [14.4 Identidade e isolamento do banco](#144-identidade-e-isolamento-do-banco)
+    - [14.5 Flyway V1 e Hibernate validate](#145-flyway-v1-e-hibernate-validate)
+    - [14.6 Next.js e proxy HTTPS](#146-nextjs-e-proxy-https)
+    - [14.7 Login real, TOTP e MFA](#147-login-real-totp-e-mfa)
+    - [14.8 Autorização](#148-autorização)
+    - [14.9 Sessão: renovação e logout](#149-sessão-renovação-e-logout)
+    - [14.10 Fluxo do registro: PWA, PostgreSQL e CENTRAL](#1410-fluxo-do-registro-pwa-postgresql-e-central)
+    - [14.11 Testes negativos e limitações](#1411-testes-negativos-e-limitações)
+    - [14.12 Correção do proxy e teste de regressão](#1412-correção-do-proxy-e-teste-de-regressão)
+    - [14.13 Reconciliação com as pendências da seção 13.13](#1413-reconciliação-com-as-pendências-da-seção-1313)
+    - [14.14 Auditorias Codex R1 e R2 e reconciliações](#1414-auditorias-codex-r1-e-r2-e-reconciliações)
+    - [14.15 Varredura final de segredos](#1415-varredura-final-de-segredos)
+    - [14.16 Pendências para o encerramento seguro do laboratório](#1416-pendências-para-o-encerramento-seguro-do-laboratório)
 
 ## 1. Objetivo acadêmico
 
@@ -598,3 +615,262 @@ O proxy `infra/int01/proxy-https.mjs` foi exercitado por um harness Node com **o
 6. Algumas consultas ao banco do Keycloak têm saída sem rótulo ou falharam por ambiguidade de coluna e foram repetidas; só se registram os resultados que a saída identifica.
 
 **O que não foi copiado para o Git.** Senhas e segredos (inclusive o segredo do client), tokens OIDC ou administrativos, cookies, chaves privadas e a chave da CA, arquivos de ambiente operacionais, truststore e sua senha, segredos e QR codes de TOTP, nome e credencial do administrador de bootstrap do Keycloak, HAR bruto e qualquer evidência que permita reutilizar uma sessão. Os identificadores citados (IDs de containers, identificadores de cluster, nomes de bancos e de contas sintéticas) não são credenciais.
+
+## 14. Validação funcional da INT-01.3 (etapas A1 a D e consolidação)
+
+> **Escopo e leitura.** A INT-01.3 exercitou, no ambiente descartável da INT-01.2, o fluxo PWA do cidadão → BFF público → API Spring Boot → PostgreSQL → BFF profissional → interface da CENTRAL, com login real, TOTP/MFA e autorização por papel. **O protótipo foi validado somente em ambiente descartável, com dados sintéticos, sem integração institucional (SAMU, SUS ou outra) e sem validação clínica.** Nada aqui indica adequação à LGPD, a produção ou a uso em atendimento real.
+>
+> **Base documental.** Esta seção foi redigida na INT-01.3-E a partir de resultados sanitizados do diretório da execução (fora do Git) e do estado observável do repositório e do ambiente. As etapas A1 a D **não foram reexecutadas**; o POST de registro **não** foi repetido; nenhum container, migration, API, Next.js, proxy, Keycloak ou dado foi alterado. A única execução nova é o teste de regressão do proxy ([14.12](#1412-correção-do-proxy-e-teste-de-regressão)) e a varredura de segredos ([14.15](#1415-varredura-final-de-segredos)), que leu em memória, sem registrar valores, os arquivos sintéticos desta execução.
+>
+> **Situação da evidência** (acrescenta uma classe às da seção 13). *Observado*: há saída ou resultado sanitizado consultado, ou a verificação foi executada na consolidação. *Documentado*: afirmado por arquivo versionado, configuração ou script, sem saída da execução correspondente. *Reportado*: relato de executor ou de auditor, sem artefato auditável consultado; não é evidência independente, mas também não equivale a "não realizado".
+
+### 14.1 Resultado em síntese
+
+| Objetivo | Resultado | Situação |
+| --- | --- | --- |
+| Fluxo completo com um único registro sintético | O mesmo UUID aparece na PWA (HTTP 201), no PostgreSQL e na CENTRAL (BFF, API e interface) | Observado |
+| Banco | `ocorrencias`: 0 → 1; marcador sintético em 1 linha; sem duplicação observada nesse único envio | Observado |
+| Migration | Flyway V1 aplicada uma vez, em banco vazio, e Hibernate com `ddl-auto: validate` iniciando sem erro | Observado (Flyway); Documentado e Observado indiretamente (Hibernate) |
+| Autenticação e autorização | Sem sessão `401`; sem papel `403`; `CENTRAL` `200` | Observado |
+| Login real | Authorization Code com PKCE, TOTP/MFA, `acr` 2 | Observado |
+| Renovação de sessão | Indício no Keycloak; **não demonstrada de forma independente** ([14.9](#149-sessão-renovação-e-logout)) | Parcial |
+| Proxy | Defeito de validação do request-target corrigido (arquivo ainda não commitado) e coberto por teste novo, também ainda não commitado ([14.12](#1412-correção-do-proxy-e-teste-de-regressão)) | Observado |
+| Varredura de segredos | Arquivos de texto candidatos sem ocorrências; 1 de 7 capturas bloqueada ([14.15](#1415-varredura-final-de-segredos)) | Observado |
+| Encerramento do laboratório | **Não realizado** ([14.16](#1416-pendências-para-o-encerramento-seguro-do-laboratório)) | — |
+
+### 14.2 Identificação, ambiente e versões
+
+| Item | Valor | Situação |
+| --- | --- | --- |
+| Execução | `int01-20261110t123210z-46fabe15` (a da [seção 13](#13-validação-operacional-da-int-012-etapas-a-a-d)) | Observado |
+| Branch e HEAD | `feat/int-01-3-integracao-funcional` e `a3328ab`. **Estado Git por etapa:** após a etapa B-FIX (registro histórico), a árvore de trabalho tinha **uma** alteração não commitada, em `infra/int01/proxy-https.mjs`. Após a etapa E (estado atual), há **três** arquivos da INT-01.3 ainda **não commitados**: `infra/int01/proxy-https.mjs` (modificado), `infra/int01/proxy-https.test.mjs` (**novo, não rastreado pelo Git**) e este documento (modificado). Nenhum commit da INT-01.3 foi criado | Observado |
+| `sha256` do proxy | `6900e04a…a98e` (corrigido). O `3b535495…f3fe` citado na seção 13.4 é o do `HEAD` e **não** é mais o do arquivo local | Observado |
+| Linha do tempo (UTC, 10/11/2026) | Barreiras e API: 18:23; login, autorização e sessão (C): 20:35 a 20:43; fluxo funcional (D): 22:47 a 22:52 | Observado |
+| Java | 25.0.4.1 (Red Hat), `java-25-openjdk` | Observado |
+| API | Spring Boot 4.1.1, Tomcat 11.0.24, Hibernate ORM 7.4.5.Final | Observado (log de inicialização) |
+| Maven | 3.10.0, obtido pelo Maven Wrapper (`~/.m2/wrapper/dists/`) | Observado |
+| Frontend | Next.js 16.4.5 (Turbopack) e React 19.3.1 (`frontend/package.json`) | Observado |
+| Navegador | Firefox 159.0.1 em modo *headless*, perfis temporários, Marionette. A versão é a do binário instalado, conferida na consolidação; não consta nas evidências da execução | Observado (binário) |
+| Node.js | v22.23.1 | Observado |
+| PostgreSQL e Keycloak | `postgres:17.11` e `keycloak:26.8.1` (13.1) | Observado |
+| Hostnames e portas | `painel-46fabe15.int01.localhost:19443` (proxy), `identidade-46fabe15.int01.localhost:18443` (Keycloak), Next.js `127.0.0.1:13000`, API `127.0.0.1:18081`, banco `127.0.0.1:40349` | Observado |
+
+**Construção e inicialização.** A API foi construída com o **Maven Wrapper** a partir de uma cópia do código-fonte no diretório da execução (80 arquivos-fonte, `spring-boot:repackage`, `BUILD SUCCESS`, em 4,059 s). A fase de testes foi **ignorada** nesse build ("Tests are skipped" no log): a suíte do backend **não** foi executada na INT-01.3. A API foi iniciada por **`java -jar`** com um arquivo de argumentos JVM **temporário** (truststore PKCS12 temporário apenas para esse processo), em ambiente limpo (`env -i`), diretório de trabalho vazio, variáveis `DB_*`, `OIDC_*` e `SERVER_*` e as barreiras da [seção 9](#9-barreiras-antes-de-iniciar-a-api-e-o-flyway) repetidas imediatamente antes. O arquivo de argumentos e o arquivo de ambiente da API contêm configuração sensível e **não** são publicáveis.
+
+**Reconciliação com a seção 9 (inicialização pelo Maven Wrapper).** A [seção 9](#9-barreiras-antes-de-iniciar-a-api-e-o-flyway) (barreiras 5 e 7) e o `AGENTS-projeto.md` ("Executar o backend pelo Maven Wrapper") exigem que a API seja **iniciada** pelo Maven Wrapper. Na INT-01.3 o Wrapper foi usado somente na **construção** do JAR; a **execução** foi feita por `java -jar`. Portanto, a exigência literal de inicialização pelo Wrapper **não foi cumprida**, e o atendimento aos critérios da seção 9 é **parcial** nesse ponto. Foram cumpridas as demais barreiras: ambiente limpo (`env -i`), sem `--spring.*`/`-Dspring.*` nem arquivos de configuração externos, diretório de trabalho vazio e repetição das barreiras imediatamente antes (14.4). O que as evidências sustentam (*Observado*, no lançador, no arquivo de argumentos JVM, sem seus valores, e na prova de TLS) é o **mecanismo**: o `java -jar` permitiu passar à JVM, por arquivo de argumentos temporário, as propriedades `javax.net.ssl.trustStore*` apontando para o truststore descartável, restritas ao processo da API (a JVM obteve `200` do discovery e do JWKS por TLS). **Não há registro nas evidências consultadas de uma justificativa formal** para escolher `java -jar` em vez do Wrapper, **nem de aprovação prévia de exceção** à seção 9: a necessidade técnica do `java -jar` não foi demonstrada, e o registro não afirma que o Wrapper seria incapaz de repassar essas propriedades. Esta limitação é **Documentada** e não altera o procedimento histórico, que não foi repetido nem reiniciado. O Next.js foi construído (`next build`) a partir de cópia do `HEAD` `a3328ab` e iniciado com `next start` em `127.0.0.1:13000`, com `NODE_EXTRA_CA_CERTS` restrito ao seu processo.
+
+### 14.3 Arquitetura efetivamente exercitada
+
+```text
+Firefox (perfil temporário, CA descartável confiada só nele)
+   │ HTTPS  painel-46fabe15.int01.localhost:19443
+   ▼
+proxy-https.mjs ── HTTP 127.0.0.1:13000 ──► Next.js (PWA, BFF público, BFF profissional)
+                                                 │  HTTP 127.0.0.1:18081 (BFF profissional: Bearer)
+                                                 ▼
+                                          API Spring Boot ── JDBC 127.0.0.1:40349 ──► PostgreSQL 17.11 (tmpfs)
+
+Next.js (OIDC) ── HTTPS ──► Keycloak 26.8.1 :18443 ◄── HTTPS (issuer e JWKS) ── API (truststore temporário da JVM)
+```
+
+Fluxo exercitado: `POST /api/v1/ocorrencias` pela PWA (BFF público) → API → PostgreSQL; consulta da CENTRAL por `GET /api/profissional/ocorrencias` (BFF profissional, com sessão no servidor) → `GET /api/v1/ocorrencias` na API (Bearer) → interface `/profissional`. Todos os serviços do host escutam em `127.0.0.1`. **Não** foi exercitada nenhuma integração externa (SAMU, SUS, MV ou outra).
+
+### 14.4 Identidade e isolamento do banco
+
+Antes de iniciar a API, o procedimento da [seção 9](#9-barreiras-antes-de-iniciar-a-api-e-o-flyway) foi executado por *script* em duas passagens (ensaio e imediatamente antes do início), com a mesma lista de verificações, **todas aprovadas** (saída final `BARREIRAS=APROVADAS`):
+
+| Verificação | Resultado observado |
+| --- | --- |
+| Git | `HEAD` `a3328ab`, branch esperada, árvore sem arquivos modificados no instante das barreiras |
+| Ambiente limpo | Sem `SPRING_*`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS` nem `MAVEN_OPTS` |
+| Container | ID completo, nome, `compose ps`, rótulos de projeto, serviço (`app-postgres`) e `config_files` conferidos; um único container com esse projeto e serviço |
+| Armazenamento | Somente `tmpfs` em `/var/lib/postgresql/data`; `stat -f` do diretório de dados igual a `tmpfs`; 0 volumes do projeto; lista global de volumes idêntica à anterior |
+| Publicação | `5432/tcp` em `127.0.0.1:40349`, igual a `docker compose port`; porta diferente de 5432, 5433 e 55000; `5432` continua do `sfimoveis` |
+| Nome e usuário | Banco `prehosp_int01_app_46fabe15` e usuário `u_app_46fabe15` iguais (igualdade de texto) ao ambiente, ao `POSTGRES_DB`/`POSTGRES_USER` do container e ao obtido por TCP |
+| Cluster | `system_identifier` `7706533175604465703` igual por TCP e no container, e igual ao registrado na INT-01.2 |
+| Estado inicial | `flyway_schema_history` ausente, 0 relações de usuário, 0 tabelas em `public`, sessão de sonda somente leitura |
+| Demais recursos | Seis containers e as redes idênticos aos da linha de base; nenhum processo de API, Next.js ou proxy anterior |
+
+Isso fecha as lacunas de `tmpfs`, rótulos, `.Mounts` e `stat -f` registradas em [13.6](#136-postgresql-descartáveis-etapa-b) para o banco da aplicação. A identidade comprovada vale para o instante das barreiras; nas etapas C e D, a identidade foi reconferida a cada consulta ao banco (banco, `system_identifier` e sessão somente leitura nas três saídas da etapa D). O banco da identidade não foi reinspecionado nesta consolidação.
+
+### 14.5 Flyway V1 e Hibernate validate
+
+| Verificação | Resultado | Situação |
+| --- | --- | --- |
+| Flyway na inicialização | Tabela de histórico inexistente; 1 migration validada; esquema vazio migrado para a versão 1 (`create ocorrencias`); "Successfully applied 1 migration… now at version v1" | Observado (log sanitizado) |
+| Estado pós-API (sonda somente leitura) | 1 migration (`V1__create_ocorrencias.sql`, sucesso); tabelas `flyway_schema_history` e `ocorrencias`; 10 *constraints* em `ocorrencias` (chave primária e 9 `CHECK`: status, descrição, telefone, endereço, latitude, longitude, coordenadas em par, localização obrigatória e data de registro finita); 0 linhas | Observado |
+| Hibernate `ddl-auto: validate` | Configuração versionada em `application.yaml`; Hibernate ORM 7.4.5.Final inicializou e a API concluiu a subida ("Started … in 4.931 seconds") **sem erro de validação do esquema**. O log não contém uma linha explícita de validação, e **não** se induziu divergência de esquema para provar a recusa | Documentado e Observado indiretamente |
+| Escopo | O Flyway rodou **somente** no banco descartável, a partir do estado vazio | Observado |
+
+### 14.6 Next.js e proxy HTTPS
+
+- **Next.js atrás do proxy.** A matriz de cabeçalhos adulterados (etapa B) foi executada por HTTPS pelo proxy e diretamente no Next.js, sem login real. CSRF/origem ausente, `http` ou externa: `403` `CSRF_INVALIDO`. Origem correta: `303` ao Keycloak com `redirect_uri` igual à origem pública configurada, `response_type=code`, `scope=openid`, `acr_values=2` e `code_challenge_method=S256`. `Host` externo, `X-Forwarded-Host`, `X-Forwarded-Proto: http`, `X-Forwarded-For`, `Forwarded`, `X-Forwarded-Port`, `X-Real-IP` e `X-Forwarded-Prefix` **não** alteraram a `redirect_uri`. O cookie de transação (`__Host-aph-transacao`) saiu com `Max-Age=300; Path=/; HttpOnly; Secure; SameSite=Lax`. Isso atende à condição de entrada 5 de [13.13](#1313-pendências-e-condições-de-entrada-da-int-013) para o fluxo de login; **não** examina os demais usos dos cabeçalhos pelo Next.js. Os atributos dos cookies de **sessão** não constam nas evidências sanitizadas consultadas. Situação: Observado.
+- **Proxy.** Correção do request-target e teste de regressão em [14.12](#1412-correção-do-proxy-e-teste-de-regressão).
+- **Logs.** Desde a linha de base da etapa D, os logs da API, do Next.js e do proxy **não** ganharam linhas (deslocamentos registrados no início e arquivos novos vazios ao final). Observado.
+
+### 14.7 Login real, TOTP e MFA
+
+| Verificação | Resultado | Situação |
+| --- | --- | --- |
+| Authorization Code com PKCE pelo BFF | Login válido: `303` ao Keycloak; `code` trocado uma vez (`200`); reaproveitamento (`code_replay`) `400` `invalid_grant` | Observado |
+| TOTP/MFA | Segredos TOTP sintéticos das duas contas existem somente no diretório da execução. Na interface, o Firefox exibiu a tela de código de uso único e concluiu o login da `CENTRAL` (captura de MFA e lista da CENTRAL, [14.15](#1415-varredura-final-de-segredos)) | Observado |
+| Claims dos tokens reais (as duas contas) | `iss` igual ao issuer, `aud` `pre-hospitalar-api`, `azp` `pre-hospitalar-bff`, `acr` `2`, tempo de vida de 300 s; papel `CENTRAL` somente na conta `central-46fabe15`. `nonce` presente no ID token e ausente no access token; `amr` ausente nos dois | Observado |
+| Como foram exercitados | A interface, pelo Firefox; as sondas de login por BFF e Bearer, por cliente HTTP, **não** por navegador | Observado |
+
+### 14.8 Autorização
+
+| Caso | Resultado | Situação |
+| --- | --- | --- |
+| BFF sem sessão (`/api/profissional/ocorrencias` e `/sessao`) | `401` `SESSAO_AUSENTE` | Observado |
+| Cookie de sessão forjado | `401` em `/sessao`, `/ocorrencias` e logout | Observado |
+| Bearer real sem sessão no BFF; Bearer inválido sem sessão no BFF | `401` | Observado |
+| API direta sem token | `401` | Observado |
+| Conta sem papel (`semacesso-46fabe15`) com sessão no BFF; API sem papel | `403` `ACESSO_NEGADO` | Observado |
+| Conta `CENTRAL` | `200`: lista vazia (`totalElementos` 0) antes do registro; 1 item após; detalhe da API por Bearer `200` | Observado |
+| UUID inexistente; identificador inválido | `404` `OCORRENCIA_NAO_ENCONTRADA`; `400` `PARAMETRO_INVALIDO` | Observado |
+
+### 14.9 Sessão: renovação e logout
+
+**Renovação (reconciliação 1).** O `HTTP 200` obtido em t = 345 s (consulta posterior à expiração do access token original, de 300 s) **isoladamente não comprova renovação**: ele só é conclusivo se o BFF tiver renovado o token e nenhum log do BFF ou da API registra o *refresh*. A evidência de atualização da sessão é outra e tem limites:
+
+- A consulta em t = 281 s (janela de renovação, a partir de 270 s do TTL de 300 s) retornou `200`.
+- A verificação automática da etapa (`lastAccess` mudou?) registrou **FALHA** porque comparava somente a primeira das 7 sessões do Keycloak (defeito do *script*, conforme a reavaliação registrada).
+- A reavaliação identificou, entre as 7 sessões, a sessão do usuário (início 20:37:21Z) com `lastAccess` = **20:42:02Z**, o instante da consulta de t = 281 s.
+- **Limitações:** o `lastAccess` do Keycloak também é atualizado por outra atividade na mesma sessão e não identifica, por si, a concessão `refresh_token`; a correlação é temporal (mesmo segundo), de uma única execução; a reavaliação consta como entrada do registro sanitizado, sem exportação da resposta administrativa do Keycloak; não consta evento de renovação nem log do BFF. Conclusão: **os indícios são coerentes com a renovação, que não foi demonstrada de forma independente.**
+
+**Logout.** O logout local do BFF retornou `204` e, depois dele, `/ocorrencias` e `/sessao` retornaram `401`; o logout só com origem e token válidos (sem origem, origem divergente, sem token e token errado: `403`, sessão mantida). A sessão SSO do Keycloak **permaneceu** (7 sessões antes e depois), e a reentrada pela interface ocorreu sem pedir credenciais, como previsto em [13.12](#1312-limitações) (o logout é local). As sessões SSO e BFF das contas sintéticas **não** foram encerradas ao final da etapa D.
+
+### 14.10 Fluxo do registro: PWA, PostgreSQL e CENTRAL
+
+O registro usou o marcador sintético `INT01D-46FABE15-AE683130`, descrição e endereço fictícios, telefone `+5500000000000` e sem geolocalização. Foi executado **um** POST, pela interface da PWA.
+
+| Ponto | UUID | Status | `registradaEm` (UTC) | Situação |
+| --- | --- | --- | --- | --- |
+| PWA (`POST /api/v1/ocorrencias`, HTTP 201; também exibido na confirmação) | `6ad62e84-4880-47ac-a49b-86a10401864a` | `RECEBIDA` | 2026-11-10T22:49:25.072882Z | Observado |
+| PostgreSQL (sonda JDBC somente leitura, por marcador) | `6ad62e84-4880-47ac-a49b-86a10401864a` | `RECEBIDA` | 2026-11-10T22:49:25.072882Z | Observado |
+| CENTRAL: BFF `GET /api/profissional/ocorrencias` (`200`) | `6ad62e84-4880-47ac-a49b-86a10401864a` | `RECEBIDA` | 2026-11-10T22:49:25.072882Z | Observado |
+| CENTRAL: API `GET /api/v1/ocorrencias/{id}` (`200`, Bearer) | `6ad62e84-4880-47ac-a49b-86a10401864a` | `RECEBIDA` | 2026-11-10T22:49:25.072882Z | Observado |
+| CENTRAL: interface `/profissional` (Firefox, MFA) | `6ad62e84-4880-47ac-a49b-86a10401864a` | `RECEBIDA` | 10/11/2026, 22:49:25 UTC | Observado |
+
+**Contagem.** `ocorrencias_total` foi **0** antes do envio e **1** depois e ao final (três consultas, a primeira às 22:48:39Z); o marcador aparece em **1** linha e `duplicados_por_descricao` é 0. O banco, o `system_identifier` e `flyway_migrations` (1, com sucesso) foram os mesmos nas três consultas.
+
+**Alcance do resultado (reconciliação 5).** Esses números descrevem **um único envio**. Não foram testados reenvio, repetição do POST, concorrência, falha parcial nem *retry*; portanto **nada se afirma** sobre idempotência nem sobre processamento exatamente uma vez.
+
+**Procedimento JDBC da etapa D (reconciliação 4), sanitizado.** A conferência no banco foi feita por uma sonda JDBC independente da API: (1) conexão **TCP** ao endereço publicado do banco da aplicação, `127.0.0.1:40349`, com o usuário sintético da aplicação (a senha não é registrada); (2) sessão **somente leitura**, o que as três saídas confirmam (`transaction_read_only=on`); (3) consultas **parametrizadas**, sem escrita: banco corrente, `system_identifier`, contagem de migrations e de sucessos, total de `ocorrencias`, e a(s) linha(s) cujo texto contém o marcador sintético, informado como parâmetro; (4) comparação, por **igualdade de texto**, do UUID lido no banco com o UUID devolvido pela PWA, pelo BFF e pela API. O código-fonte da sonda da etapa D **não foi preservado** no diretório da execução: o item (3) "parametrizadas" é **Reportado**, e os demais itens decorrem das saídas, **Observado**. Nas saídas, os caracteres acentuados do endereço aparecem como `?` por causa da codificação do `stdout` da sonda; por isso a correspondência do endereço foi feita pelo marcador ASCII, e o texto íntegro consta no detalhe da API.
+
+**Coleta da interface na D4 (reconciliação 3).** O resultado da D4 registra o erro `WebDriver:ExecuteScript: javascript error SyntaxError: await is only valid in async functions, async generators and modules`. Falhou um *script* executado no navegador que usava `await`; pelos campos ausentes, a coleta afetada foi a das **respostas obtidas por `fetch` dentro da página** (**inferência**: o *script* da D4 não foi preservado, e o registro não nomeia a coleta). O mesmo arquivo contém coletas que foram concluídas (texto da página sem sessão, URL final, texto da lista, UUID, status e horário exibidos, e `perf_status`: `200` para `/api/profissional/auth/sessao` e `/api/profissional/ocorrencias`). O resultado se sustenta em evidências **independentes** dessa coleta: a consulta ao BFF por cliente HTTP (`200`, 1 item, mesmo UUID), o detalhe da API por Bearer (`200`), as três saídas JDBC, a captura da lista da CENTRAL e os logs sem novas linhas.
+
+### 14.11 Testes negativos e limitações
+
+**Testes negativos observados na INT-01.3 (etapa C).** O registro sanitizado da etapa C (60 entradas: 2 de claims, 7 de autorização, 44 de segurança do BFF e do OIDC e 7 de sessão) contém, entre outros: CSRF e origem (`403`, 6 variantes); transação ausente, forjada ou reaproveitada (`400`); `state` incorreto ou duplicado e `code` ausente (`400`); `redirect_uri` com host, esquema, caminho, query ou porta diferentes (`400`); PKCE com *verifier* incorreto ou ausente e *code* reaproveitado (`400` `invalid_grant`); autorização sem `code_challenge` e com PKCE `plain` (`invalid_request`); segredo do client incorreto (`401`); *password*, *client credentials* e *implicit* (`unauthorized_client`); erro do provedor no *callback* (`401` `AUTENTICACAO_REJEITADA`). Isso fornece **registro auditável** (no diretório da execução, fora do Git) para os testes que a seção 13.9 só **reportava**; a lacuna de artefato daquela seção fica reduzida a este registro não versionado. As duas entradas **FALHA** do registro (segredo incorreto e renovação) são defeitos de expectativa ou de verificação do *script*, ambas reavaliadas no próprio registro (o Keycloak devolveu `unauthorized_client`, e não o `invalid_client` presumido; renovação: [14.9](#149-sessão-renovação-e-logout)).
+
+**Limitações.**
+
+- Ambiente descartável, dados sintéticos, um único registro; sem integração institucional e sem validação clínica.
+- Sondas HTTP de login (BFF e Bearer) por cliente HTTP, não por navegador; a interface foi exercitada pelo Firefox.
+- Paginação com mais de uma página (21 registros) **não** foi executada.
+- Embora o ID token traga `nonce`, os testes negativos registrados **não** cobrem `nonce` ausente ou divergente; `amr` ausente nos tokens.
+- A suíte de testes do backend e do frontend **não** foi executada na INT-01.3 (build da API sem testes).
+- Renovação de sessão sem demonstração independente ([14.9](#149-sessão-renovação-e-logout)).
+- TLS mínimo do proxy, Java e Firefox com `*.localhost` (IPv6 → IPv4) e demais itens de [13.11](#1311-testes-não-realizados) que não aparecem aqui **permanecem não verificados**.
+- Sem imagens por digest; certificados expiram em 15/11/2026 (13.12).
+
+### 14.12 Correção do proxy e teste de regressão
+
+**Defeito.** Na versão do `HEAD`, o proxy encaminhava `entrada.url` à origem **sem validar o formato do alvo da requisição**. O destino TCP continuou fixo (13.10, S10), mas alvos absolutos (`http://…`, `https://…`, esquemas arbitrários), iniciados por `//`, com barra invertida no caminho ou em forma de asterisco chegavam à origem como *path*. No harness operacional de 48 cenários, antes da correção, **23 falharam e 25 passaram**; após a correção, **48 passaram** (arquivos da etapa de correção, fora do Git).
+
+**Correção (não commitada).** `alvoLocalValido` em `infra/int01/proxy-https.mjs`: aceita somente alvo iniciado por `/` e sem `//` no início, e sem `\` no caminho (antes da query); do contrário responde `400` com corpo fixo (que não reflete o alvo), consome o corpo recebido (`entrada.resume()`) e **não** encaminha à origem.
+
+**Teste (novo, ainda não commitado).** `infra/int01/proxy-https.test.mjs` (arquivo não rastreado pelo Git), com `node:test` e bibliotecas nativas do Node 22, sem dependências novas. Ele inicia uma instância **própria** do proxy em `127.0.0.1`, com porta livre sorteada, uma origem HTTP sintética em processo, e um certificado de servidor autoassinado gerado por `openssl` em diretório temporário com `mkdtemp`, removido ao final; **não** usa o diretório da execução, as portas da demonstração, containers, banco ou Keycloak, e encerra apenas o processo e os arquivos que criou. Execução: `node --test infra/int01/proxy-https.test.mjs` (requer `openssl` no `PATH`).
+
+| Grupo | Cobertura |
+| --- | --- |
+| Rejeição (16 alvos + 1) | `http://` e `https://` absolutos, `HTTP://` e `ftp://`, `//host`, `//`, `///host`, `//host?x=1`, barras invertidas em várias posições, `*`, `OPTIONS *`, `POST` com alvo absoluto: `400`, corpo "Requisição inválida", sem o alvo no corpo e **zero** requisições na origem. Um alvo sem barra inicial (`evil.example/x`) já é recusado pelo *parser* do Node, com `400` sem corpo, e também não chega à origem |
+| Mesma conexão | `POST` com alvo absoluto e corpo, seguido de `GET /valida` na mesma conexão TLS: respostas `400` e `200`, e somente `/valida` chega à origem |
+| Preservação (10 alvos) | `/`, `/profissional`, `/a//b`, `/a/b/`, `%2F` e `%5C` codificados, `//` apenas na query, parâmetros repetidos e `%20`, `?` vazio: encaminhados sem alteração |
+| Demais | Método e corpo de `POST` legítimo; cookie do cliente à origem; dois `Set-Cookie` da origem; redirecionamento `308` com `Location` preservados e não seguidos; proxy sem saída em `stdout`/`stderr` |
+
+**Resultado.** Com o proxy corrigido: 32 testes, 32 aprovados, 0 falhas. **Detecção do comportamento anterior:** a execução do mesmo teste contra uma **cópia** do proxy do `HEAD` (em diretório temporário fora do repositório, sem reverter o arquivo versionado) resultou em 32 testes, 15 aprovados e **17 reprovados** (todos os alvos rejeitados e o teste da mesma conexão). Os 15 aprovados são os de preservação, os de `POST` legítimo, cookies e redirecionamento, o de saída vazia e o do alvo sem barra, que o *parser* do Node já recusava. **Limite:** o teste verifica o comportamento (corpo consumido e requisição seguinte atendida), **não** o mecanismo: com `entrada.resume()` removido de uma cópia, os 32 testes continuaram aprovados, porque o próprio servidor HTTP do Node descarta o corpo ao concluir a resposta. O teste **não** cobre tempo limite, cancelamento, TLS (versão mínima, hostname) nem `CONNECT`; esses cenários seguem no harness operacional, que **não** foi incorporado.
+
+### 14.13 Reconciliação com as pendências da seção 13.13
+
+| Pendência ou condição de entrada (13.13) | Situação após a INT-01.3 |
+| --- | --- |
+| Condições 1 a 3 (containers, validade dos certificados, portas) | Containers e redes ativos; certificados dentro da validade (até 15/11/2026); portas 13000, 18081, 19443 e 18443 em uso apenas pelo ambiente. O listener `127.0.0.1:39037` (13.4, 13.15) **não** foi reexaminado |
+| Condição 4 (barreiras da seção 9, em `env -i`, repetidas) | Barreiras de identidade, ambiente limpo e repetição: cumpridas e observadas ([14.4](#144-identidade-e-isolamento-do-banco)). **Parcial** quanto à inicialização pelo Maven Wrapper (barreiras 5 e 7): a API foi iniciada por `java -jar`, e a exigência literal não foi cumprida ([14.2](#142-identificação-ambiente-e-versões)) |
+| Condição 5 (fronteira dos cabeçalhos do proxy) | Observada para o login ([14.6](#146-nextjs-e-proxy-https)); alcance limitado |
+| Flyway somente no banco descartável | Observado ([14.5](#145-flyway-v1-e-hibernate-validate)) |
+| API com issuer, JWKS e truststore temporário reais | Observado: a JVM, com as propriedades de truststore, obteve `200` do discovery e do JWKS por TLS, e a API aceitou tokens reais (`200`) e recusou os demais (`401`/`403`) |
+| Next.js atrás do proxy, `NODE_EXTRA_CA_CERTS` restrito | Observado ([14.6](#146-nextjs-e-proxy-https)); a restrição ao processo consta no lançador (Documentado) |
+| Login real, TOTP/MFA, `acr`, callback, cookies | Observado ([14.7](#147-login-real-totp-e-mfa)); atributos dos cookies de sessão não documentados |
+| `401`, `403` e `CENTRAL` | Observado ([14.8](#148-autorização)) |
+| Migrations e contagens | Observado ([14.5](#145-flyway-v1-e-hibernate-validate) e [14.10](#1410-fluxo-do-registro-pwa-postgresql-e-central)) |
+| Correlação de UUIDs | Observada ([14.10](#1410-fluxo-do-registro-pwa-postgresql-e-central)) |
+| Testes negativos OIDC e logout local | Observados em registro sanitizado fora do Git ([14.11](#1411-testes-negativos-e-limitações), [14.9](#149-sessão-renovação-e-logout)) |
+| Varredura de segredos reproduzível | Executada ([14.15](#1415-varredura-final-de-segredos)); o *script* **não** está versionado |
+| Encerramento e remoção do diretório da execução | **Pendente** ([14.16](#1416-pendências-para-o-encerramento-seguro-do-laboratório)) |
+
+### 14.14 Auditorias Codex R1 e R2 e reconciliações
+
+As auditorias independentes **INT-01.3-R1** e **INT-01.3-R2** (Codex) concluíram **APROVADO COM AJUSTES**, **sem achados P0 ou P1**. Os relatórios **não** estão no repositório nem no diretório da execução e **não** foram consultados na consolidação: o resultado e os ajustes abaixo vêm do pedido da INT-01.3-E e são **Reportados**.
+
+| # | Ajuste | Tratamento | Onde |
+| --- | --- | --- | --- |
+| 1 | `200` em t = 345 s não prova renovação | Registrada a evidência de `lastAccess` no Keycloak e sua limitação | [14.9](#149-sessão-renovação-e-logout) |
+| 2 | Registrar construção e início da API | Maven Wrapper, `java -jar` e argumentos JVM temporários; testes ignorados no build | [14.2](#142-identificação-ambiente-e-versões) |
+| 3 | `SyntaxError` na D4 | Coleta afetada (inferida), causa e evidências independentes | [14.10](#1410-fluxo-do-registro-pwa-postgresql-e-central) |
+| 4 | Procedimento JDBC da D | Descrito de forma sanitizada, com a parte reportada identificada | [14.10](#1410-fluxo-do-registro-pwa-postgresql-e-central) |
+| 5 | Sem afirmar idempotência ou exatamente uma vez | Alcance do resultado delimitado a um único envio | [14.10](#1410-fluxo-do-registro-pwa-postgresql-e-central) |
+| 6 | Distinguir observado, documentado e reportado | Coluna "Situação" e definições no início da seção | início desta seção |
+| — | Teste de regressão do proxy e varredura de segredos | Entregues na INT-01.3-E | [14.12](#1412-correção-do-proxy-e-teste-de-regressão), [14.15](#1415-varredura-final-de-segredos) |
+
+### 14.15 Varredura final de segredos
+
+**Candidatos à publicação (lista explícita).** A varredura **não** foi executada contra o diretório da execução, cujos arquivos operacionais não são publicáveis.
+
+| Arquivo candidato | `sha256` | Situação |
+| --- | --- | --- |
+| `infra/int01/proxy-https.mjs` (corrigido, não commitado) | `6900e04af4ba4bc173e55c8313ad68fe9d9ca8ca7ee5afed7345093fd4d0a98e` | Publicável |
+| `infra/int01/proxy-https.test.mjs` | `a246288ef04b14385dffd3c8c617b14c47e75894a359d8473abbcf36d4ac898d` | Publicável |
+| `docs/validacao-integrada-int-01.md` | não se registra o próprio `sha256` neste arquivo (circular); consta no relatório da entrega | Publicável |
+| `d2-01-pwa-formulario-vazio.png` | `72f7c29e138c22f0b9a4ffeb3d1c2b765a91ec3345b0057e4f5283eb1d6c5d95` | Candidata, **não adicionada ao Git** (aguarda aprovação) |
+| `d2-02-pwa-formulario-preenchido.png` | `fa4938cc23accb051be2778a61ae4b401061c9e71846d92c14a0f1918404e096` | Candidata, não adicionada |
+| `d2-03-pwa-confirmacao.png` | `a16b577ecc4a639e5e4816e929e371090d00f67b6101ada3cbefb2a1e694aa87` | Candidata, não adicionada |
+| `d4-01-profissional-sem-sessao.png` | `a26c396f39df255844834539adb4919b966582ce4e89da09fd2939aa12154ce7` | Candidata, não adicionada |
+| `d4-03-keycloak-mfa.png` | `a0e52cf512f78a36afc0c3318d72ba3411ef07740e662978812df4a21ab1c8ec` | Candidata, não adicionada (mostra o nome da conta sintética; campo de código vazio) |
+| `d4-04-profissional-lista-central.png` | `477a240228a4ad09f9515ccfc492f5211248b042e6e090e36408061e34112dd2` | Candidata, não adicionada |
+| `d4-02-keycloak-credenciais.png` | `9516e2b301c8d26272da9665dfcd1ec035904dc7fc0d789391f9941b0a013011` | **BLOQUEADA**: formulário com o campo de senha preenchido (o comprimento da senha fica visível) e a conta sintética |
+
+**Método.** *Script* de apoio em Python (`-I`), **fora do Git** (`sha256` `917c9a2b388b27278824b71a0944d3512cd600c88bb63535f3045c8552743e50`), sem dependências, com *core dump* desativado, que imprime somente categoria, arquivo, contagem e veredito:
+
+- **Padrões** (arquivos de texto): JWT, chave privada PEM, `Bearer` longo, cabeçalho de cookie com valor longo, `access_token`/`refresh_token`/`id_token`/`client_secret`/`code_verifier` com valor, atribuição de senha, credencial em URL, URI de matrícula TOTP (esquema `otpauth`), sequência *base32* longa (segredo TOTP) e *hex* longo (**informativo**: *hashes* e identificadores).
+- **Segredos sintéticos conhecidos:** **18 valores** lidos em memória, sem cópia nem registro, **somente** dos arquivos sintéticos desta execução (chaves de variáveis cujo nome contém `PASS`, `SECRET`, `TOKEN`, `KEY` ou `SENHA` nos dois arquivos de ambiente sintéticos; segredos TOTP das duas contas; senha do truststore; corpo das chaves privadas da CA, do Keycloak e do painel). Cada valor foi procurado em quatro formas (original, codificada em URL, *base64* e *base64url*). Não se gravam *hashes* de senhas nem de segredos; a comparação é direta e em memória. O código OTP de 6 dígitos **não** foi pesquisado, por ser ambíguo. Valores com menos de 8 caracteres seriam ignorados (nenhum).
+- **Controle positivo:** antes da varredura, cada categoria e a busca de valores conhecidos foram verificadas com amostras fictícias em memória (resultado **OK**).
+- **Capturas:** inspeção visual das 7 imagens, verificação da ausência de metadados textuais PNG (`tEXt`, `iTXt`, `zTXt`, `eXIf`, `tIME`) e busca dos valores e padrões nos bytes. A busca em bytes de PNG comprimido tem valor limitado; a conclusão das capturas se baseia na **inspeção visual**.
+
+**Resultado.**
+
+| Arquivo | Categorias com ocorrência bloqueante | *Hex* longo (informativo) | Veredito |
+| --- | --- | --- | --- |
+| `infra/int01/proxy-https.mjs` | 0 | 0 | LIMPO |
+| `infra/int01/proxy-https.test.mjs` | 0 | 0 | LIMPO |
+| `docs/validacao-integrada-int-01.md` | 0 | *hashes* e identificadores de containers, cluster e *commit* | LIMPO |
+| 7 capturas | sem metadados textuais e sem valores nos bytes; inspeção visual: 6 sem credenciais, 1 (`d4-02`) com campo de senha preenchido | — | 6 candidatas, 1 **BLOQUEADA** |
+
+**Falsos positivos (registrados para evitar o problema da S13, 13.10).** A primeira passagem acusou 2 ocorrências de "segredo sintético conhecido" neste documento. A causa foi o critério de seleção de variáveis: o nome `INT01_KEYCLOAK_HOSTNAME` casa com `KEY`, e o valor (o hostname do Keycloak, que já constava neste documento e não é segredo) foi tratado como segredo. O critério foi corrigido (`KEY` não seguido de `CLOAK`), o número de valores pesquisados passou a 18, e a varredura foi repetida com o controle positivo. Uma segunda ocorrência (`otpauth`, 1 no documento) era a própria descrição do padrão no método acima, e não uma URI de matrícula; a redação foi alterada, e o critério da varredura **não** foi relaxado. Os conjuntos de arquivos e de valores estão descritos acima e a saída contém contagens, sem valores.
+
+**Materiais que permanecem no diretório da execução (não publicáveis):** arquivos de ambiente e de argumentos (`int01.env`, identidade sintética, `api.env`, `jvm.args`), segredos e último código TOTP, CA e chaves privadas, truststore e sua senha, perfis do Firefox (cookies e sessões), registros operacionais e brutos (`evidencias.jsonl`, logs da API, do Next.js e do proxy), arquivos `*.pid`, *scripts* operacionais e os demais artefatos das etapas A1 a D.
+
+**Cobertura e limitações.** Cobertura realizada: 3 arquivos de texto (dois deles de código) e 7 imagens, nos estados descritos. Não cobre: o histórico do Git, outros arquivos do repositório, o diretório da execução, imagens futuras ou versões posteriores destes arquivos (a varredura deve ser repetida se qualquer um mudar). Os padrões são heurísticas e podem não detectar segredos fora do formato esperado; a busca de valores conhecidos só encontra o que está nas fontes sintéticas lidas (ficam de fora tokens de sessão, identificadores de sessão e códigos OTP). Não há OCR: o texto das capturas foi conferido **visualmente**. O *script* de varredura não está versionado; versioná-lo exige aprovação.
+
+### 14.16 Pendências para o encerramento seguro do laboratório
+
+O laboratório **continua ativo**: três containers e duas redes do projeto, a API, o Next.js e o proxy. Nada foi encerrado nem removido.
+
+1. Encerrar o proxy, o Next.js e a API (`SIGTERM`) e confirmar a ausência de listeners nas portas 19443, 13000 e 18081.
+2. Encerrar as sessões SSO e BFF das contas sintéticas, ou aceitar que desaparecem com os bancos `tmpfs`.
+3. Aplicar o procedimento "Antes de encerrar" da [seção 8](#8-proteção-dos-recursos-anteriores), **ainda não exercitado**: conferência de containers e redes por rótulo e ID, `down` sem `-v` e sem `--remove-orphans`, e três listagens por rótulo vazias; os recursos anteriores (`sfimoveis`, `pre-hospitalar` e `prehosp-a42`) não podem ser tocados.
+4. Decidir quais evidências brutas, se alguma, ainda serão necessárias (por exemplo, para a banca) **antes** de remover o diretório da execução; depois removê-lo (chaves, segredos, perfis do Firefox, truststore).
+5. Aprovar, ou não, a inclusão das 6 capturas candidatas no Git; recapturar `d4-02` sem a senha preenchida, se for necessária.
+6. Commitar a correção do proxy, o teste e esta documentação (dois *commits*, por responsabilidade) e decidir se a varredura de segredos será versionada.
+7. Os certificados expiram em 15/11/2026: depois disso, o ambiente só pode ser recriado.
