@@ -10,4 +10,6 @@ public interface OcorrenciaRepository {
     void save(Ocorrencia ocorrencia);
 
     Optional<Ocorrencia> buscarPorId(OcorrenciaId id);
+
+    boolean atualizarAvaliacaoSeRecebida(Ocorrencia ocorrenciaAvaliada);
 }

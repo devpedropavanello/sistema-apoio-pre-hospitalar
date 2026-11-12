@@ -493,8 +493,12 @@ class OcorrenciaRepositoryJpaAdapterIntegrationTest {
     void rejeitaArgumentosNulos() {
         OcorrenciaJpaMapper mapper = new OcorrenciaJpaMapper();
 
-        assertThrows(NullPointerException.class, () -> new OcorrenciaRepositoryJpaAdapter(null, mapper));
-        assertThrows(NullPointerException.class, () -> new OcorrenciaRepositoryJpaAdapter(repository, null));
+        assertThrows(NullPointerException.class,
+                () -> new OcorrenciaRepositoryJpaAdapter(null, mapper, entityManager));
+        assertThrows(NullPointerException.class,
+                () -> new OcorrenciaRepositoryJpaAdapter(repository, null, entityManager));
+        assertThrows(NullPointerException.class,
+                () -> new OcorrenciaRepositoryJpaAdapter(repository, mapper, null));
         assertThrows(NullPointerException.class, () -> adapter.save(null));
         assertThrows(NullPointerException.class, () -> adapter.buscarPorId(null));
     }

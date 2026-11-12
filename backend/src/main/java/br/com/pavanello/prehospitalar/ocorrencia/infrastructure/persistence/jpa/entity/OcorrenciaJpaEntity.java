@@ -57,6 +57,7 @@ public class OcorrenciaJpaEntity implements Persistable<UUID> {
     @Column(
             name = "status",
             nullable = false,
+            updatable = false,
             length = 20
     )
     private StatusOcorrencia status;
@@ -69,19 +70,19 @@ public class OcorrenciaJpaEntity implements Persistable<UUID> {
     )
     private Instant registradaEm;
 
-    @Column(name = "avaliacao_observacoes", columnDefinition = "TEXT")
+    @Column(name = "avaliacao_observacoes", updatable = false, columnDefinition = "TEXT")
     private String avaliacaoObservacoes;
 
-    @Column(name = "avaliada_em", secondPrecision = 6)
+    @Column(name = "avaliada_em", updatable = false, secondPrecision = 6)
     private Instant avaliadaEm;
 
-    @Column(name = "avaliador_issuer", columnDefinition = "TEXT")
+    @Column(name = "avaliador_issuer", updatable = false, columnDefinition = "TEXT")
     private String avaliadorIssuer;
 
-    @Column(name = "avaliador_subject", columnDefinition = "TEXT")
+    @Column(name = "avaliador_subject", updatable = false, columnDefinition = "TEXT")
     private String avaliadorSubject;
 
-    @Column(name = "avaliador_papel", columnDefinition = "TEXT")
+    @Column(name = "avaliador_papel", updatable = false, columnDefinition = "TEXT")
     private String avaliadorPapel;
 
     @Transient
