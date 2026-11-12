@@ -14,11 +14,13 @@ public final class Ocorrencia {
     public static final String CAMPO_LOCALIZACAO = "localizacao";
     public static final String CAMPO_REGISTRADA_EM = "registradaEm";
     public static final String CAMPO_AVALIACAO = "avaliacao";
+    public static final String CAMPO_STATUS = "status";
 
     public static final String OBRIGATORIO = "OBRIGATORIO";
     public static final String TAMANHO_EXCEDIDO = "TAMANHO_EXCEDIDO";
     public static final String FORMATO_INVALIDO = "FORMATO_INVALIDO";
     public static final String ANTERIOR_AO_REGISTRO = "ANTERIOR_AO_REGISTRO";
+    public static final String INCOMPATIVEL_COM_STATUS = "INCOMPATIVEL_COM_STATUS";
 
     private static final Pattern TELEFONE = Pattern.compile("^\\+[1-9][0-9]{1,14}$");
 
@@ -31,22 +33,31 @@ public final class Ocorrencia {
     private final AvaliacaoOcorrencia avaliacao;
 
     private Ocorrencia(OcorrenciaId id, String descricao, String telefoneContato,
-            Localizacao localizacao, Instant registradaEm, AvaliacaoOcorrencia avaliacao) {
+            Localizacao localizacao, StatusOcorrencia status, Instant registradaEm, AvaliacaoOcorrencia avaliacao) {
         this.id = obrigatorio(CAMPO_ID, id);
-        this.descricao = normalizarDescricao(descricao);
-        this.telefoneContato = normalizarTelefone(telefoneContato);
+        this.descricao = validarDescricao(descricao);
+        this.telefoneContato = validarTelefone(telefoneContato);
         this.localizacao = obrigatorio(CAMPO_LOCALIZACAO, localizacao);
+        this.status = obrigatorio(CAMPO_STATUS, status);
         this.registradaEm = obrigatorio(CAMPO_REGISTRADA_EM, registradaEm);
+        if ((status == StatusOcorrencia.AVALIADA) != (avaliacao != null)) {
+            throw new OcorrenciaInvalidaException(CAMPO_AVALIACAO, INCOMPATIVEL_COM_STATUS);
+        }
         if (avaliacao != null && avaliacao.avaliadaEm().isBefore(this.registradaEm)) {
             throw new OcorrenciaInvalidaException(AvaliacaoOcorrencia.CAMPO_AVALIADA_EM, ANTERIOR_AO_REGISTRO);
         }
         this.avaliacao = avaliacao;
-        this.status = avaliacao == null ? StatusOcorrencia.RECEBIDA : StatusOcorrencia.AVALIADA;
     }
 
     public static Ocorrencia create(OcorrenciaId id, String descricao, String telefoneContato,
             Localizacao localizacao, Instant registradaEm) {
-        return new Ocorrencia(id, descricao, telefoneContato, localizacao, registradaEm, null);
+        return new Ocorrencia(obrigatorio(CAMPO_ID, id), normalizarDescricao(descricao),
+                normalizarTelefone(telefoneContato), localizacao, StatusOcorrencia.RECEBIDA, registradaEm, null);
+    }
+
+    public static Ocorrencia reconstituir(OcorrenciaId id, String descricao, String telefoneContato,
+            Localizacao localizacao, StatusOcorrencia status, Instant registradaEm, AvaliacaoOcorrencia avaliacao) {
+        return new Ocorrencia(id, descricao, telefoneContato, localizacao, status, registradaEm, avaliacao);
     }
 
     public Ocorrencia avaliar(AvaliacaoOcorrencia avaliacao) {
@@ -54,7 +65,8 @@ public final class Ocorrencia {
         if (status != StatusOcorrencia.RECEBIDA) {
             throw new OcorrenciaJaAvaliadaException(id);
         }
-        return new Ocorrencia(id, descricao, telefoneContato, localizacao, registradaEm, avaliacao);
+        return new Ocorrencia(id, descricao, telefoneContato, localizacao, StatusOcorrencia.AVALIADA,
+                registradaEm, avaliacao);
     }
 
     public OcorrenciaId id() {
@@ -101,7 +113,13 @@ public final class Ocorrencia {
     }
 
     private static String normalizarDescricao(String valor) {
-        String descricao = textoObrigatorio(CAMPO_DESCRICAO, valor);
+        return validarDescricao(textoObrigatorio(CAMPO_DESCRICAO, valor));
+    }
+
+    private static String validarDescricao(String descricao) {
+        if (obrigatorio(CAMPO_DESCRICAO, descricao).isBlank()) {
+            throw new OcorrenciaInvalidaException(CAMPO_DESCRICAO, OBRIGATORIO);
+        }
         if (descricao.codePointCount(0, descricao.length()) > TAMANHO_MAXIMO_DESCRICAO) {
             throw new OcorrenciaInvalidaException(CAMPO_DESCRICAO, TAMANHO_EXCEDIDO);
         }
@@ -112,7 +130,13 @@ public final class Ocorrencia {
     }
 
     private static String normalizarTelefone(String valor) {
-        String telefone = textoObrigatorio(CAMPO_TELEFONE, valor);
+        return validarTelefone(textoObrigatorio(CAMPO_TELEFONE, valor));
+    }
+
+    private static String validarTelefone(String telefone) {
+        if (obrigatorio(CAMPO_TELEFONE, telefone).isBlank()) {
+            throw new OcorrenciaInvalidaException(CAMPO_TELEFONE, OBRIGATORIO);
+        }
         if (!TELEFONE.matcher(telefone).matches()) {
             throw new OcorrenciaInvalidaException(CAMPO_TELEFONE, FORMATO_INVALIDO);
         }
