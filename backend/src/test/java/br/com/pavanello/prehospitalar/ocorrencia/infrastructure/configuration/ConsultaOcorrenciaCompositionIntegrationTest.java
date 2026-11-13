@@ -171,7 +171,7 @@ class ConsultaOcorrenciaCompositionIntegrationTest {
     }
 
     @Test
-    void naoExpoeNenhumEndpointHttpAlemDoRegistroEDasDuasConsultasAprovadas() {
+    void naoExpoeNenhumEndpointHttpAlemDoRegistroDasDuasConsultasEDaAvaliacaoAprovados() {
         RequestMappingHandlerMapping mapeamentos = context.getBean(
                 "requestMappingHandlerMapping", RequestMappingHandlerMapping.class);
 
@@ -184,6 +184,7 @@ class ConsultaOcorrenciaCompositionIntegrationTest {
         assertEquals(List.of(
                 "[GET] [/api/v1/ocorrencias/{id}]",
                 "[GET] [/api/v1/ocorrencias]",
+                "[POST] [/api/v1/ocorrencias/{id}/avaliacao]",
                 "[POST] [/api/v1/ocorrencias]"), rotas);
     }
 

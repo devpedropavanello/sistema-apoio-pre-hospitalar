@@ -1,9 +1,11 @@
 # REG-01.4.1 — Contrato interno da avaliação de ocorrências
 
 Este documento descreve o caso de uso de aplicação **efetivamente implementado** na REG-01.4.1.
-É um contrato **interno**: não existe endpoint HTTP, DTO HTTP, extração de identidade JWT nem
-verificação de papel para a avaliação nesta etapa. A exposição HTTP e o controle de acesso
-pertencem à REG-01.4.2 e **não estão implementados**.
+É um contrato **interno**: o caso de uso não conhece endpoint HTTP, DTO HTTP, extração de
+identidade JWT nem verificação de papel. A exposição HTTP (`POST /api/v1/ocorrencias/{id}/avaliacao`),
+a extração da identidade JWT e o controle de acesso (exclusivamente `REGULADOR`) pertencem à REG-01.4.2
+e estão descritos em [`avaliacao-ocorrencia-http.md`](avaliacao-ocorrencia-http.md). Nenhum frontend
+ou BFF executa avaliações.
 
 > **Significado de `AVALIADA`.** Indica apenas que um profissional registrou uma avaliação manual
 > (observações em texto livre, autoria e instante). Não representa classificação clínica, triagem
@@ -36,7 +38,7 @@ não depende de HTTP, Spring Security, Keycloak ou JPA; a única dependência de
   (`campo = "observacoes"`, códigos `OBRIGATORIO`, `TAMANHO_EXCEDIDO`, `FORMATO_INVALIDO`).
 - **Pré-condição de autoria confiável:** `autor` já chega como Value Object válido, construído por um
   adapter de entrada confiável a partir de uma identidade autenticada. O caso de uso não normaliza,
-  não reinterpreta e não verifica autorização sobre `issuer`/`subject`. Essa construção será
+  não reinterpreta e não verifica autorização sobre `issuer`/`subject`. Essa construção é
   responsabilidade da REG-01.4.2.
 - Não há campos de papel, status, instante, dados do cidadão, dados clínicos adicionais,
   classificação ou despacho.

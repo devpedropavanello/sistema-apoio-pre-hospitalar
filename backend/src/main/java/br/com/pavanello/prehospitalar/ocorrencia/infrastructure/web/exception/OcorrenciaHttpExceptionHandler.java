@@ -9,6 +9,8 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
@@ -16,7 +18,10 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 
 import br.com.pavanello.prehospitalar.ocorrencia.application.exception.OcorrenciaNaoEncontradaException;
 import br.com.pavanello.prehospitalar.ocorrencia.application.exception.ParametrosConsultaInvalidosException;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.AvaliacaoOcorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaInvalidaException;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaJaAvaliadaException;
+import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.dto.AvaliarOcorrenciaRequest;
 
 @RestControllerAdvice
 public class OcorrenciaHttpExceptionHandler extends ResponseEntityExceptionHandler {
@@ -25,6 +30,9 @@ public class OcorrenciaHttpExceptionHandler extends ResponseEntityExceptionHandl
     static final String CODIGO_ERRO_INTERNO = "ERRO_INTERNO";
     static final String CODIGO_PARAMETRO_INVALIDO = "PARAMETRO_INVALIDO";
     static final String CODIGO_OCORRENCIA_NAO_ENCONTRADA = "OCORRENCIA_NAO_ENCONTRADA";
+    static final String CODIGO_OCORRENCIA_JA_AVALIADA = "OCORRENCIA_JA_AVALIADA";
+
+    private static final String RESTRICAO_NOT_BLANK = "NotBlank";
 
     @ExceptionHandler(OcorrenciaInvalidaException.class)
     ResponseEntity<Object> handleOcorrenciaInvalida(OcorrenciaInvalidaException ex, WebRequest request) {
@@ -74,6 +82,22 @@ public class OcorrenciaHttpExceptionHandler extends ResponseEntityExceptionHandl
         return handleExceptionInternal(ex, problema, new HttpHeaders(), HttpStatus.NOT_FOUND, request);
     }
 
+    @ExceptionHandler(OcorrenciaJaAvaliadaException.class)
+    ResponseEntity<Object> handleOcorrenciaJaAvaliada(OcorrenciaJaAvaliadaException ex, WebRequest request) {
+        ProblemDetail problema = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT,
+                "A ocorrência informada já foi avaliada.");
+        problema.setTitle("Ocorrência já avaliada");
+        problema.setProperty("codigo", CODIGO_OCORRENCIA_JA_AVALIADA);
+
+        return handleExceptionInternal(ex, problema, new HttpHeaders(), HttpStatus.CONFLICT, request);
+    }
+
+    @ExceptionHandler(IdentidadeAvaliacaoInvalidaException.class)
+    void propagarIdentidadeAvaliacaoInvalida(IdentidadeAvaliacaoInvalidaException ex) {
+        throw ex;
+    }
+
     @ExceptionHandler(Exception.class)
     ResponseEntity<Object> handleFalhaInesperada(Exception ex, WebRequest request) {
         Throwable causaRaiz = NestedExceptionUtils.getRootCause(ex);
@@ -99,6 +123,28 @@ public class OcorrenciaHttpExceptionHandler extends ResponseEntityExceptionHandl
         problema.setProperty("codigo", CODIGO_CORPO_INVALIDO);
 
         return handleExceptionInternal(ex, problema, headers, status, request);
+    }
+
+    @Override
+    protected ResponseEntity<Object> handleMethodArgumentNotValid(
+            MethodArgumentNotValidException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        FieldError erroObservacoes = ex.getBindingResult().getFieldError(AvaliacaoOcorrencia.CAMPO_OBSERVACOES);
+        if (ex.getParameter() == null
+                || ex.getParameter().getParameterType() != AvaliarOcorrenciaRequest.class
+                || ex.getBindingResult().getErrorCount() != 1
+                || erroObservacoes == null
+                || !RESTRICAO_NOT_BLANK.equals(erroObservacoes.getCode())) {
+            return super.handleMethodArgumentNotValid(ex, headers, status, request);
+        }
+
+        ProblemDetail problema = ProblemDetail.forStatusAndDetail(
+                HttpStatus.UNPROCESSABLE_CONTENT,
+                "Revise o campo informado.");
+        problema.setTitle("Dados da ocorrência inválidos");
+        problema.setProperty("campo", AvaliacaoOcorrencia.CAMPO_OBSERVACOES);
+        problema.setProperty("codigo", AvaliacaoOcorrencia.OBRIGATORIO);
+
+        return handleExceptionInternal(ex, problema, headers, HttpStatus.UNPROCESSABLE_CONTENT, request);
     }
 
     @Override

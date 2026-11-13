@@ -1,6 +1,7 @@
 package br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web;
 
 import br.com.pavanello.prehospitalar.ocorrencia.application.exception.OcorrenciaNaoEncontradaException;
+import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.AvaliarOcorrenciaUseCase;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.ConsultarOcorrenciaUseCase;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.ListarOcorrenciasUseCase;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.RegistrarOcorrenciaUseCase;
@@ -86,6 +87,9 @@ class OcorrenciaConsultaControllerTest {
 
     @MockitoBean
     private RegistrarOcorrenciaUseCase registrarUseCase;
+
+    @MockitoBean
+    private AvaliarOcorrenciaUseCase avaliarUseCase;
 
     @MockitoBean
     private ConsultarOcorrenciaUseCase consultarUseCase;

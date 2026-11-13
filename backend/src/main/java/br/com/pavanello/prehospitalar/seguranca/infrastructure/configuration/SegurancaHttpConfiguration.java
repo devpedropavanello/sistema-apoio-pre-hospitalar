@@ -30,6 +30,7 @@ public class SegurancaHttpConfiguration {
     private static final String ROTA_REGISTRO_PUBLICO = "/api/v1/ocorrencias";
     private static final String ROTA_CONSULTA_LISTAGEM = "/api/v1/ocorrencias";
     private static final String ROTA_CONSULTA_DETALHE = "/api/v1/ocorrencias/{id}";
+    private static final String ROTA_AVALIACAO = "/api/v1/ocorrencias/{id}/avaliacao";
     private static final String ROTA_METADADOS_BLOQUEADOS = "/.well-known/**";
 
     @Bean
@@ -64,6 +65,8 @@ public class SegurancaHttpConfiguration {
                         .access(PoliticasDeAcesso.acessoConsultaOcorrencias())
                         .requestMatchers(rotas.matcher(HttpMethod.GET, ROTA_CONSULTA_DETALHE))
                         .access(PoliticasDeAcesso.acessoConsultaOcorrencias())
+                        .requestMatchers(rotas.matcher(HttpMethod.POST, ROTA_AVALIACAO))
+                        .access(PoliticasDeAcesso.acessoAvaliacaoOcorrencias())
                         .anyRequest().denyAll())
                 .build();
     }

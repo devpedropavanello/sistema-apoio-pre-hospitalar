@@ -31,6 +31,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
+import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.AvaliarOcorrenciaUseCase;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.ConsultarOcorrenciaUseCase;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.ListarOcorrenciasUseCase;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.RegistrarOcorrenciaUseCase;
@@ -79,6 +80,9 @@ class SegurancaConsultaOcorrenciasHttpTest {
 
     @MockitoBean
     private RegistrarOcorrenciaUseCase registrarUseCase;
+
+    @MockitoBean
+    private AvaliarOcorrenciaUseCase avaliarUseCase;
 
     @MockitoBean
     private ConsultarOcorrenciaUseCase consultarUseCase;

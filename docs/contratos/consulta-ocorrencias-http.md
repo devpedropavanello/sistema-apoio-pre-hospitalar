@@ -85,7 +85,7 @@ Resposta `200`:
 | Campo | Observação |
 | --- | --- |
 | `itens[].id` | UUID da ocorrência. |
-| `itens[].status` | Hoje só existe `RECEBIDA`. |
+| `itens[].status` | `RECEBIDA` ou, após a avaliação manual da REG-01.4.2, `AVALIADA` (veja [`avaliacao-ocorrencia-http.md`](avaliacao-ocorrencia-http.md)). `AVALIADA` não indica classificação clínica, despacho nem encaminhamento. |
 | `itens[].registradaEm` | Instante UTC (ISO-8601), com precisão de microssegundos preservada. |
 | `page`, `size` | Os valores efetivamente usados. |
 | `totalElementos` | Total de ocorrências da tabela, sem filtro. |
@@ -163,7 +163,7 @@ Exemplo de `400`:
 
 ## 7. Métodos e rotas bloqueados
 
-Tudo que não são os dois `GET` aprovados permanece bloqueado pela regra `denyAll`, **antes** do Spring MVC. Sem token, a resposta é `401`; com token válido (inclusive `CENTRAL` e `REGULADOR`), é `403`. Nada chega aos casos de uso.
+Tudo que não são os dois `GET` aprovados permanece bloqueado pela regra `denyAll`, **antes** do Spring MVC, exceto `POST /api/v1/ocorrencias/{id}/avaliacao`, liberado na REG-01.4.2 somente para `REGULADOR` (veja [`avaliacao-ocorrencia-http.md`](avaliacao-ocorrencia-http.md)). Sem token, a resposta é `401`; com token válido (inclusive `CENTRAL` e `REGULADOR`), é `403`. Nada chega aos casos de uso.
 
 | Requisição | Resultado |
 | --- | --- |
@@ -204,7 +204,7 @@ Todos usam dados sintéticos. Os testes com banco usam **PostgreSQL 17 descartá
 
 - **Acesso global:** os dois papéis veem todas as ocorrências do ambiente. Isolamento institucional **não existe** e é pré-requisito para qualquer uso real.
 - **Keycloak real somente em teste:** a validação com tokens reais e MFA foi feita na A4.2 (seção 11), em ambiente descartável. O MFA não está habilitado operacionalmente.
-- **Sem painel Next.js, despacho, alteração de status, IA ou áudio.** O BFF profissional, com login e sessão, existe como protótipo que consome somente a listagem, sem homologação com o Keycloak real; desde a BFF-01.5, uma interface mínima em `/profissional` apresenta essa listagem (identificador, status e data), sem painel (veja o [contrato do BFF profissional](bff-profissional-http.md)).
+- **Sem painel Next.js, despacho, IA ou áudio.** A única alteração de status é a avaliação manual por `REGULADOR` ([`avaliacao-ocorrencia-http.md`](avaliacao-ocorrencia-http.md)), sem consumidor no BFF ou na interface. O BFF profissional, com login e sessão, existe como protótipo que consome somente a listagem, sem homologação com o Keycloak real; desde a BFF-01.5, uma interface mínima em `/profissional` apresenta essa listagem (identificador, status e data), sem painel (veja o [contrato do BFF profissional](bff-profissional-http.md)).
 - **Sem OpenAPI** para as novas rotas (o projeto não possui documentação OpenAPI).
 - **Sem paginação por cursor, filtros ou busca.** A paginação por deslocamento não é estável sob escritas concorrentes.
 - **Sem índice** em `registrada_em`: a ordenação pode degradar com grande volume (sem verificação de desempenho).
