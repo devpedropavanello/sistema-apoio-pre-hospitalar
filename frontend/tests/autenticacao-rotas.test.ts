@@ -20,6 +20,7 @@ const ROTAS = {
   sessao: "../src/app/api/profissional/auth/sessao/route",
   logout: "../src/app/api/profissional/auth/logout/route",
   ocorrencias: "../src/app/api/profissional/ocorrencias/route",
+  detalheOcorrencia: "../src/app/api/profissional/ocorrencias/[id]/route",
 } as const;
 
 function listarArquivos(diretorio: string): string[] {
@@ -51,6 +52,7 @@ describe("rotas profissionais de autenticação", () => {
     const sessao = await import(ROTAS.sessao);
     const logout = await import(ROTAS.logout);
     const ocorrencias = await import(ROTAS.ocorrencias);
+    const detalheOcorrencia = await import(ROTAS.detalheOcorrencia);
 
     const metodos = (modulo: Record<string, unknown>) =>
       Object.keys(modulo)
@@ -63,12 +65,13 @@ describe("rotas profissionais de autenticação", () => {
     expect(metodos(sessao)).toEqual(["GET"]);
     expect(metodos(logout)).toEqual(["GET", "HEAD", "POST"]);
     expect(metodos(ocorrencias)).toEqual(["GET", "HEAD"]);
-    for (const modulo of [csrf, login, callback, sessao, logout, ocorrencias]) {
+    expect(metodos(detalheOcorrencia)).toEqual(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]);
+    for (const modulo of [csrf, login, callback, sessao, logout, ocorrencias, detalheOcorrencia]) {
       expect(modulo.dynamic).toBe("force-dynamic");
     }
   });
 
-  it("cria somente a rota de listagem de ocorrências além das rotas de autenticação", () => {
+  it("cria somente as rotas de listagem e de detalhe de ocorrências além das rotas de autenticação", () => {
     const rotas = listarArquivos(join(RAIZ, "src/app/api/profissional"))
       .map((arquivo) => relative(join(RAIZ, "src/app/api/profissional"), arquivo))
       .sort();
@@ -79,6 +82,7 @@ describe("rotas profissionais de autenticação", () => {
       "auth/login/route.ts",
       "auth/logout/route.ts",
       "auth/sessao/route.ts",
+      "ocorrencias/[id]/route.ts",
       "ocorrencias/route.ts",
     ]);
   });

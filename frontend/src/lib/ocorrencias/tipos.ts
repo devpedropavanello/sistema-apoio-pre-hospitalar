@@ -54,3 +54,23 @@ export type PaginaOcorrenciasProfissional = {
   totalElementos: number;
   totalPaginas: number;
 };
+
+export type LocalizacaoOcorrenciaProfissional = {
+  latitude: number | null;
+  longitude: number | null;
+  enderecoInformado: string | null;
+};
+
+export type DetalheOcorrenciaProfissional = {
+  id: string;
+  status: StatusOcorrenciaProfissional;
+  registradaEm: string;
+  descricao: string;
+  telefoneContato: string;
+  localizacao: LocalizacaoOcorrenciaProfissional;
+};
+
+export type ConsultaDetalheOcorrenciaProfissional = {
+  ocorrencia: DetalheOcorrenciaProfissional;
+  podeAvaliar: boolean;
+};
