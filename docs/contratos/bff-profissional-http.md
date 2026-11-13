@@ -1,6 +1,6 @@
 # Contrato HTTP do BFF profissional (Next.js)
 
-Este documento descreve o comportamento **efetivamente implementado** do BFF profissional no frontend Next.js (`frontend/`), nas etapas BFF-01.1 (infraestrutura OIDC e sessões), BFF-01.2 (login e sessão), BFF-01.3 (renovação de tokens e listagem de ocorrências), incluindo as correções da revisão BFF-01.3-R1, BFF-01.4 (logout local e cancelamento de transações OIDC identificáveis), incluindo as correções da revisão BFF-01.4-R1 (respostas tardias de sessões encerradas e login com sessão vigente), e BFF-01.5 (interface profissional mínima em `/profissional`, destino fixo do callback e representação HTML dos erros de navegação). As rotas, os códigos e os limites foram conferidos em `frontend/src/lib/autenticacao/`, `frontend/src/lib/ocorrencias/consulta-profissional-handler.ts`, `frontend/src/app/api/profissional/`, `frontend/src/app/profissional/`, `frontend/src/features/profissional/` e nos testes correspondentes. Quando houver diferença entre o planejamento e o código, vale o código.
+Este documento descreve o comportamento **efetivamente implementado** do BFF profissional no frontend Next.js (`frontend/`), nas etapas BFF-01.1 (infraestrutura OIDC e sessões), BFF-01.2 (login e sessão), BFF-01.3 (renovação de tokens e listagem de ocorrências), incluindo as correções da revisão BFF-01.3-R1, BFF-01.4 (logout local e cancelamento de transações OIDC identificáveis), incluindo as correções da revisão BFF-01.4-R1 (respostas tardias de sessões encerradas e login com sessão vigente), BFF-01.5 (interface profissional mínima em `/profissional`, destino fixo do callback e representação HTML dos erros de navegação) e REG-01.5-A (BFF de detalhe de ocorrência, sem interface). As rotas, os códigos e os limites foram conferidos em `frontend/src/lib/autenticacao/`, `frontend/src/lib/ocorrencias/consulta-profissional-handler.ts`, `frontend/src/lib/ocorrencias/detalhe-profissional-handler.ts`, `frontend/src/app/api/profissional/`, `frontend/src/app/profissional/`, `frontend/src/features/profissional/` e nos testes correspondentes. Quando houver diferença entre o planejamento e o código, vale o código.
 
 > **Escopo.** Protótipo **acadêmico**, para execução local, somente com **dados sintéticos**. O BFF **não** está homologado com o Keycloak real, **não** está em produção, e o client `pre-hospitalar-bff` permanece **desabilitado** no realm versionado. A autorização final continua sendo da API Spring Boot ([contrato HTTP das consultas](consulta-ocorrencias-http.md)).
 
@@ -29,8 +29,10 @@ Este documento descreve o comportamento **efetivamente implementado** do BFF pro
 | `GET` | `/api/profissional/auth/sessao` | `200 {"autenticado": true}` ou `401` (`SESSAO_AUSENTE`). |
 | `POST` | `/api/profissional/auth/logout` | Logout **local**: valida `Origin` e o token CSRF da sessão (`X-CSRF-Token`), invalida a sessão no servidor, cancela a transação OIDC identificável e responde `204` com os cookies expirados (seção 7). |
 | `GET` | `/api/profissional/ocorrencias` | Listagem paginada de ocorrências pelo BFF (seção 3). |
+| `GET` | `/api/profissional/ocorrencias/{id}` | Detalhe de uma ocorrência e capacidade de apresentação `podeAvaliar` (seção 3, REG-01.5-A). |
 
 - `HEAD` em `/csrf`, `/callback` e `/ocorrencias` responde `405` com `Allow: GET`, sem efeitos colaterais, sem ler a sessão e sem emitir cookie.
+- `HEAD` e `OPTIONS` em `/ocorrencias/{id}` são definidos explicitamente e respondem `405` com `Allow: GET` e os cabeçalhos de segurança, sem ler a sessão, sem renovar tokens, sem consultar a API e sem cabeçalhos CORS. Sem essa definição, o Next.js 16 executaria o `GET` para atender `HEAD` e responderia `OPTIONS` com `204` sem os cabeçalhos de segurança. `POST`, `PUT`, `PATCH` e `DELETE` recebem o `405` padrão do Next.js, sem executar o handler.
 - `GET` e `HEAD` em `/logout` respondem `405` com `Allow: POST`, sem corpo, sem ler a sessão e sem emitir cookie.
 - Todas as respostas JSON do BFF trazem `Cache-Control: no-store`, `Referrer-Policy: no-referrer` e `X-Content-Type-Options: nosniff`. As representações HTML de erro (seção 8) mantêm esses cabeçalhos.
 - O destino do callback é fixo e derivado somente de `BFF_PUBLIC_ORIGIN`, validada na configuração (HTTPS, sem caminho, query, fragmento ou credenciais). Não existem parâmetros `returnTo`/`next`, e `Host`, `X-Forwarded-Host` e parâmetros da URL do callback não influenciam o destino. A redirect URI OIDC registrada (`<BFF_PUBLIC_ORIGIN>/api/profissional/auth/callback`) não mudou.
@@ -95,6 +97,65 @@ Somente os campos aprovados, revalidados pelo BFF:
 - Campos extras da página ou dos itens (por exemplo, `descricao`, `telefoneContato`) são descartados.
 - Corpo da API limitado a **64 KiB**; acima disso, ou JSON/UTF-8 inválido: `502`.
 - **Timeout** da API: **10 segundos** (inclui a leitura do corpo): `504`.
+
+### Detalhe de uma ocorrência (REG-01.5-A)
+
+`GET /api/profissional/ocorrencias/{id}`
+
+O BFF encaminha **somente** um `GET` fixo para `${BACKEND_API_ORIGIN}/api/v1/ocorrencias/{id}` ([contrato da API](consulta-ocorrencias-http.md#4-detalhamento)), com as mesmas garantias da listagem: origem e caminho fixos (somente a origem de `BACKEND_API_ORIGIN` é usada), `Authorization: Bearer` anexado exclusivamente pelo servidor, `Accept: application/json`, sem cookies, `Origin`, `Referer`, `X-Forwarded-*`, query string ou outros cabeçalhos do navegador, `credentials: "omit"`, `cache: "no-store"`, `redirect: "error"`, corpo limitado a **64 KiB** e timeout de **10 segundos** (inclusive a leitura do corpo).
+
+- **Ordem:** cookie de sessão → sessão vigente → formato do `id` → configuração de `BACKEND_API_ORIGIN` → access token (com renovação, se necessária) → API. Requisições rejeitadas em qualquer etapa anterior não renovam tokens nem consultam a API.
+- **Identificador:** UUID canônico `8-4-4-4-12` hexadecimal, aceitando maiúsculas e minúsculas, como a API. Qualquer outro valor (vazio, abreviado como `1-1-1-1-1`, sem hífens, com chaves, espaços, barras, travessias, dígitos Unicode ou quebra de linha) resulta em `400 {"codigo": "PARAMETRO_INVALIDO", "campo": "id", "mensagem": "..."}`. O valor aceito é encaminhado sem alteração. Subrotas (`/{id}/avaliacao`) não existem no BFF (`404` do Next.js).
+- **Renovação compartilhada:** a listagem e o detalhe usam a **mesma instância** do renovador criada em `producao.ts`. O single-flight por sessão, o compare-and-swap, a invalidação e a proteção contra respostas tardias (seções 2, 4 e 7) valem igualmente para as duas rotas, inclusive entre si: uma listagem e um detalhe simultâneos da mesma sessão compartilham uma única renovação. Instâncias separadas reenviariam o mesmo refresh token, e a rotação de uso único encerraria a sessão.
+
+Resposta `200`:
+
+```json
+{
+  "ocorrencia": {
+    "id": "9c634733-8067-4ad6-9ddc-a792a1b95b0f",
+    "status": "RECEBIDA",
+    "registradaEm": "2026-10-20T15:00:00.123456Z",
+    "descricao": "Descrição sintética.",
+    "telefoneContato": "+5500000000000",
+    "localizacao": { "latitude": null, "longitude": null, "enderecoInformado": "Endereço fictício" }
+  },
+  "podeAvaliar": true
+}
+```
+
+Validação da resposta da API, antes da projeção (regras de `OcorrenciaDetalheResponse`, do domínio e das restrições da migration V1):
+
+| Campo | Regra |
+| --- | --- |
+| `id` | UUID canônico e igual, sem distinção de caixa, ao `id` solicitado |
+| `status` | `RECEBIDA` ou `AVALIADA` |
+| `registradaEm` | Instante ISO-8601 válido, repassado como texto (microssegundos preservados) |
+| `descricao` | Texto de 1 a 4000 pontos de código, não composto apenas por espaços, sem NUL; repassado **sem normalização** (bordas e conteúdos históricos, como uma tabulação isolada, são preservados) |
+| `telefoneContato` | E.164 (`^\+[1-9][0-9]{1,14}$`) |
+| `localizacao` | Objeto com `latitude`, `longitude` e `enderecoInformado` **presentes**; coordenadas ambas `null` ou ambas números finitos em `[-90, 90]` e `[-180, 180]`; endereço `null` ou texto de 1 a 500 pontos de código, não composto apenas por espaços, sem NUL; ao menos coordenadas ou endereço |
+
+- Coordenadas zero são valores reais e são devolvidas como `0`, nunca como ausência; campos opcionais ausentes são devolvidos como `null`.
+- Campos extras do detalhe ou da localização são descartados. Violações não são corrigidas: resultam em `502 RESPOSTA_INVALIDA`.
+
+**Capacidade `podeAvaliar`.** Calculada somente no servidor. É `true` apenas quando, cumulativamente: (1) a API respondeu `200` com corpo válido; (2) o **mesmo** access token usado na consulta (o renovado, quando houve renovação) contém `REGULADOR` em `resource_access["pre-hospitalar-api"].roles`; (3) a ocorrência está `RECEBIDA`. O payload do JWT é apenas decodificado (base64url estrito, UTF-8 estrito, JSON objeto, propriedades próprias): **não** há validação criptográfica no BFF, e o booleano é exclusivamente de **apresentação**, não autoriza nenhuma operação. A autorização definitiva continua no Spring Security da API. Resultam em `false`: `CENTRAL` isolado, papéis de outros clients, `realm_access`, papéis no topo do token, `scope`, `authorities`, variações de caixa ou prefixo (`regulador`, `ROLE_REGULADOR`, ` REGULADOR`), `roles` que não seja lista de textos, estruturas ausentes ou malformadas, token opaco ou com segmentos inválidos, status `AVALIADA`, e qualquer cabeçalho ou parâmetro enviado pelo navegador. Tokens, claims e papéis nunca aparecem na resposta.
+
+Erros do detalhe (corpos somente com `codigo`, `mensagem` e, quando aplicável, `campo` ou `autenticado: false`; sempre com `Cache-Control: no-store`, `Referrer-Policy: no-referrer` e `X-Content-Type-Options: nosniff`):
+
+| Status | `codigo` | Situação |
+| --- | --- | --- |
+| `400` | `PARAMETRO_INVALIDO` (`campo` `id`) | `id` fora do formato UUID canônico, rejeitado antes da API. |
+| `401` | `SESSAO_AUSENTE` | Mesmas regras da listagem (seções 2 e 5): sessão desconhecida na entrada expira o cookie; renovação rejeitada, logout durante a renovação e `401` da API encerram a sessão sem `Set-Cookie`. |
+| `403` | `ACESSO_NEGADO` | `403` da API; a sessão é mantida. |
+| `404` | `OCORRENCIA_NAO_ENCONTRADA` | `404` da API com o código `OCORRENCIA_NAO_ENCONTRADA`; `detail`, `instance` e demais campos do problema não são repassados. Um `404` sem esse código resulta em `502 RESPOSTA_INVALIDA`. |
+| `500` | `ERRO_INTERNO` | Falha inesperada no BFF. |
+| `502` | `FALHA_DE_COMUNICACAO`, `RESPOSTA_INVALIDA` | Falha de conexão, resposta truncada, redirecionamento, status inesperado; corpo inválido, acima do limite, fora do contrato ou `400` da API para um `id` já validado (incompatibilidade de contrato). |
+| `503` | `CONSULTA_NAO_CONFIGURADA`, `SERVICO_INDISPONIVEL`, `PROVEDOR_INDISPONIVEL`, `SERVICO_NAO_CONFIGURADO` | Como na listagem. |
+| `504` | `TEMPO_ESGOTADO` | A API não respondeu em 10 segundos. |
+
+- O `GET` não exige token CSRF: é uma leitura sem efeitos na API. A política CSRF continua restrita às operações de escrita (login e logout).
+- Como na listagem, uma consulta que **já obteve** o access token antes do logout pode concluir normalmente (seção 7); consultas seguintes respondem `401` sem acessar a API.
+- Nenhum dado da ocorrência é mantido em cache ou armazenamento no BFF, e nada é registrado em log.
 
 ## 4. Renovação do access token
 
@@ -341,6 +402,9 @@ npm run test:http  # gera o build de produção e executa a suíte HTTP obrigat�
 - Testes da BFF-01.4-R1: `tests/autenticacao-resposta-tardia.test.ts` (refresh tardio com sucesso, `invalid_grant` e falha indeterminada; `401` tardio da API; expiração preservada na entrada), `tests/autenticacao-login-sessao-vigente.test.ts` (`409` com contexto válido por cabeçalho e formulário, contexto inválido, `Origin` divergente, sessão expirada, forjada, malformada e duplicada, sessão criada durante a descoberta, novo login após logout) e três cenários acrescentados a `tests/http/autenticacao-logout.test.ts` (refresh tardio e `401` tardio da API com o mesmo cookie jar aplicando os `Set-Cookie` na ordem de chegada, e `409` com contexto pré-login instalado tardiamente). As asserções da BFF-01.3/01.4 que exigiam cookie expirado nas respostas assíncronas foram ajustadas ao novo contrato, mantendo a verificação de que a sessão é invalidada no servidor e de que a requisição seguinte expira o cookie.
 - Verificação por mutação (BFF-01.4-R1, revertida após a execução): restaurar a expiração do cookie nas respostas assíncronas e remover a verificação de sessão vigente no `POST /login` fez falhar os três cenários HTTP acrescentados (e os testes unitários correspondentes).
 - Requisitos locais da suíte HTTP: Node.js, `openssl` no `PATH` e portas livres em loopback. Não usa Keycloak, serviços externos nem credenciais reais.
+- Testes da REG-01.5-A: `tests/detalhe-ocorrencia-profissional.test.ts` (sessão ausente, forjada, duplicada, expirada e invalidada; identificadores válidos e inválidos sem renovação nem consulta; projeção fiel, coordenadas zero, campos opcionais e descrição histórica; `podeAvaliar` com `REGULADOR`, `CENTRAL`, `AVALIADA`, namespaces errados e claims malformadas; token renovado; erros, redirecionamento, truncamento, timeout, limite e contrato da API; renovação concorrente com a listagem; logout e substituição de sessão durante a consulta), `tests/detalhe-ocorrencia-rota.test.ts` (métodos exportados, `HEAD`/`OPTIONS` sem efeitos, composição de produção com um único renovador compartilhado) e `tests/http/detalhe-ocorrencia-profissional.test.ts` (composição real com provedor OIDC HTTPS sintético emitindo access tokens JWT com papéis: detalhe com `REGULADOR` e `CENTRAL`, `404`, identificadores codificados, métodos não previstos, renovação única compartilhada entre detalhe e listagem, logout durante a renovação e ausência de tokens, segredo, `sub` e claims nas respostas). A fixture `provedor-oidc-https.ts` ganhou `definirPapeisAccessToken`; sem chamá-la, os access tokens continuam opacos. `tests/autenticacao-rotas.test.ts` passou a incluir a nova rota.
+- Verificação por mutação (REG-01.5-A, revertida após a execução): criar um renovador separado para o detalhe fez falhar o teste de composição e, na suíte HTTP, a renovação concorrente com a listagem (`[200, 401]`, por reutilização do refresh token); remover a exigência de `RECEBIDA`, a exigência de roles textuais, a conferência do `id` solicitado, a validação do UUID, a exigência de coordenadas ou endereço, a conferência do código no `404`, a invalidação no `401`, a expiração do cookie na entrada, ou usar o token anterior à renovação no cálculo de `podeAvaliar`, seguir redirecionamentos ou encaminhar o cookie fez falhar testes específicos.
+- Resultado da execução da REG-01.5-A: `npm run test` com 34 arquivos e **1384** testes aprovados; `npm run test:http` (com `next build`) com 5 arquivos e **51** testes aprovados; `lint` e `typecheck` sem erros; nenhum teste ignorado. Linha de base antes da etapa: 32 arquivos e 1220 testes unitários.
 - Resultado da execução da BFF-01.5: `npm run test` com 32 arquivos e **1206** testes aprovados; `npm run test:http` (com `next build`) com 4 arquivos e **32** testes aprovados; `lint` e `typecheck` sem erros; nenhum teste ignorado.
 - Testes da BFF-01.5: `tests/autenticacao-erros-html.test.ts` (negociação de `Accept`, HTML por código de erro, `Set-Cookie` múltiplos, CSP, confidencialidade, JSON legado, invalidação preservada), caso de destino fixo em `tests/autenticacao-callback.test.ts`, `tests/cliente-bff-profissional.test.ts` (interpretação dos endpoints, validação da página, tempo limite e aborto sem cooperação do `fetch`), `tests/pagina-profissional.test.tsx` (estrutura da página e página pública preservada), `tests/area-profissional.test.tsx` (estados de sessão, login nativo, listagem, paginação, erros, revalidação, logout e respostas obsoletas, inclusive em `StrictMode`) e `tests/http/interface-profissional.test.ts` (`GET /profissional`, página inicial e manifesto, login por formulário com callback para `/profissional`, listagem, logout, HTML e JSON dos erros, POST público e ausência de segredos). As asserções de destino do callback em `tests/http/autenticacao-logout.test.ts` e `tests/http/consulta-ocorrencias-concorrencia.test.ts` passaram a exigir `/profissional`.
 - Verificação por mutação (BFF-01.5, revertida após a execução): remover a conferência da requisição vigente na listagem, a conferência de geração na verificação de sessão, a corrida com o sinal de aborto, o bloqueio de revalidação duplicada, o aborto na desmontagem, o bloqueio de login duplicado ou o critério de desempate da negociação fez falhar testes específicos. Três proteções são redundantes por construção e não foram isoladas por testes: a conferência de geração no `401` da listagem e o avanço de geração no logout (a desmontagem da listagem já descarta seus resultados) e o bloqueio de clique duplo no Sair (o botão deixa de existir após o primeiro clique).
@@ -351,7 +415,8 @@ npm run test:http  # gera o build de produção e executa a suíte HTTP obrigat�
 - **Armazenamento em memória**: sessões, transações e o controle de single-flight vivem no processo Node. Reiniciar o processo encerra todas as sessões. Exige **um único processo Node** (sem cluster, múltiplas réplicas ou serverless); com mais de um processo, a unicidade da renovação e o compare-and-swap **não** valem entre processos.
 - **Sem rate limiting operacional** no BFF; a capacidade é limitada apenas pelos limites de memória (100 sessões).
 - **Logout somente local**: sem revogação de tokens, sem RP-Initiated Logout e sem encerramento da sessão SSO do Keycloak (seção 7). O cancelamento de autenticações em andamento cobre apenas a transação identificada pelo cookie enviado no logout.
-- Sem consulta por ID e sem painel de regulação, triagem, despacho ou atendimento. A interface profissional (seção 9) é mínima: login, listagem paginada e logout local.
+- Sem painel de regulação, triagem, despacho ou atendimento. A interface profissional (seção 9) é mínima: login, listagem paginada e logout local. O detalhe por ID (REG-01.5-A) existe somente no BFF, ainda sem interface nem endpoint BFF de avaliação.
+- `podeAvaliar` decorre da leitura local, sem verificação de assinatura, das claims do access token obtido do provedor pelo próprio servidor. É uma indicação de apresentação; não substitui nem antecipa a autorização da API.
 - A interface não tem paginação refletida na URL nem atualização automática; a revalidação ocorre apenas ao recuperar foco ou visibilidade.
 - O `401` da API invalida a sessão mesmo quando se refere a um token anterior já renovado (falha fechada, pode causar novo login desnecessário).
 - Depois de um encerramento assíncrono (refresh rejeitado ou indeterminado, `401` da API), o cookie inválido permanece no navegador até a próxima requisição, que responde `401` e o expira. Ele nunca autentica (seção 2).
@@ -367,4 +432,5 @@ npm run test:http  # gera o build de produção e executa a suíte HTTP obrigat�
 - Confirmar `token_type`, `expires_in` e `refresh_expires_in` emitidos pelo Keycloak 26.8.1 e o comportamento de `refresh_expires_in: 0` (tokens offline).
 - Avaliar a política de rotação de refresh token no realm (`revokeRefreshToken` não está configurado no realm versionado) e os códigos de erro reais de refresh (`invalid_grant`, `invalid_client`, limitação de chamadas).
 - Validar a cadeia completa navegador → BFF → API com MFA (`acr=2`) e papéis `CENTRAL`/`REGULADOR`.
+- Confirmar, com tokens reais do Keycloak, que os papéis do client `pre-hospitalar-api` chegam em `resource_access` do access token emitido para o BFF (mapeadores do client scope) e que `podeAvaliar` reflete o papel `REGULADOR`. Os testes da REG-01.5-A usam provedores sintéticos.
 - Avaliar revogação de tokens (`revocation_endpoint`) e RP-Initiated Logout (`end_session_endpoint`, `post_logout_redirect_uri`, eventual retenção do ID token para `id_token_hint`) no Keycloak real, com as respectivas URIs de logout no client. Nenhum deles foi implementado na BFF-01.4.
