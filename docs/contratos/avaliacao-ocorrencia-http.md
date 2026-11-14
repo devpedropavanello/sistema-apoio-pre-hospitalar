@@ -11,7 +11,10 @@ persistência ou migrations.
 > sistema não executa nenhuma dessas ações a partir dela.
 
 Validação **acadêmica**, com dados sintéticos e identidades descartáveis. Não é homologação
-institucional, e não existe BFF nem interface profissional que consuma este endpoint.
+institucional. O BFF profissional expõe o `POST /api/profissional/ocorrencias/{id}/avaliacao` e o encaminha
+a este endpoint (REG-01.5-B, sem validação integrada com Keycloak e PostgreSQL
+reais), conforme o [contrato do BFF profissional](bff-profissional-http.md); não existe formulário nem
+consumidor React da avaliação.
 
 ## 1. Rota
 
@@ -191,7 +194,13 @@ As consultas (`GET` de listagem e detalhe) continuam com os mesmos campos e pass
 ## 10. Limites
 
 - Não há isolamento por instituição: qualquer `REGULADOR` pode avaliar qualquer ocorrência `RECEBIDA`.
-- Não há BFF nem interface profissional para a avaliação; o endpoint foi exercitado somente por testes.
+- O BFF profissional encaminha a avaliação a este endpoint (REG-01.5-B), exigindo sessão profissional,
+  `Origin` e token CSRF da sessão e anexando o access token mantido apenas no servidor. A autoria
+  continua derivada exclusivamente de `iss`/`sub` do JWT validado por esta API, e a autorização
+  definitiva de `REGULADOR` permanece aqui; o BFF não classifica, despacha nem encaminha. Não há
+  formulário nem consumidor React da avaliação, e a reconciliação visual do resultado ainda não foi
+  implementada (REG-01.5-C). O encaminhamento pelo BFF foi exercitado somente por testes com provedor
+  OIDC e API sintéticos, sem validação integrada com Keycloak e PostgreSQL reais.
 - O decoder do Spring Security converte `iss` e `sub` em texto antes do mapper (por exemplo, um `sub`
   numérico assinado chega como `"12345"`); a exigência de valores textuais do mapper atua sobre as
   claims já convertidas.
