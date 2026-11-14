@@ -74,3 +74,9 @@ export type ConsultaDetalheOcorrenciaProfissional = {
   ocorrencia: DetalheOcorrenciaProfissional;
   podeAvaliar: boolean;
 };
+
+export type AvaliacaoOcorrenciaConfirmada = {
+  id: string;
+  status: "AVALIADA";
+  avaliadaEm: string;
+};

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { criarAvaliacaoOcorrenciaProfissionalHandler } from "../ocorrencias/avaliacao-profissional-handler";
 import { criarConsultaOcorrenciasProfissionalHandler } from "../ocorrencias/consulta-profissional-handler";
 import { criarDetalheOcorrenciaProfissionalHandler } from "../ocorrencias/detalhe-profissional-handler";
 import { obterConfiguracaoProfissional, type ConfiguracaoProfissional } from "./configuracao";
@@ -39,3 +40,8 @@ const dependenciasConsultaOcorrencias = {
 export const consultaOcorrenciasProfissional = criarConsultaOcorrenciasProfissionalHandler(dependenciasConsultaOcorrencias);
 
 export const detalheOcorrenciaProfissional = criarDetalheOcorrenciaProfissionalHandler(dependenciasConsultaOcorrencias);
+
+export const avaliacaoOcorrenciaProfissional = criarAvaliacaoOcorrenciaProfissionalHandler({
+  ...dependenciasConsultaOcorrencias,
+  obterConfiguracao,
+});

@@ -244,7 +244,7 @@ describe("GET /api/profissional/ocorrencias/{id} na composição real do Next.js
     ["com espaço codificado", `${ID_RECEBIDA}%20`, 400],
     ["com barra codificada", `${ID_RECEBIDA}%2Favaliacao`, 400],
     ["com travessia codificada", `..%2F..%2Fv1%2Focorrencias%2F${ID_RECEBIDA}`, 400],
-    ["com subrota", `${ID_RECEBIDA}/avaliacao`, 404],
+    ["com subrota de avaliação", `${ID_RECEBIDA}/avaliacao`, 405],
   ])("identificador %s não chega à API", async (_caso, segmento, status) => {
     const { base } = exigir(servidor);
     const upstream = exigir(api);
