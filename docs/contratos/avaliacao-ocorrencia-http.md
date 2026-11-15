@@ -13,8 +13,9 @@ persistência ou migrations.
 Validação **acadêmica**, com dados sintéticos e identidades descartáveis. Não é homologação
 institucional. O BFF profissional expõe o `POST /api/profissional/ocorrencias/{id}/avaliacao` e o encaminha
 a este endpoint (REG-01.5-B, sem validação integrada com Keycloak e PostgreSQL
-reais), conforme o [contrato do BFF profissional](bff-profissional-http.md); não existe formulário nem
-consumidor React da avaliação.
+reais), conforme o [contrato do BFF profissional](bff-profissional-http.md); a interface profissional
+(REG-01.5-C) consome o BFF com revisão e confirmação explícita, validada somente em testes automatizados
+com `fetch` simulado.
 
 ## 1. Rota
 
@@ -197,9 +198,10 @@ As consultas (`GET` de listagem e detalhe) continuam com os mesmos campos e pass
 - O BFF profissional encaminha a avaliação a este endpoint (REG-01.5-B), exigindo sessão profissional,
   `Origin` e token CSRF da sessão e anexando o access token mantido apenas no servidor. A autoria
   continua derivada exclusivamente de `iss`/`sub` do JWT validado por esta API, e a autorização
-  definitiva de `REGULADOR` permanece aqui; o BFF não classifica, despacha nem encaminha. Não há
-  formulário nem consumidor React da avaliação, e a reconciliação visual do resultado ainda não foi
-  implementada (REG-01.5-C). O encaminhamento pelo BFF foi exercitado somente por testes com provedor
+  definitiva de `REGULADOR` permanece aqui; o BFF não classifica, despacha nem encaminha. A interface
+  profissional (REG-01.5-C) oferece formulário com revisão e confirmação explícita e reconcilia por nova
+  consulta os resultados `409` e indeterminados, sem repetir o `POST`; foi exercitada somente em testes
+  automatizados com `fetch` simulado. O encaminhamento pelo BFF foi exercitado somente por testes com provedor
   OIDC e API sintéticos, sem validação integrada com Keycloak e PostgreSQL reais.
 - O decoder do Spring Security converte `iss` e `sub` em texto antes do mapper (por exemplo, um `sub`
   numérico assinado chega como `"12345"`); a exigência de valores textuais do mapper atua sobre as
