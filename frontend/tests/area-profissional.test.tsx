@@ -88,6 +88,7 @@ function avisoDaSessao(): HTMLElement {
 
 async function renderizarAutenticado(primeira: Entrega = pagina(0, [ITEM_A], 1)) {
   programar(SESSAO, sessaoAtiva());
+  programar(CSRF, csrf());
   programar(ocorrencias(0), primeira);
   const resultado = render(<AreaProfissional />);
   await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
@@ -191,6 +192,7 @@ describe("estado da sessão na entrada", () => {
     expect(screen.queryByRole("button", { name: "Entrar" })).toBeNull();
 
     programar(SESSAO, sessaoAtiva());
+    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [], 0));
     await userEvent.click(screen.getByRole("button", { name: "Verificar novamente" }));
 
@@ -235,6 +237,7 @@ describe("login por navegação nativa", () => {
     await renderizarAnonimo();
     programar(CSRF, csrf());
     programar(SESSAO, sessaoAtiva());
+    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
     await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
@@ -294,7 +297,7 @@ describe("listagem de ocorrências", () => {
     expect(within(linhas[1] as HTMLElement).getByText("RECEBIDA")).toBeTruthy();
   });
 
-  it("apresenta tabela semântica somente com id, status e data UTC, preservando a ordem recebida", async () => {
+  it("apresenta tabela semântica somente com id, status, data UTC e ação de detalhe, preservando a ordem recebida", async () => {
     await renderizarAutenticado(
       pagina(0, [{ ...ITEM_B, descricao: "texto clínico sintético", telefoneContato: "+5500000000000" }, ITEM_A], 2),
     );
@@ -305,9 +308,10 @@ describe("listagem de ocorrências", () => {
       "Identificador",
       "Status",
       "Registrada em (UTC)",
+      "Detalhe",
     ]);
     const linhas = within(tabela).getAllByRole("row").slice(1);
-    expect(linhas.map((linha) => within(linha).getAllByRole("cell").length)).toEqual([3, 3]);
+    expect(linhas.map((linha) => within(linha).getAllByRole("cell").length)).toEqual([4, 4]);
     expect(linhas.map((linha) => within(linha).getAllByRole("cell")[0]?.textContent)).toEqual([ID_B, ID_A]);
     expect(within(linhas[1] as HTMLElement).getByText("RECEBIDA")).toBeTruthy();
     const instante = linhas[1]?.querySelector("time");
@@ -456,6 +460,7 @@ describe("listagem de ocorrências", () => {
     ["sessão indeterminada", () => new TypeError("Failed to fetch"), /não foi possível confirmar a sessão/i, "Sessão profissional ativa"],
   ])("503 PROVEDOR_INDISPONIVEL consulta a sessão uma única vez: %s", async (_caso, entrega, mensagem, estado) => {
     programar(SESSAO, sessaoAtiva());
+    programar(CSRF, csrf());
     programar(ocorrencias(0), erro(503, "PROVEDOR_INDISPONIVEL"));
     programar(SESSAO, entrega());
     render(<AreaProfissional />);
@@ -476,11 +481,13 @@ describe("revalidação da sessão", () => {
       document.dispatchEvent(new Event("visibilitychange"));
       window.dispatchEvent(new Event("focus"));
     });
+    programar(CSRF, csrf());
+    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
     await resolver(pendente, sessaoAtiva());
 
+    expect(await screen.findByRole("table")).toBeTruthy();
     expect(quantas(SESSAO)).toBe(2);
-    expect(quantas(ocorrencias(0))).toBe(1);
-    expect(screen.getByRole("table")).toBeTruthy();
+    expect(quantas(ocorrencias(0))).toBe(2);
   });
 
   it("ignora a mudança para documento oculto", async () => {
@@ -513,12 +520,14 @@ describe("revalidação da sessão", () => {
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
+    programar(CSRF, csrf());
+    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
     await act(async () => {
       pendente.rejeitar(new TypeError("Failed to fetch"));
     });
 
     expect(titulo("Sessão profissional ativa")).toBeTruthy();
-    expect(screen.getByRole("table")).toBeTruthy();
+    expect(await screen.findByRole("table")).toBeTruthy();
   });
 });
 
@@ -559,6 +568,7 @@ describe("logout local", () => {
     programar(CSRF, csrf());
     programar(LOGOUT, erro(403, "CSRF_INVALIDO"));
     programar(SESSAO, sessaoAtiva());
+    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
     await userEvent.click(screen.getByRole("button", { name: "Sair" }));
@@ -578,6 +588,7 @@ describe("logout local", () => {
     programar(CSRF, csrf());
     programar(LOGOUT, entrega());
     programar(SESSAO, sessaoAtiva());
+    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
     await userEvent.click(screen.getByRole("button", { name: "Sair" }));
@@ -617,6 +628,7 @@ describe("logout local", () => {
     await renderizarAutenticado();
     programar(CSRF, erro(503, "SERVICO_NAO_CONFIGURADO"));
     programar(SESSAO, sessaoAtiva());
+    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
     await userEvent.click(screen.getByRole("button", { name: "Sair" }));
@@ -635,7 +647,7 @@ describe("logout local", () => {
     await resolver(pendente, csrf());
 
     await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(CSRF)).toBe(2);
     expect(quantas(LOGOUT)).toBe(1);
   });
 });
@@ -670,6 +682,7 @@ describe("respostas obsoletas", () => {
     await sairComSucesso();
 
     programar(SESSAO, sessaoAtiva());
+    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
     act(() => {
       window.dispatchEvent(new Event("focus"));
@@ -699,6 +712,7 @@ describe("respostas obsoletas", () => {
     await userEvent.click(screen.getByRole("button", { name: "Próxima" }));
     await sairComSucesso();
     programar(SESSAO, sessaoAtiva());
+    programar(CSRF, csrf());
     const atual = adiar(ocorrencias(0));
     act(() => {
       window.dispatchEvent(new Event("focus"));
@@ -743,7 +757,8 @@ describe("respostas obsoletas", () => {
     await act(async () => undefined);
     expect(titulo("Verificando a sessão")).toBeTruthy();
 
-    adiar(ocorrencias(0));
+    adiar(CSRF);
+    programar(CSRF, csrf());
     const consultaVigente = adiar(ocorrencias(0));
     await resolver(sessaoVigente, sessaoAtiva());
     await act(async () => undefined);
@@ -756,9 +771,11 @@ describe("respostas obsoletas", () => {
 
   it("desmontagem aborta as consultas pendentes e descarta seus resultados", async () => {
     programar(SESSAO, sessaoAtiva());
+    programar(CSRF, csrf());
     const consulta = adiar(ocorrencias(0));
     const { unmount } = render(<AreaProfissional />);
     await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+    await waitFor(() => expect(quantas(ocorrencias(0))).toBe(1));
     const sinal = chamadas.at(-1)?.init.signal;
 
     unmount();
@@ -772,14 +789,15 @@ describe("respostas obsoletas", () => {
 function montarEmStrictMode(vigente: Entrega) {
   adiar(SESSAO);
   programar(SESSAO, sessaoAtiva());
-  const consultaDescartada = adiar(ocorrencias(0));
+  const vinculoDescartado = adiar(CSRF);
+  programar(CSRF, csrf());
   programar(ocorrencias(0), vigente);
   const resultado = render(
     <StrictMode>
       <AreaProfissional />
     </StrictMode>,
   );
-  return { ...resultado, consultaDescartada };
+  return { ...resultado, vinculoDescartado };
 }
 
 async function renderizarAutenticadoEmStrictMode(vigente: Entrega = pagina(0, [ITEM_A], 1)) {
@@ -790,9 +808,10 @@ async function renderizarAutenticadoEmStrictMode(vigente: Entrega = pagina(0, [I
 }
 
 function prepararNovaListagemEmStrictMode(vigente: Entrega): Adiada {
-  const consultaDescartada = adiar(ocorrencias(0));
+  const vinculoDescartado = adiar(CSRF);
+  programar(CSRF, csrf());
   programar(ocorrencias(0), vigente);
-  return consultaDescartada;
+  return vinculoDescartado;
 }
 
 function expectarListagemVigenteIntacta(): void {
@@ -804,11 +823,12 @@ function expectarListagemVigenteIntacta(): void {
 }
 
 describe("StrictMode e geração do ciclo de sessão", () => {
-  it("monta e remonta os efeitos descartando a primeira verificação e a primeira consulta", async () => {
+  it("monta e remonta os efeitos descartando a primeira verificação e a primeira aquisição do vínculo", async () => {
     await renderizarAutenticadoEmStrictMode();
 
     expect(quantas(SESSAO)).toBe(2);
-    expect(quantas(ocorrencias(0))).toBe(2);
+    expect(quantas(CSRF)).toBe(2);
+    expect(quantas(ocorrencias(0))).toBe(1);
     expectarListagemVigenteIntacta();
   });
 
@@ -838,14 +858,14 @@ describe("StrictMode e geração do ciclo de sessão", () => {
   });
 
   it.each([
-    ["200", (tardia: Adiada) => resolver(tardia, pagina(0, [ITEM_B], 1))],
-    ["401", (tardia: Adiada) => resolver(tardia, sessaoAusente())],
-    ["503 PROVEDOR_INDISPONIVEL", (tardia: Adiada) => resolver(tardia, erro(503, "PROVEDOR_INDISPONIVEL"))],
+    ["200 com outro token", (tardia: Adiada) => resolver(tardia, json(200, { csrfToken: "csrf-tardio-descartado" }))],
+    ["409 LOGIN_EM_ANDAMENTO", (tardia: Adiada) => resolver(tardia, erro(409, "LOGIN_EM_ANDAMENTO"))],
+    ["503 SERVICO_NAO_CONFIGURADO", (tardia: Adiada) => resolver(tardia, erro(503, "SERVICO_NAO_CONFIGURADO"))],
     ["rejeição da Promise", (tardia: Adiada) => act(async () => tardia.rejeitar(new TypeError("Failed to fetch")))],
-  ])("%s tardio da consulta descartada pela remontagem não altera a listagem vigente", async (_caso, entregar) => {
-    const { consultaDescartada } = await renderizarAutenticadoEmStrictMode();
+  ])("%s tardio do vínculo descartado pela remontagem não altera a listagem vigente", async (_caso, entregar) => {
+    const { vinculoDescartado } = await renderizarAutenticadoEmStrictMode();
 
-    await entregar(consultaDescartada);
+    await entregar(vinculoDescartado);
 
     expectarListagemVigenteIntacta();
     expect(screen.queryByText(ID_B)).toBeNull();
