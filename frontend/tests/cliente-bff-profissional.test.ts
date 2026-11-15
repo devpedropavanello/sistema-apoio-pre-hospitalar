@@ -4,6 +4,8 @@ import {
   PAGINA_MAXIMA,
   TAMANHO_PAGINA,
   TEMPO_LIMITE_MS,
+  avaliarOcorrencia,
+  consultarDetalhe,
   consultarOcorrencias,
   consultarSessao,
   encerrarSessao,
@@ -255,5 +257,275 @@ describe("encerrarSessao", () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
 
     expect(await encerrarSessao("token", sinal())).toEqual({ tipo: "indeterminado" });
+  });
+});
+
+const DETALHE = {
+  ocorrencia: {
+    id: ID,
+    status: "RECEBIDA",
+    registradaEm: "2026-10-20T15:00:00.123456Z",
+    descricao: "Descrição sintética.",
+    telefoneContato: "+5500000000000",
+    localizacao: { latitude: 0, longitude: 0, enderecoInformado: null },
+  },
+  podeAvaliar: true,
+};
+
+describe("consultarDetalhe", () => {
+  it("consulta GET na rota do BFF, sem cache, na mesma origem e sem corpo", async () => {
+    fetchMock.mockResolvedValue(json(200, DETALHE));
+
+    const resultado = await consultarDetalhe(ID, sinal());
+
+    const { url, init } = chamada();
+    expect(url).toBe(`/api/profissional/ocorrencias/${ID}`);
+    expect(init.method).toBe("GET");
+    expect(init.cache).toBe("no-store");
+    expect(init.credentials).toBe("same-origin");
+    expect(init.body).toBeUndefined();
+    expect(resultado).toEqual({ tipo: "detalhe", consulta: DETALHE });
+  });
+
+  it("preserva coordenadas zero e campos opcionais nulos", async () => {
+    fetchMock.mockResolvedValue(json(200, DETALHE));
+
+    const resultado = await consultarDetalhe(ID, sinal());
+
+    expect(resultado).toMatchObject({
+      consulta: { ocorrencia: { localizacao: { latitude: 0, longitude: 0, enderecoInformado: null } } },
+    });
+  });
+
+  it("descarta campos extras", async () => {
+    fetchMock.mockResolvedValue(
+      json(200, { ...DETALHE, extra: 1, ocorrencia: { ...DETALHE.ocorrencia, autor: "x", localizacao: { ...DETALHE.ocorrencia.localizacao, y: 2 } } }),
+    );
+
+    expect(await consultarDetalhe(ID, sinal())).toEqual({ tipo: "detalhe", consulta: DETALHE });
+  });
+
+  it.each([
+    ["ausente", { ocorrencia: DETALHE.ocorrencia }],
+    ["falso", { ...DETALHE, podeAvaliar: false }],
+    ["não booleano", { ...DETALHE, podeAvaliar: "true" }],
+  ])("trata podeAvaliar %s como não avaliável quando não é exatamente true", async (_caso, corpo) => {
+    fetchMock.mockResolvedValue(json(200, corpo));
+
+    expect(await consultarDetalhe(ID, sinal())).toMatchObject({ consulta: { podeAvaliar: false } });
+  });
+
+  it.each([
+    ["id divergente", { ...DETALHE, ocorrencia: { ...DETALHE.ocorrencia, id: "0b0e1f62-6b0a-4f4e-8a3c-1d2e3f4a5b6c" } }],
+    ["status desconhecido", { ...DETALHE, ocorrencia: { ...DETALHE.ocorrencia, status: "EM_ATENDIMENTO" } }],
+    ["descrição ausente", { ...DETALHE, ocorrencia: { ...DETALHE.ocorrencia, descricao: undefined } }],
+    ["telefone ausente", { ...DETALHE, ocorrencia: { ...DETALHE.ocorrencia, telefoneContato: undefined } }],
+    ["localização ausente", { ...DETALHE, ocorrencia: { ...DETALHE.ocorrencia, localizacao: undefined } }],
+    ["coordenada não numérica", { ...DETALHE, ocorrencia: { ...DETALHE.ocorrencia, localizacao: { latitude: "0", longitude: 0, enderecoInformado: null } } }],
+    ["sem objeto ocorrencia", { podeAvaliar: true }],
+  ])("rejeita 200 incompatível: %s", async (_caso, corpo) => {
+    fetchMock.mockResolvedValue(json(200, corpo));
+
+    expect(await consultarDetalhe(ID, sinal())).toEqual({ tipo: "falha", motivo: "resposta-invalida" });
+  });
+
+  it("aceita o id da resposta em caixa diferente da solicitada", async () => {
+    fetchMock.mockResolvedValue(json(200, { ...DETALHE, ocorrencia: { ...DETALHE.ocorrencia, id: ID.toUpperCase() } }));
+
+    expect(await consultarDetalhe(ID, sinal())).toMatchObject({ tipo: "detalhe" });
+  });
+
+  it.each([
+    [401, { codigo: "SESSAO_AUSENTE" }, { tipo: "sessao-ausente" }],
+    [403, { codigo: "ACESSO_NEGADO" }, { tipo: "acesso-negado" }],
+    [404, { codigo: "OCORRENCIA_NAO_ENCONTRADA" }, { tipo: "nao-encontrada" }],
+    [400, { codigo: "PARAMETRO_INVALIDO" }, { tipo: "falha", motivo: "comunicacao" }],
+    [500, { codigo: "ERRO_INTERNO" }, { tipo: "falha", motivo: "interna" }],
+    [502, { codigo: "FALHA_DE_COMUNICACAO" }, { tipo: "falha", motivo: "comunicacao" }],
+    [503, { codigo: "PROVEDOR_INDISPONIVEL" }, { tipo: "provedor-indisponivel" }],
+    [503, { codigo: "SERVICO_INDISPONIVEL" }, { tipo: "falha", motivo: "indisponivel" }],
+    [504, { codigo: "TEMPO_ESGOTADO" }, { tipo: "falha", motivo: "tempo-esgotado" }],
+  ])("interpreta HTTP %i (%o)", async (status, corpo, esperado) => {
+    fetchMock.mockResolvedValue(json(status, corpo));
+
+    expect(await consultarDetalhe(ID, sinal())).toEqual(esperado);
+  });
+
+  it("distingue falha de rede e aborto do chamador", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    expect(await consultarDetalhe(ID, sinal())).toEqual({ tipo: "falha", motivo: "rede" });
+
+    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
+    const controlador = new AbortController();
+    const pendente = consultarDetalhe(ID, controlador.signal);
+    controlador.abort();
+    expect(await pendente).toEqual({ tipo: "falha", motivo: "interrompida" });
+  });
+});
+
+const CONFIRMACAO = { id: ID, status: "AVALIADA", avaliadaEm: "2026-11-14T15:00:00.123456Z" };
+
+describe("avaliarOcorrencia", () => {
+  it("envia um único POST com somente observacoes, X-CSRF-Token e JSON, sem Origin nem cookies manuais", async () => {
+    fetchMock.mockResolvedValue(json(200, CONFIRMACAO));
+
+    const resultado = await avaliarOcorrencia(ID, "  Texto\ncom bordas  ", "token-da-sessao", sinal());
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const { url, init } = chamada();
+    const cabecalhos = new Headers(init.headers);
+    expect(url).toBe(`/api/profissional/ocorrencias/${ID}/avaliacao`);
+    expect(init.method).toBe("POST");
+    expect(init.cache).toBe("no-store");
+    expect(init.credentials).toBe("same-origin");
+    expect(cabecalhos.get("x-csrf-token")).toBe("token-da-sessao");
+    expect(cabecalhos.get("content-type")).toBe("application/json");
+    expect(cabecalhos.has("origin")).toBe(false);
+    expect(cabecalhos.has("cookie")).toBe(false);
+    expect(cabecalhos.has("authorization")).toBe(false);
+    expect(init.body).toBe(JSON.stringify({ observacoes: "  Texto\ncom bordas  " }));
+    expect(Object.keys(JSON.parse(String(init.body)) as object)).toEqual(["observacoes"]);
+    expect(resultado).toEqual({ tipo: "confirmada", confirmacao: CONFIRMACAO });
+  });
+
+  it("preserva o texto sem normalização, inclusive suplementares e NUL", async () => {
+    fetchMock.mockResolvedValue(json(200, CONFIRMACAO));
+    const texto = "\t😀 e\u0301 \u0000 fim \n";
+
+    await avaliarOcorrencia(ID, texto, "t", sinal());
+
+    expect((JSON.parse(String(chamada().init.body)) as { observacoes: string }).observacoes).toBe(texto);
+  });
+
+  it.each([
+    ["id divergente", { ...CONFIRMACAO, id: "0b0e1f62-6b0a-4f4e-8a3c-1d2e3f4a5b6c" }],
+    ["status diferente de AVALIADA", { ...CONFIRMACAO, status: "RECEBIDA" }],
+    ["avaliadaEm ausente", { id: ID, status: "AVALIADA" }],
+    ["avaliadaEm vazio", { ...CONFIRMACAO, avaliadaEm: "" }],
+    ["corpo não objeto", []],
+  ])("trata 200 incompatível (%s) como resultado incerto", async (_caso, corpo) => {
+    fetchMock.mockResolvedValue(json(200, corpo));
+
+    expect(await avaliarOcorrencia(ID, "x", "t", sinal())).toEqual({ tipo: "incerto" });
+  });
+
+  it.each([
+    [401, { codigo: "SESSAO_AUSENTE", autenticado: false }, { tipo: "sessao-ausente" }],
+    [401, { codigo: "AUTENTICACAO_REJEITADA", autenticado: false }, { tipo: "credencial-rejeitada" }],
+    [403, { codigo: "CSRF_INVALIDO" }, { tipo: "csrf-recusado" }],
+    [403, { codigo: "ACESSO_NEGADO" }, { tipo: "acesso-negado" }],
+    [404, { codigo: "OCORRENCIA_NAO_ENCONTRADA" }, { tipo: "nao-encontrada" }],
+    [409, { codigo: "OCORRENCIA_JA_AVALIADA" }, { tipo: "ja-avaliada" }],
+    [400, { codigo: "PARAMETRO_INVALIDO", campo: "id" }, { tipo: "requisicao-invalida" }],
+    [400, { codigo: "CORPO_INVALIDO" }, { tipo: "requisicao-invalida" }],
+    [415, { codigo: "TIPO_DE_CONTEUDO_NAO_SUPORTADO" }, { tipo: "requisicao-invalida" }],
+    [413, { codigo: "CORPO_MUITO_GRANDE" }, { tipo: "observacoes-invalidas", codigo: "TAMANHO_EXCEDIDO" }],
+    [422, { codigo: "OBRIGATORIO", campo: "observacoes" }, { tipo: "observacoes-invalidas", codigo: "OBRIGATORIO" }],
+    [422, { codigo: "TAMANHO_EXCEDIDO", campo: "observacoes" }, { tipo: "observacoes-invalidas", codigo: "TAMANHO_EXCEDIDO" }],
+    [422, { codigo: "FORMATO_INVALIDO", campo: "observacoes" }, { tipo: "observacoes-invalidas", codigo: "FORMATO_INVALIDO" }],
+    [500, { codigo: "ERRO_INTERNO" }, { tipo: "nao-enviada", motivo: "interna" }],
+    [503, { codigo: "SERVICO_NAO_CONFIGURADO" }, { tipo: "nao-enviada", motivo: "nao-configurada" }],
+    [503, { codigo: "PROVEDOR_INDISPONIVEL" }, { tipo: "nao-enviada", motivo: "provedor-indisponivel" }],
+  ])("interpreta determinísticamente HTTP %i (%o)", async (status, corpo, esperado) => {
+    fetchMock.mockResolvedValue(json(status, corpo));
+
+    expect(await avaliarOcorrencia(ID, "x", "t", sinal())).toEqual(esperado);
+  });
+
+  it.each([
+    [500, { codigo: "ERRO_INTERNO", avaliacaoIncerta: true }],
+    [502, { codigo: "FALHA_DE_COMUNICACAO", avaliacaoIncerta: true }],
+    [502, { codigo: "RESPOSTA_INVALIDA", avaliacaoIncerta: true }],
+    [503, { codigo: "SERVICO_INDISPONIVEL", avaliacaoIncerta: true }],
+    [504, { codigo: "TEMPO_ESGOTADO", avaliacaoIncerta: true }],
+    [502, { codigo: "FALHA_DE_COMUNICACAO" }],
+    [504, {}],
+    [418, {}],
+    [403, { codigo: "OUTRO" }],
+    [422, { codigo: "OBRIGATORIO", campo: "outro" }],
+    [409, { codigo: "OUTRO" }],
+  ])("trata HTTP %i (%o) como resultado incerto", async (status, corpo) => {
+    fetchMock.mockResolvedValue(json(status, corpo));
+
+    expect(await avaliarOcorrencia(ID, "x", "t", sinal())).toEqual({ tipo: "incerto" });
+  });
+
+  it("marca como incerto qualquer status com avaliacaoIncerta true, mesmo fora da lista", async () => {
+    fetchMock.mockResolvedValue(json(503, { codigo: "PROVEDOR_INDISPONIVEL", avaliacaoIncerta: true }));
+
+    expect(await avaliarOcorrencia(ID, "x", "t", sinal())).toEqual({ tipo: "incerto" });
+  });
+
+  it("trata corpo ilegível em 409 como incerto", async () => {
+    fetchMock.mockResolvedValue(new Response("{", { status: 409 }));
+
+    expect(await avaliarOcorrencia(ID, "x", "t", sinal())).toEqual({ tipo: "incerto" });
+  });
+
+  it.each([
+    ["corpo HTML", new Response("<html><body>Unauthorized</body></html>", { status: 401, headers: { "Content-Type": "text/html" } })],
+    ["corpo vazio", new Response(null, { status: 401 })],
+    ["JSON malformado", new Response("{", { status: 401 })],
+    ["JSON sem código", json(401, { autenticado: false, mensagem: "Detalhe arbitrário do upstream" })],
+    ["código desconhecido", json(401, { autenticado: false, codigo: "OUTRO_CODIGO" })],
+    ["código de tipo inválido", json(401, { autenticado: false, codigo: 401 })],
+    ["corpo que não é objeto", json(401, ["SESSAO_AUSENTE"])],
+  ])("trata HTTP 401 incompatível com o contrato (%s) como resultado incerto, sem repetir o POST", async (_caso, resposta) => {
+    fetchMock.mockResolvedValue(resposta);
+
+    expect(await avaliarOcorrencia(ID, "x", "t", sinal())).toEqual({ tipo: "incerto" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("trata falha de rede como resultado incerto, sem repetir o POST", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+
+    expect(await avaliarOcorrencia(ID, "x", "t", sinal())).toEqual({ tipo: "incerto" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("sinaliza o início do POST imediatamente antes do fetch e uma única vez", async () => {
+    const ordem: string[] = [];
+    fetchMock.mockImplementation(() => {
+      ordem.push("fetch");
+      return Promise.resolve(json(200, CONFIRMACAO));
+    });
+
+    await avaliarOcorrencia(ID, "x", "t", sinal(), () => ordem.push("inicio"));
+
+    expect(ordem).toEqual(["inicio", "fetch"]);
+  });
+
+  it("não inicia o POST nem sinaliza o início quando o sinal já está abortado", async () => {
+    const aoIniciar = vi.fn();
+    const controlador = new AbortController();
+    controlador.abort();
+
+    const resultado = await avaliarOcorrencia(ID, "x", "t", controlador.signal, aoIniciar);
+
+    expect(resultado).toEqual({ tipo: "incerto" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(aoIniciar).not.toHaveBeenCalled();
+  });
+
+  it("esgota o tempo como resultado incerto, mesmo quando o fetch ignora o aborto, sem repetir o POST", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
+
+    const resultado = avaliarOcorrencia(ID, "x", "t", sinal());
+    await vi.advanceTimersByTimeAsync(TEMPO_LIMITE_MS);
+
+    expect(await resultado).toEqual({ tipo: "incerto" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("devolve incerto quando o chamador aborta, sem afirmar cancelamento da transação", async () => {
+    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
+    const controlador = new AbortController();
+
+    const resultado = avaliarOcorrencia(ID, "x", "t", controlador.signal);
+    controlador.abort();
+
+    expect(await resultado).toEqual({ tipo: "incerto" });
   });
 });

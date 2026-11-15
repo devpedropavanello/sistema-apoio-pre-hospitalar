@@ -1,5 +1,9 @@
 import {
   ehStatusOcorrenciaProfissional,
+  type AvaliacaoOcorrenciaConfirmada,
+  type ConsultaDetalheOcorrenciaProfissional,
+  type DetalheOcorrenciaProfissional,
+  type LocalizacaoOcorrenciaProfissional,
   type PaginaOcorrenciasProfissional,
   type ResumoOcorrenciaProfissional,
 } from "../../lib/ocorrencias/tipos";
@@ -36,6 +40,31 @@ export type ResultadoConsulta =
   | { tipo: "provedor-indisponivel" }
   | { tipo: "falha"; motivo: MotivoFalhaConsulta };
 
+export type ResultadoDetalhe =
+  | { tipo: "detalhe"; consulta: ConsultaDetalheOcorrenciaProfissional }
+  | { tipo: "sessao-ausente" }
+  | { tipo: "acesso-negado" }
+  | { tipo: "nao-encontrada" }
+  | { tipo: "provedor-indisponivel" }
+  | { tipo: "falha"; motivo: MotivoFalhaConsulta };
+
+export type CodigoRejeicaoObservacoes = "OBRIGATORIO" | "TAMANHO_EXCEDIDO" | "FORMATO_INVALIDO";
+
+export type MotivoNaoEnvio = "interna" | "nao-configurada" | "provedor-indisponivel";
+
+export type ResultadoAvaliacao =
+  | { tipo: "confirmada"; confirmacao: AvaliacaoOcorrenciaConfirmada }
+  | { tipo: "observacoes-invalidas"; codigo: CodigoRejeicaoObservacoes }
+  | { tipo: "requisicao-invalida" }
+  | { tipo: "sessao-ausente" }
+  | { tipo: "credencial-rejeitada" }
+  | { tipo: "csrf-recusado" }
+  | { tipo: "acesso-negado" }
+  | { tipo: "nao-encontrada" }
+  | { tipo: "ja-avaliada" }
+  | { tipo: "nao-enviada"; motivo: MotivoNaoEnvio }
+  | { tipo: "incerto" };
+
 export type ResultadoLogout = { tipo: "encerrada" } | { tipo: "sessao-ausente" } | { tipo: "csrf-recusado" } | { tipo: "indeterminado" };
 
 type FalhaDeExecucao = "tempo-esgotado" | "rede" | "interrompida";
@@ -68,15 +97,15 @@ function aguardarComSinal<T>(promessa: Promise<T>, sinal: AbortSignal): Promise<
 async function executar<T>(sinal: AbortSignal, operacao: (sinalInterno: AbortSignal) => Promise<T>): Promise<Execucao<T>> {
   const controlador = new AbortController();
   let esgotado = false;
+  if (sinal.aborted) {
+    return { concluida: false, falha: "interrompida" };
+  }
   const temporizador = setTimeout(() => {
     esgotado = true;
     controlador.abort();
   }, TEMPO_LIMITE_MS);
   const repassarAborto = () => controlador.abort();
   sinal.addEventListener("abort", repassarAborto, { once: true });
-  if (sinal.aborted) {
-    controlador.abort();
-  }
   try {
     return { concluida: true, valor: await aguardarComSinal(operacao(controlador.signal), controlador.signal) };
   } catch {
@@ -127,6 +156,57 @@ function resumoValido(valor: unknown): ResumoOcorrenciaProfissional | undefined 
   const { id, status, registradaEm } = valor;
   if (typeof id === "string" && UUID.test(id) && ehStatusOcorrenciaProfissional(status) && typeof registradaEm === "string" && registradaEm !== "") {
     return { id, status, registradaEm };
+  }
+  return undefined;
+}
+
+function textoNaoVazio(valor: unknown): valor is string {
+  return typeof valor === "string" && valor !== "";
+}
+
+function localizacaoValida(valor: unknown): LocalizacaoOcorrenciaProfissional | undefined {
+  if (!ehObjeto(valor)) {
+    return undefined;
+  }
+  const { latitude, longitude, enderecoInformado } = valor;
+  const coordenadaOk = (coordenada: unknown) => coordenada === null || (typeof coordenada === "number" && Number.isFinite(coordenada));
+  if (!coordenadaOk(latitude) || !coordenadaOk(longitude) || (enderecoInformado !== null && !textoNaoVazio(enderecoInformado))) {
+    return undefined;
+  }
+  return {
+    latitude: latitude as number | null,
+    longitude: longitude as number | null,
+    enderecoInformado: enderecoInformado as string | null,
+  };
+}
+
+function detalheValido(valor: unknown, idSolicitado: string): DetalheOcorrenciaProfissional | undefined {
+  if (!ehObjeto(valor)) {
+    return undefined;
+  }
+  const { id, status, registradaEm, descricao, telefoneContato } = valor;
+  const localizacao = localizacaoValida(valor.localizacao);
+  if (
+    typeof id === "string" &&
+    id.toLowerCase() === idSolicitado.toLowerCase() &&
+    ehStatusOcorrenciaProfissional(status) &&
+    textoNaoVazio(registradaEm) &&
+    textoNaoVazio(descricao) &&
+    textoNaoVazio(telefoneContato) &&
+    localizacao !== undefined
+  ) {
+    return { id, status, registradaEm, descricao, telefoneContato, localizacao };
+  }
+  return undefined;
+}
+
+function confirmacaoValida(valor: unknown, idSolicitado: string): AvaliacaoOcorrenciaConfirmada | undefined {
+  if (!ehObjeto(valor)) {
+    return undefined;
+  }
+  const { id, status, avaliadaEm } = valor;
+  if (typeof id === "string" && id.toLowerCase() === idSolicitado.toLowerCase() && status === "AVALIADA" && textoNaoVazio(avaliadaEm)) {
+    return { id, status, avaliadaEm };
   }
   return undefined;
 }
@@ -212,6 +292,116 @@ export async function consultarOcorrencias(pagina: number, sinal: AbortSignal): 
     default:
       return { tipo: "falha", motivo: "comunicacao" };
   }
+}
+
+export async function consultarDetalhe(id: string, sinal: AbortSignal): Promise<ResultadoDetalhe> {
+  const execucao = await requisitarJson(`${ROTA_OCORRENCIAS}/${encodeURIComponent(id)}`, sinal);
+  if (!execucao.concluida) {
+    return { tipo: "falha", motivo: execucao.falha };
+  }
+  const { status, corpo } = execucao.valor;
+  switch (status) {
+    case 200: {
+      const ocorrencia = ehObjeto(corpo) ? detalheValido(corpo.ocorrencia, id) : undefined;
+      return ocorrencia === undefined || !ehObjeto(corpo)
+        ? { tipo: "falha", motivo: "resposta-invalida" }
+        : { tipo: "detalhe", consulta: { ocorrencia, podeAvaliar: corpo.podeAvaliar === true } };
+    }
+    case 401:
+      return { tipo: "sessao-ausente" };
+    case 403:
+      return { tipo: "acesso-negado" };
+    case 404:
+      return { tipo: "nao-encontrada" };
+    case 500:
+      return { tipo: "falha", motivo: "interna" };
+    case 503:
+      return codigoDe(corpo) === "PROVEDOR_INDISPONIVEL"
+        ? { tipo: "provedor-indisponivel" }
+        : { tipo: "falha", motivo: "indisponivel" };
+    case 504:
+      return { tipo: "falha", motivo: "tempo-esgotado" };
+    default:
+      return { tipo: "falha", motivo: "comunicacao" };
+  }
+}
+
+const CODIGOS_REJEICAO_OBSERVACOES: readonly CodigoRejeicaoObservacoes[] = ["OBRIGATORIO", "TAMANHO_EXCEDIDO", "FORMATO_INVALIDO"];
+
+function interpretarAvaliacao(status: number, corpo: unknown, id: string): ResultadoAvaliacao {
+  const codigo = codigoDe(corpo);
+  if (status === 200) {
+    const confirmacao = confirmacaoValida(corpo, id);
+    return confirmacao === undefined ? { tipo: "incerto" } : { tipo: "confirmada", confirmacao };
+  }
+  if (ehObjeto(corpo) && corpo.avaliacaoIncerta === true) {
+    return { tipo: "incerto" };
+  }
+  switch (status) {
+    case 400:
+      return codigo === "PARAMETRO_INVALIDO" || codigo === "CORPO_INVALIDO" ? { tipo: "requisicao-invalida" } : { tipo: "incerto" };
+    case 401:
+      return codigo === "SESSAO_AUSENTE"
+        ? { tipo: "sessao-ausente" }
+        : codigo === "AUTENTICACAO_REJEITADA"
+          ? { tipo: "credencial-rejeitada" }
+          : { tipo: "incerto" };
+    case 403:
+      return codigo === "CSRF_INVALIDO"
+        ? { tipo: "csrf-recusado" }
+        : codigo === "ACESSO_NEGADO"
+          ? { tipo: "acesso-negado" }
+          : { tipo: "incerto" };
+    case 404:
+      return codigo === "OCORRENCIA_NAO_ENCONTRADA" ? { tipo: "nao-encontrada" } : { tipo: "incerto" };
+    case 409:
+      return codigo === "OCORRENCIA_JA_AVALIADA" ? { tipo: "ja-avaliada" } : { tipo: "incerto" };
+    case 413:
+      return codigo === "CORPO_MUITO_GRANDE" ? { tipo: "observacoes-invalidas", codigo: "TAMANHO_EXCEDIDO" } : { tipo: "incerto" };
+    case 415:
+      return codigo === "TIPO_DE_CONTEUDO_NAO_SUPORTADO" ? { tipo: "requisicao-invalida" } : { tipo: "incerto" };
+    case 422: {
+      const rejeicao = CODIGOS_REJEICAO_OBSERVACOES.find((candidato) => candidato === codigo);
+      return rejeicao !== undefined && ehObjeto(corpo) && corpo.campo === "observacoes"
+        ? { tipo: "observacoes-invalidas", codigo: rejeicao }
+        : { tipo: "incerto" };
+    }
+    case 500:
+      return codigo === "ERRO_INTERNO" ? { tipo: "nao-enviada", motivo: "interna" } : { tipo: "incerto" };
+    case 503:
+      return codigo === "SERVICO_NAO_CONFIGURADO"
+        ? { tipo: "nao-enviada", motivo: "nao-configurada" }
+        : codigo === "PROVEDOR_INDISPONIVEL"
+          ? { tipo: "nao-enviada", motivo: "provedor-indisponivel" }
+          : { tipo: "incerto" };
+    default:
+      return { tipo: "incerto" };
+  }
+}
+
+export async function avaliarOcorrencia(
+  id: string,
+  observacoes: string,
+  csrfToken: string,
+  sinal: AbortSignal,
+  aoIniciarPost?: () => void,
+): Promise<ResultadoAvaliacao> {
+  const execucao = await executar(sinal, async (sinalInterno) => {
+    aoIniciarPost?.();
+    const resposta = await fetch(`${ROTA_OCORRENCIAS}/${encodeURIComponent(id)}/avaliacao`, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+      body: JSON.stringify({ observacoes }),
+      cache: "no-store",
+      credentials: "same-origin",
+      signal: sinalInterno,
+    });
+    return { status: resposta.status, corpo: lerJson(await resposta.text()) };
+  });
+  if (!execucao.concluida) {
+    return { tipo: "incerto" };
+  }
+  return interpretarAvaliacao(execucao.valor.status, execucao.valor.corpo, id);
 }
 
 export async function encerrarSessao(csrfToken: string, sinal: AbortSignal): Promise<ResultadoLogout> {
