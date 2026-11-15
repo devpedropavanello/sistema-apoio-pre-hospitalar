@@ -1,6 +1,8 @@
 package br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.adapter;
 
 import br.com.pavanello.prehospitalar.TestcontainersConfiguration;
+import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.query.PaginacaoOcorrencias;
+import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.OcorrenciaConsultaRepository;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.OcorrenciaRepository;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Localizacao;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Ocorrencia;
@@ -8,6 +10,7 @@ import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaId;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.StatusOcorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.entity.OcorrenciaJpaEntity;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.mapper.OcorrenciaJpaMapper;
+import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.mapper.DadosPersistidosInconsistentesException;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.repository.SpringDataOcorrenciaRepository;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.Ports;
@@ -62,6 +65,10 @@ class OcorrenciaRepositoryJpaAdapterIntegrationTest {
     private static final String TELEFONE = "+5511999990000";
     private static final String ENDERECO = "Rua Sintética, 100";
     private static final Instant REGISTRADA_EM = Instant.parse("2026-01-01T12:00:00.123456Z");
+    private static final Instant AVALIADA_EM = Instant.parse("2026-01-01T12:30:00.654321Z");
+    private static final String OBSERVACOES = "Observação sintética 😀\ncom conteúdo interno";
+    private static final String ISSUER = " https://Emissor.Teste/Realm/" + EMOJI.repeat(300) + " ";
+    private static final String SUBJECT = " " + EMOJI.repeat(253) + "\n";
 
     private static final String SELECT_POR_ID = """
             SELECT id, descricao, telefone_contato, latitude, longitude, endereco_informado, status,
@@ -72,6 +79,9 @@ class OcorrenciaRepositoryJpaAdapterIntegrationTest {
 
     @Autowired
     private OcorrenciaRepository adapter;
+
+    @Autowired
+    private OcorrenciaConsultaRepository consultaRepository;
 
     @Autowired
     private SpringDataOcorrenciaRepository repository;
@@ -157,6 +167,12 @@ class OcorrenciaRepositoryJpaAdapterIntegrationTest {
         assertEquals(DESCRICAO, lida.getDescricao());
         assertEquals(TELEFONE, lida.getTelefoneContato());
         assertEquals(StatusOcorrencia.RECEBIDA, lida.getStatus());
+        assertFalse(lida.isNew());
+        assertNull(lida.getAvaliacaoObservacoes());
+        assertNull(lida.getAvaliadaEm());
+        assertNull(lida.getAvaliadorIssuer());
+        assertNull(lida.getAvaliadorSubject());
+        assertNull(lida.getAvaliadorPapel());
         assertConfirmadoEmOutraConexao(ocorrencia);
     }
 
@@ -477,9 +493,191 @@ class OcorrenciaRepositoryJpaAdapterIntegrationTest {
     void rejeitaArgumentosNulos() {
         OcorrenciaJpaMapper mapper = new OcorrenciaJpaMapper();
 
-        assertThrows(NullPointerException.class, () -> new OcorrenciaRepositoryJpaAdapter(null, mapper));
-        assertThrows(NullPointerException.class, () -> new OcorrenciaRepositoryJpaAdapter(repository, null));
+        assertThrows(NullPointerException.class,
+                () -> new OcorrenciaRepositoryJpaAdapter(null, mapper, entityManager));
+        assertThrows(NullPointerException.class,
+                () -> new OcorrenciaRepositoryJpaAdapter(repository, null, entityManager));
+        assertThrows(NullPointerException.class,
+                () -> new OcorrenciaRepositoryJpaAdapter(repository, mapper, null));
         assertThrows(NullPointerException.class, () -> adapter.save(null));
+        assertThrows(NullPointerException.class, () -> adapter.buscarPorId(null));
+    }
+
+    @Test
+    void buscarPorIdReconstituiRecebidaAposCommitEmOutroContexto() throws Exception {
+        Ocorrencia original = ocorrencia(
+                OcorrenciaId.generate(), DESCRICAO, Localizacao.create(-23.55052, -46.633308, ENDERECO), REGISTRADA_EM);
+        salvarComFlushClearEConfirmar(original);
+        assertConfirmadoEmOutraConexao(original);
+        assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+
+        Ocorrencia reconstituida = new TransactionTemplate(transactionManager).execute(
+                status -> adapter.buscarPorId(original.id()).orElseThrow());
+
+        assertNotNull(reconstituida);
+        assertEquals(original.id(), reconstituida.id());
+        assertEquals(original.descricao(), reconstituida.descricao());
+        assertEquals(original.telefoneContato(), reconstituida.telefoneContato());
+        assertEquals(original.localizacao(), reconstituida.localizacao());
+        assertEquals(original.registradaEm(), reconstituida.registradaEm());
+        assertEquals(StatusOcorrencia.RECEBIDA, reconstituida.status());
+        assertTrue(reconstituida.avaliacao().isEmpty());
+    }
+
+    @Test
+    void buscarPorIdRetornaVazioParaUuidInexistente() throws Exception {
+        verificarBancoDescartavel();
+
+        assertTrue(adapter.buscarPorId(OcorrenciaId.generate()).isEmpty());
+    }
+
+    @Test
+    void buscarPorIdReconstituiAvaliadaInseridaPorJdbcComCommitEAutoriaIntegral() throws Exception {
+        String descricao = " \tDescrição histórica 😀 \n";
+        UUID uuid = inserirSintetica(descricao, ENDERECO, true);
+        List<String> antes = lerEstadoCompleto(uuid);
+
+        Ocorrencia ocorrencia = adapter.buscarPorId(new OcorrenciaId(uuid)).orElseThrow();
+
+        assertEquals(uuid, ocorrencia.id().value());
+        assertEquals(descricao, ocorrencia.descricao());
+        assertEquals(TELEFONE, ocorrencia.telefoneContato());
+        assertEquals(Localizacao.create(-23.55, -46.63, ENDERECO), ocorrencia.localizacao());
+        assertEquals(StatusOcorrencia.AVALIADA, ocorrencia.status());
+        assertEquals(REGISTRADA_EM, ocorrencia.registradaEm());
+        var avaliacao = ocorrencia.avaliacao().orElseThrow();
+        assertEquals(OBSERVACOES, avaliacao.observacoes());
+        assertEquals(AVALIADA_EM, avaliacao.avaliadaEm());
+        assertEquals(ISSUER, avaliacao.autor().issuer());
+        assertEquals(SUBJECT, avaliacao.autor().subject());
+        assertEquals(antes, lerEstadoCompleto(uuid));
+
+        Ocorrencia novamente = new TransactionTemplate(transactionManager).execute(
+                status -> adapter.buscarPorId(new OcorrenciaId(uuid)).orElseThrow());
+        assertNotNull(novamente);
+        assertEquals(descricao, novamente.descricao());
+        assertEquals(avaliacao, novamente.avaliacao().orElseThrow());
+        assertEquals(antes, lerEstadoCompleto(uuid));
+    }
+
+    @Test
+    void buscarPorIdEmTransacaoComFlushExecutaSomenteLeituraSemAlterarLinha() throws Exception {
+        UUID uuid = inserirSintetica("  Descrição histórica  ", ENDERECO, true);
+        List<String> antes = lerEstadoCompleto(uuid);
+        Statistics estatisticas = entityManager.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        boolean estavaHabilitada = estatisticas.isStatisticsEnabled();
+        estatisticas.setStatisticsEnabled(true);
+        estatisticas.clear();
+        try {
+            for (int leitura = 0; leitura < 2; leitura++) {
+                new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                    assertTrue(adapter.buscarPorId(new OcorrenciaId(uuid)).isPresent());
+                    repository.flush();
+                });
+            }
+
+            assertEquals(2, estatisticas.getEntityLoadCount());
+            assertEquals(2, estatisticas.getPrepareStatementCount());
+            assertEquals(0, estatisticas.getEntityInsertCount());
+            assertEquals(0, estatisticas.getEntityUpdateCount());
+            assertEquals(0, estatisticas.getEntityDeleteCount());
+        } finally {
+            estatisticas.clear();
+            estatisticas.setStatisticsEnabled(estavaHabilitada);
+        }
+        assertEquals(antes, lerEstadoCompleto(uuid));
+    }
+
+    @Test
+    void buscarPorIdRejeitaDescricaoHistoricaNaoRepresentavelSemAlterarBancoNemConsultaDeDetalhe() throws Exception {
+        UUID uuid = inserirSintetica("\t", ENDERECO, false);
+        List<String> antes = lerEstadoCompleto(uuid);
+
+        DadosPersistidosInconsistentesException erro = assertThrows(DadosPersistidosInconsistentesException.class,
+                () -> adapter.buscarPorId(new OcorrenciaId(uuid)));
+
+        assertEquals(uuid, erro.getOcorrenciaId());
+        assertEquals("\t", consultaRepository.buscarPorId(new OcorrenciaId(uuid)).orElseThrow().descricao());
+        assertEquals(antes, lerEstadoCompleto(uuid));
+    }
+
+    @Test
+    void buscarPorIdRejeitaEnderecoQueExigiriaNormalizacaoSemOcultarRegistro() throws Exception {
+        UUID uuid = inserirSintetica(DESCRICAO, " " + ENDERECO + " ", false);
+        List<String> antes = lerEstadoCompleto(uuid);
+
+        assertThrows(DadosPersistidosInconsistentesException.class,
+                () -> adapter.buscarPorId(new OcorrenciaId(uuid)));
+
+        assertEquals(antes, lerEstadoCompleto(uuid));
+    }
+
+    @Test
+    void consultasProfissionaisLeemAvaliadaSemAlterarRepresentacoes() throws Exception {
+        UUID uuid = inserirSintetica("  Descrição histórica  ", ENDERECO, true);
+
+        var detalhe = consultaRepository.buscarPorId(new OcorrenciaId(uuid)).orElseThrow();
+        var pagina = consultaRepository.listar(new PaginacaoOcorrencias(0, 20));
+        var resumo = pagina.itens().stream().filter(item -> item.id().value().equals(uuid)).findFirst().orElseThrow();
+
+        assertEquals("  Descrição histórica  ", detalhe.descricao());
+        assertEquals(TELEFONE, detalhe.telefoneContato());
+        assertEquals(StatusOcorrencia.AVALIADA, detalhe.status());
+        assertEquals(REGISTRADA_EM, detalhe.registradaEm());
+        assertEquals(detalhe.id(), resumo.id());
+        assertEquals(detalhe.status(), resumo.status());
+        assertEquals(detalhe.registradaEm(), resumo.registradaEm());
+    }
+
+    private UUID inserirSintetica(String descricao, String endereco, boolean avaliada) throws SQLException {
+        TestcontainersConfiguration.verificarContainerDescartavel(container);
+        UUID uuid = UUID.randomUUID();
+        try (Connection connection = dataSource.getConnection()) {
+            TestcontainersConfiguration.verificarConexao(container, connection);
+            connection.setAutoCommit(false);
+            try (PreparedStatement statement = connection.prepareStatement("""
+                    INSERT INTO ocorrencias (id, descricao, telefone_contato, latitude, longitude,
+                                             endereco_informado, status, registrada_em, avaliacao_observacoes,
+                                             avaliada_em, avaliador_issuer, avaliador_subject, avaliador_papel)
+                    VALUES (?, ?, ?, -23.55, -46.63, ?, ?, CAST(? AS timestamptz), ?, CAST(? AS timestamptz), ?, ?, ?)
+                    """)) {
+                statement.setObject(1, uuid);
+                statement.setString(2, descricao);
+                statement.setString(3, TELEFONE);
+                statement.setString(4, endereco);
+                statement.setString(5, avaliada ? "AVALIADA" : "RECEBIDA");
+                statement.setString(6, REGISTRADA_EM.toString());
+                statement.setString(7, avaliada ? OBSERVACOES : null);
+                statement.setString(8, avaliada ? AVALIADA_EM.toString() : null);
+                statement.setString(9, avaliada ? ISSUER : null);
+                statement.setString(10, avaliada ? SUBJECT : null);
+                statement.setString(11, avaliada ? "REGULADOR" : null);
+                assertEquals(1, statement.executeUpdate());
+                connection.commit();
+            } catch (SQLException erro) {
+                connection.rollback();
+                throw erro;
+            }
+        }
+        idsConfirmados.add(uuid);
+        return uuid;
+    }
+
+    private List<String> lerEstadoCompleto(UUID uuid) throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            TestcontainersConfiguration.verificarConexao(container, connection);
+            try (PreparedStatement statement = connection.prepareStatement("""
+                    SELECT row_to_json(o)::text, xmin::text, ctid::text FROM ocorrencias o WHERE id = ?
+                    """)) {
+                statement.setObject(1, uuid);
+                try (ResultSet resultado = statement.executeQuery()) {
+                    assertTrue(resultado.next());
+                    List<String> estado = List.of(resultado.getString(1), resultado.getString(2), resultado.getString(3));
+                    assertFalse(resultado.next());
+                    return estado;
+                }
+            }
+        }
     }
 
     private OcorrenciaJpaEntity salvarComFlushClearEConfirmar(Ocorrencia ocorrencia) throws SQLException {

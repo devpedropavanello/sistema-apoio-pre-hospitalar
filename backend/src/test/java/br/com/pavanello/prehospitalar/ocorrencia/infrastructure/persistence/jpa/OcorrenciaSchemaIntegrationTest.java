@@ -69,6 +69,16 @@ class OcorrenciaSchemaIntegrationTest {
     private static final String CHECK_ENDERECO = "ck_ocorrencias_endereco_informado";
     private static final String CHECK_LOCALIZACAO = "ck_ocorrencias_localizacao_obrigatoria";
     private static final String CHECK_REGISTRADA_EM = "ck_ocorrencias_registrada_em_finita";
+    private static final List<String> CHECKS_DE_AVALIACAO = List.of(
+            "ck_ocorrencias_recebida_sem_avaliacao",
+            "ck_ocorrencias_avaliada_com_avaliacao",
+            "ck_ocorrencias_avaliacao_observacoes",
+            "ck_ocorrencias_avaliador_issuer",
+            "ck_ocorrencias_avaliador_subject",
+            "ck_ocorrencias_avaliador_papel",
+            "ck_ocorrencias_avaliada_em_finita",
+            "ck_ocorrencias_avaliada_em_posterior_ao_registro"
+    );
 
     private static final String NOT_NULL = "23502";
     private static final String CHECK_VIOLATION = "23514";
@@ -159,17 +169,20 @@ class OcorrenciaSchemaIntegrationTest {
     }
 
     @Test
-    void migrationV1FoiAplicadaERegistradaNoFlyway() throws Exception {
-        assertEquals(1, flyway.info().applied().length);
+    void migrationsV1EV2ForamAplicadasERegistradasNoFlyway() throws Exception {
+        assertEquals(2, flyway.info().applied().length);
         assertEquals(0, flyway.info().pending().length);
-        assertEquals("1", flyway.info().current().getVersion().getVersion());
+        assertEquals("2", flyway.info().current().getVersion().getVersion());
         assertTrue(flyway.validateWithResult().validationSuccessful);
 
         List<String> historico = consultarLinhas(
                 "SELECT version || '|' || description || '|' || type || '|' || success "
                         + "FROM flyway_schema_history ORDER BY installed_rank"
         );
-        assertEquals(List.of("1|create ocorrencias|SQL|true"), historico);
+        assertEquals(List.of(
+                "1|create ocorrencias|SQL|true",
+                "2|add avaliacao ocorrencias|SQL|true"
+        ), historico);
     }
 
     @Test
@@ -200,7 +213,12 @@ class OcorrenciaSchemaIntegrationTest {
                 "longitude|double precision|YES|-|-",
                 "endereco_informado|text|YES|-|-",
                 "status|character varying|NO|20|-",
-                "registrada_em|timestamp with time zone|NO|-|6"
+                "registrada_em|timestamp with time zone|NO|-|6",
+                "avaliacao_observacoes|text|YES|-|-",
+                "avaliada_em|timestamp with time zone|YES|-|6",
+                "avaliador_issuer|text|YES|-|-",
+                "avaliador_subject|text|YES|-|-",
+                "avaliador_papel|text|YES|-|-"
         ), colunas);
     }
 
@@ -216,10 +234,10 @@ class OcorrenciaSchemaIntegrationTest {
                         """)
         );
         assertEquals(
-                Stream.of(
+                Stream.concat(Stream.of(
                         CHECK_PAR, CHECK_DESCRICAO, CHECK_ENDERECO, CHECK_LATITUDE, CHECK_LOCALIZACAO,
                         CHECK_LONGITUDE, CHECK_REGISTRADA_EM, CHECK_STATUS, CHECK_TELEFONE
-                ).sorted().toList(),
+                ), CHECKS_DE_AVALIACAO.stream()).sorted().toList(),
                 consultarLinhas("""
                         SELECT conname FROM pg_constraint
                         WHERE conrelid = 'ocorrencias'::regclass AND contype = 'c'
@@ -408,7 +426,7 @@ class OcorrenciaSchemaIntegrationTest {
                 Arguments.of("telefone com 17 caracteres", new Object[]{"telefone_contato", "+1234567890123456"},
                         STRING_TOO_LONG, "character varying(16)"),
 
-                check("status diferente de RECEBIDA", CHECK_STATUS, "status", "EM_ATENDIMENTO"),
+                check("status desconhecido", CHECK_STATUS, "status", "EM_ATENDIMENTO"),
                 check("status em minúsculas", CHECK_STATUS, "status", "recebida"),
                 check("status vazio", CHECK_STATUS, "status", ""),
 

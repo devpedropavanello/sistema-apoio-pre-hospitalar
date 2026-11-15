@@ -6,6 +6,7 @@ import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.adapter.OcorrenciaRepositoryJpaAdapter;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.mapper.OcorrenciaJpaMapper;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.repository.SpringDataOcorrenciaRepository;
+import jakarta.persistence.EntityManager;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -20,11 +21,13 @@ public class OcorrenciaPersistenceConfiguration {
     @Bean
     OcorrenciaRepository ocorrenciaRepository(
             SpringDataOcorrenciaRepository repository,
-            OcorrenciaJpaMapper mapper
+            OcorrenciaJpaMapper mapper,
+            EntityManager entityManager
     ) {
         return new OcorrenciaRepositoryJpaAdapter(
                 repository,
-                mapper
+                mapper,
+                entityManager
         );
     }
 

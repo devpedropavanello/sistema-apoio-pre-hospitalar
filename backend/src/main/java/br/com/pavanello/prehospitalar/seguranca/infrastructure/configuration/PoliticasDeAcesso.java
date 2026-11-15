@@ -16,4 +16,10 @@ public final class PoliticasDeAcesso {
                 AuthenticatedAuthorizationManager.<RequestAuthorizationContext>authenticated(),
                 AuthorityAuthorizationManager.<RequestAuthorizationContext>hasAnyRole("CENTRAL", "REGULADOR"));
     }
+
+    public static AuthorizationManager<RequestAuthorizationContext> acessoAvaliacaoOcorrencias() {
+        return AuthorizationManagers.allOf(
+                AuthenticatedAuthorizationManager.<RequestAuthorizationContext>authenticated(),
+                AuthorityAuthorizationManager.<RequestAuthorizationContext>hasRole("REGULADOR"));
+    }
 }

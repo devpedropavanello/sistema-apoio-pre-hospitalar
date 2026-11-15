@@ -117,7 +117,7 @@ Ambos os construtores rejeitam a porta de consulta nula (`NullPointerException`)
 | `descricao` | `String` | Obrigatória; exatamente como persistida. |
 | `telefoneContato` | `String` | Obrigatório; exatamente como persistido. |
 | `localizacao` | `Localizacao` | Obrigatória (objeto de valor do domínio). |
-| `status` | `StatusOcorrencia` | Obrigatório. Hoje, só `RECEBIDA`. |
+| `status` | `StatusOcorrencia` | Obrigatório. `StatusOcorrencia` define `RECEBIDA` e `AVALIADA`, e o banco os aceita (V2). O endpoint de avaliação e o caso de uso que coordena a transição ainda não existem. |
 | `registradaEm` | `Instant` | Obrigatório. |
 
 O construtor rejeita qualquer campo nulo com `NullPointerException`, sem substituir por valor padrão. O record **não normaliza nem completa** valores. Não contém relato estruturado, pré-avaliação nem qualquer dado de IA.
@@ -179,7 +179,7 @@ A ordem importa quando mais de uma regra é violada: vale o primeiro erro. O pro
 | --- | --- | --- | --- |
 | `ParametrosConsultaInvalidosException` | `application/exception` | Paginação inválida. | `getParametro()` e `getCodigo()`. Mensagem: `Parâmetro de consulta '<parametro>' inválido: <codigo>`. |
 | `OcorrenciaNaoEncontradaException` | `application/exception` | A porta devolve `Optional` vazio em `consultar`. | `getOcorrenciaId()`. Mensagem: `Ocorrência não encontrada: <uuid>`. |
-| `DadosPersistidosInconsistentesException` | `infrastructure/persistence/jpa/mapper` | Linha persistida cuja localização não é representável por `Localizacao` com os mesmos valores. | `getOcorrenciaId()`. Mensagem: `Dados persistidos inconsistentes para a ocorrência <uuid>`, com a causa original quando houver. |
+| `DadosPersistidosInconsistentesException` | `infrastructure/persistence/jpa/mapper` | Na consulta de detalhe, localização não representável com os mesmos valores. Na leitura do agregado, qualquer violação do contrato de reconstituição. | `getOcorrenciaId()`. Mensagem: `Dados persistidos inconsistentes para a ocorrência <uuid>`, com a causa original quando houver. |
 | `NullPointerException` | JDK | Argumento ou dependência nulos. | Mensagem fixa em português. |
 | `IllegalArgumentException` | JDK | Invariante de `PaginaOcorrenciasResult` violada. | Mensagem fixa. |
 
@@ -194,7 +194,7 @@ public interface OcorrenciaConsultaRepository {
 }
 ```
 
-A porta de leitura é **separada** da porta de escrita (`OcorrenciaRepository`, que declara apenas `save`). Um teste verifica que o adapter de consulta não implementa `OcorrenciaRepository` e vice-versa.
+A porta de consulta de apresentação é **separada** da porta de persistência do agregado (`OcorrenciaRepository`, que declara `save` para criação e `buscarPorId` para reconstituição). Um teste verifica que o adapter de consulta não implementa `OcorrenciaRepository` e vice-versa. A [reconstituição do agregado](reconstituicao-ocorrencia.md) não participa do fluxo de detalhe ou listagem.
 
 `OcorrenciaConsultaRepositoryJpaAdapter` (classe `final`) recebe `SpringDataOcorrenciaRepository` e `OcorrenciaJpaMapper` pelo construtor (ambos obrigatórios) e **não** declara transação própria: participa da transação aberta pelo caso de uso.
 

@@ -33,6 +33,7 @@ export type ProvedorOidcHttps = {
   emitirCodigo: (autorizacao: URL) => string;
   reterRenovacoes: () => { liberar: () => void };
   reterConcessoesPorCodigo: () => { alcancada: Promise<void>; liberar: () => void };
+  definirPapeisAccessToken: (papeis: readonly string[] | undefined) => void;
   aguardarRenovacoes: (quantidade: number) => Promise<void>;
   encerrar: () => Promise<void>;
 };
@@ -113,11 +114,22 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
   const aguardando: { quantidade: number; resolver: () => void }[] = [];
   let retencao: Retencao | undefined;
   let retencaoCodigo: RetencaoSinalizada | undefined;
+  let papeisAccessToken: readonly string[] | undefined;
   let issuer = "";
 
   function emitirParDeTokens(): { access_token: string; refresh_token: string } {
     const sequencia = accessTokensEmitidos.length + 1;
-    const accessToken = `access-token-sintetico-http-${sequencia}-${aleatorio()}`;
+    const accessToken =
+      papeisAccessToken === undefined
+        ? `access-token-sintetico-http-${sequencia}-${aleatorio()}`
+        : assinarIdToken(chaves, {
+            iss: issuer,
+            sub: ASSUNTO,
+            azp: CLIENT_ID,
+            typ: "Bearer",
+            jti: `${sequencia}-${aleatorio()}`,
+            resource_access: { "pre-hospitalar-api": { roles: [...papeisAccessToken] } },
+          });
     const refreshToken = `refresh-token-sintetico-http-${sequencia}-${aleatorio()}`;
     accessTokensEmitidos.push(accessToken);
     refreshTokensEmitidos.push(refreshToken);
@@ -301,6 +313,9 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
           atual.liberar();
         },
       };
+    },
+    definirPapeisAccessToken(papeis) {
+      papeisAccessToken = papeis;
     },
     aguardarRenovacoes(quantidade) {
       return new Promise<void>((resolver) => {

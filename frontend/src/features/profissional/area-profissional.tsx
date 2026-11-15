@@ -4,6 +4,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } fr
 
 import estilos from "./area-profissional.module.css";
 import { consultarSessao, encerrarSessao, obterCsrf, type ResultadoSessao } from "./cliente-bff";
+import type { EstadoEnvio } from "./detalhe-ocorrencia";
 import { ListaOcorrencias } from "./lista-ocorrencias";
 
 const ROTA_LOGIN = "/api/profissional/auth/login";
@@ -21,6 +22,7 @@ type Controle = {
   sessao: Sessao;
   verificacao: AbortController | null;
   operacao: { tipo: Operacao; controlador: AbortController } | null;
+  envio: EstadoEnvio;
 };
 
 const ROTULOS: Record<TipoAviso, string> = {
@@ -50,6 +52,26 @@ const AVISOS = {
     tipo: "atencao",
     texto: "A sessão profissional não está mais ativa neste navegador. Entre novamente para consultar as ocorrências.",
   },
+  sessaoNaoAtivaComEnvio: {
+    tipo: "atencao",
+    texto:
+      "A sessão profissional não está mais ativa neste navegador. O resultado de uma avaliação que estava sendo enviada não foi confirmado e ela pode ter sido registrada; entre novamente e consulte a ocorrência antes de tentar de novo.",
+  },
+  sessaoNaoAtivaComReconciliacao: {
+    tipo: "atencao",
+    texto:
+      "A sessão profissional não está mais ativa neste navegador. O estado de uma ocorrência ainda era verificado após uma tentativa de avaliação e o resultado dessa tentativa não foi esclarecido; entre novamente e consulte a ocorrência antes de tentar de novo.",
+  },
+  reconciliacaoInterrompida: {
+    tipo: "atencao",
+    texto:
+      "A sessão precisou ser confirmada novamente enquanto o estado de uma ocorrência ainda era verificado após uma tentativa de avaliação. O resultado dessa tentativa não foi esclarecido; consulte a ocorrência sob a sessão atual antes de tentar novamente.",
+  },
+  envioNaoConfirmado: {
+    tipo: "atencao",
+    texto:
+      "A sessão precisou ser confirmada novamente enquanto uma avaliação era enviada. O resultado desse envio não foi confirmado e a avaliação pode ter sido registrada; consulte a ocorrência antes de tentar novamente.",
+  },
   sessaoIndeterminada: {
     tipo: "erro",
     texto: "Não foi possível confirmar o estado da sessão. Verifique a conexão e tente novamente.",
@@ -74,9 +96,18 @@ export function AreaProfissional() {
   const idTitulo = useId();
   const [sessao, setSessao] = useState<Sessao>("verificando");
   const [geracao, setGeracao] = useState(0);
+  const [geracaoSuspensa, setGeracaoSuspensa] = useState<number | null>(null);
   const [aviso, setAviso] = useState<Aviso | null>(null);
   const [operacao, setOperacao] = useState<Operacao | "redirecionando" | null>(null);
-  const controle = useRef<Controle>({ geracao: 0, sessao: "verificando", verificacao: null, operacao: null });
+  const controle = useRef<Controle>({
+    geracao: 0,
+    sessao: "verificando",
+    verificacao: null,
+    operacao: null,
+    envio: "ocioso",
+  });
+  const areaRef = useRef<HTMLDivElement>(null);
+  const secaoSessaoRef = useRef<HTMLElement>(null);
   const tituloRef = useRef<HTMLHeadingElement>(null);
   const focarTitulo = useRef(false);
   const formularioRef = useRef<HTMLFormElement>(null);
@@ -93,7 +124,25 @@ export function AreaProfissional() {
     atual.geracao += 1;
     atual.verificacao?.abort();
     atual.verificacao = null;
+    atual.envio = "ocioso";
     setGeracao(atual.geracao);
+  }
+
+  function suspenderConteudoProfissional(): EstadoEnvio {
+    const atual = controle.current;
+    const envioInterrompido = atual.envio;
+    const ativo = document.activeElement;
+    const focoNoConteudo =
+      ativo !== null && areaRef.current?.contains(ativo) === true && secaoSessaoRef.current?.contains(ativo) !== true;
+    focarTitulo.current = focarTitulo.current || focoNoConteudo;
+    avancarGeracao();
+    setGeracaoSuspensa(atual.geracao);
+    if (envioInterrompido === "post-pendente") {
+      setAviso(AVISOS.envioNaoConfirmado);
+    } else if (envioInterrompido === "reconciliacao") {
+      setAviso(AVISOS.reconciliacaoInterrompida);
+    }
+    return envioInterrompido;
   }
 
   function encerrarSessaoApresentada(novoAviso: Aviso): void {
@@ -119,18 +168,38 @@ export function AreaProfissional() {
     }
   }
 
+  function aplicarRetomada(resultado: ResultadoSessao, envioInterrompido: EstadoEnvio): void {
+    if (resultado.tipo === "ausente") {
+      encerrarSessaoApresentada(
+        envioInterrompido === "post-pendente"
+          ? AVISOS.sessaoNaoAtivaComEnvio
+          : envioInterrompido === "reconciliacao"
+            ? AVISOS.sessaoNaoAtivaComReconciliacao
+            : AVISOS.sessaoNaoAtiva,
+      );
+    } else {
+      avancarGeracao();
+    }
+  }
+
   async function verificarSessao(revalidacao: boolean): Promise<void> {
     const atual = controle.current;
     if (atual.verificacao !== null || atual.operacao !== null) {
       return;
     }
+    const retomada = revalidacao && atual.sessao === "autenticada";
+    const envioInterrompido: EstadoEnvio = retomada ? suspenderConteudoProfissional() : "ocioso";
     const geracaoInicial = atual.geracao;
     const controlador = new AbortController();
     atual.verificacao = controlador;
     try {
       const resultado = await consultarSessao(controlador.signal);
       if (atual.geracao === geracaoInicial && !controlador.signal.aborted) {
-        aplicarSessao(resultado, revalidacao);
+        if (retomada) {
+          aplicarRetomada(resultado, envioInterrompido);
+        } else {
+          aplicarSessao(resultado, revalidacao);
+        }
       }
     } finally {
       if (atual.verificacao === controlador) {
@@ -279,6 +348,12 @@ export function AreaProfissional() {
     }
   }
 
+  function aoEstadoDoEnvioNaLista(geracaoDaLista: number, estado: EstadoEnvio): void {
+    if (geracaoDaLista === controle.current.geracao) {
+      controle.current.envio = estado;
+    }
+  }
+
   function aoVerificarNovamente(): void {
     if (controle.current.verificacao !== null || controle.current.operacao !== null) {
       return;
@@ -337,13 +412,13 @@ export function AreaProfissional() {
       focarTitulo.current = false;
       tituloRef.current?.focus();
     }
-  }, [sessao]);
+  }, [sessao, geracaoSuspensa]);
 
   const entrando = operacao === "login" || operacao === "redirecionando";
   const saindo = operacao === "logout";
 
   return (
-    <div className={estilos.area}>
+    <div ref={areaRef} className={estilos.area}>
       <div role="status" aria-live="polite" aria-atomic="true" className={estilos.regiaoAviso} data-testid="aviso-sessao">
         {aviso !== null ? (
           <p className={`${estilos.mensagem} ${estilos[aviso.tipo]}`}>
@@ -397,7 +472,7 @@ export function AreaProfissional() {
         </section>
       ) : (
         <>
-          <section className={`${estilos.secao} ${estilos.sessaoAtiva}`} aria-labelledby={idTitulo}>
+          <section ref={secaoSessaoRef} className={`${estilos.secao} ${estilos.sessaoAtiva}`} aria-labelledby={idTitulo}>
             <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
               Sessão profissional ativa
             </h2>
@@ -411,7 +486,18 @@ export function AreaProfissional() {
               {saindo ? "Saindo…" : "Sair"}
             </button>
           </section>
-          <ListaOcorrencias key={geracao} geracao={geracao} aoSessaoAusente={aoSessaoAusenteNaLista} />
+          {geracaoSuspensa === geracao ? (
+            <p className={estilos.mensagem} role="status" aria-busy="true">
+              Confirmando a sessão antes de apresentar as ocorrências…
+            </p>
+          ) : (
+            <ListaOcorrencias
+              key={geracao}
+              geracao={geracao}
+              aoSessaoAusente={aoSessaoAusenteNaLista}
+              aoEstadoDoEnvio={aoEstadoDoEnvioNaLista}
+            />
+          )}
         </>
       )}
     </div>

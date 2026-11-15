@@ -57,6 +57,7 @@ public class OcorrenciaJpaEntity implements Persistable<UUID> {
     @Column(
             name = "status",
             nullable = false,
+            updatable = false,
             length = 20
     )
     private StatusOcorrencia status;
@@ -68,6 +69,21 @@ public class OcorrenciaJpaEntity implements Persistable<UUID> {
             secondPrecision = 6
     )
     private Instant registradaEm;
+
+    @Column(name = "avaliacao_observacoes", updatable = false, columnDefinition = "TEXT")
+    private String avaliacaoObservacoes;
+
+    @Column(name = "avaliada_em", updatable = false, secondPrecision = 6)
+    private Instant avaliadaEm;
+
+    @Column(name = "avaliador_issuer", updatable = false, columnDefinition = "TEXT")
+    private String avaliadorIssuer;
+
+    @Column(name = "avaliador_subject", updatable = false, columnDefinition = "TEXT")
+    private String avaliadorSubject;
+
+    @Column(name = "avaliador_papel", updatable = false, columnDefinition = "TEXT")
+    private String avaliadorPapel;
 
     @Transient
     private boolean novo = true;
@@ -93,6 +109,29 @@ public class OcorrenciaJpaEntity implements Persistable<UUID> {
         this.enderecoInformado = enderecoInformado;
         this.status = status;
         this.registradaEm = registradaEm;
+    }
+
+    public OcorrenciaJpaEntity(
+            UUID id,
+            String descricao,
+            String telefoneContato,
+            Double latitude,
+            Double longitude,
+            String enderecoInformado,
+            StatusOcorrencia status,
+            Instant registradaEm,
+            String avaliacaoObservacoes,
+            Instant avaliadaEm,
+            String avaliadorIssuer,
+            String avaliadorSubject,
+            String avaliadorPapel
+    ) {
+        this(id, descricao, telefoneContato, latitude, longitude, enderecoInformado, status, registradaEm);
+        this.avaliacaoObservacoes = avaliacaoObservacoes;
+        this.avaliadaEm = avaliadaEm;
+        this.avaliadorIssuer = avaliadorIssuer;
+        this.avaliadorSubject = avaliadorSubject;
+        this.avaliadorPapel = avaliadorPapel;
     }
 
     @PostPersist
@@ -137,5 +176,25 @@ public class OcorrenciaJpaEntity implements Persistable<UUID> {
 
     public Instant getRegistradaEm() {
         return registradaEm;
+    }
+
+    public String getAvaliacaoObservacoes() {
+        return avaliacaoObservacoes;
+    }
+
+    public Instant getAvaliadaEm() {
+        return avaliadaEm;
+    }
+
+    public String getAvaliadorIssuer() {
+        return avaliadorIssuer;
+    }
+
+    public String getAvaliadorSubject() {
+        return avaliadorSubject;
+    }
+
+    public String getAvaliadorPapel() {
+        return avaliadorPapel;
     }
 }

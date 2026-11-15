@@ -1,11 +1,14 @@
 package br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.configuration;
 
+import java.util.List;
+
 import org.springframework.boot.http.converter.autoconfigure.ServerHttpMessageConvertersCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 
+import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.dto.AvaliarOcorrenciaRequest;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.dto.RegistrarOcorrenciaRequest;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -28,10 +31,12 @@ public class OcorrenciaHttpConfiguration {
         return builder -> builder.configureMessageConverters(conversor -> {
             if (conversor instanceof JacksonJsonHttpMessageConverter conversorJson) {
                 JsonMapper leitorEstrito = leitorEstritoDe(conversorJson.getMapper());
-                conversorJson.registerMappersForType(RegistrarOcorrenciaRequest.class, mapeadores -> {
-                    mapeadores.put(MediaType.APPLICATION_JSON, leitorEstrito);
-                    mapeadores.put(APPLICATION_QUALQUER_JSON, leitorEstrito);
-                });
+                for (Class<?> tipo : List.of(RegistrarOcorrenciaRequest.class, AvaliarOcorrenciaRequest.class)) {
+                    conversorJson.registerMappersForType(tipo, mapeadores -> {
+                        mapeadores.put(MediaType.APPLICATION_JSON, leitorEstrito);
+                        mapeadores.put(APPLICATION_QUALQUER_JSON, leitorEstrito);
+                    });
+                }
             }
         });
     }
