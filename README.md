@@ -636,6 +636,17 @@ O frontend lê a origem da API em `BACKEND_API_ORIGIN`. Para configurá-la local
 - `BACKEND_API_ORIGIN` é usada apenas no servidor Next.js (Route Handler do BFF). Não use o prefixo `NEXT_PUBLIC_`: o valor nunca deve ser enviado ao navegador.
 - Informe somente esquema, host e porta, sem caminho. Exemplo: `http://127.0.0.1:8080`.
 
+### Transcrição de áudio no BFF (IA-01.4) — opcional
+
+O Route Handler `POST /api/v1/transcricoes` do Next.js repassa o áudio binário (`audio/webm`, `audio/mp4` ou `audio/ogg`, até 2 MiB) à API Spring, sem persisti-lo, e devolve `{"texto": "..."}`. Está **desabilitado por padrão**, depende das habilitações do backend (`GROQ_TRANSCRICAO_ENABLED` e `TRANSCRICAO_HTTP_ENABLED`), **não foi homologado com a Groq real** e destina-se somente a dados sintéticos em laboratório. A captura de áudio e a revisão humana da transcrição ainda não existem na PWA (IA-01.5 e IA-01.6). Contrato completo em [`docs/contratos/transcricao-audio-bff.md`](docs/contratos/transcricao-audio-bff.md).
+
+| Variável (somente servidor) | Finalidade |
+| --- | --- |
+| `BFF_TRANSCRICAO_ENABLED` | `true` habilita a rota (padrão: desabilitada) |
+| `BFF_TRANSCRICAO_ALLOWED_ORIGINS` | Origens do navegador aceitas (`Origin` exato), separadas por vírgula; obrigatória quando habilitada |
+
+Os limites locais (2 simultâneas, 6 por minuto e 100 por dia, por processo) são voláteis e não distribuídos, e não substituem limites de proxy reverso; a rota não deve ser publicada na internet com base apenas neles.
+
 ## Testes e build
 
 Com o JDK 25 e o Docker disponíveis, execute a partir da raiz do repositório:
