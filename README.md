@@ -45,7 +45,7 @@ Projeto em desenvolvimento como artefato computacional de Trabalho de Conclusão
 
 **Protótipo local:** a API é um protótipo acadêmico, destinado à execução local em loopback (`127.0.0.1`). Não é um serviço de emergência, não é publicada e não substitui os números 192 (SAMU) e 193 (Bombeiros). O status `RECEBIDA` indica apenas o registro técnico da ocorrência neste sistema, e não atendimento confirmado.
 
-**Não implementado:** outras atualizações e exclusão de ocorrências (a única atualização implementada é a avaliação manual, `POST /api/v1/ocorrencias/{id}/avaliacao`, exclusiva de `REGULADOR`), isolamento por instituição, fluxo profissional de autenticação (login) pronto para uso operacional, habilitação operacional do MFA, BFF profissional homologado com o Keycloak real e painéis profissionais da central, das equipes e do hospital (a área `/profissional` é apenas uma interface mínima de listagem, sem homologação). Os endpoints de negócio do backend são o `POST` público, os dois `GET` protegidos (`CENTRAL` ou `REGULADOR`) e o `POST /api/v1/ocorrencias/{id}/avaliacao` (`REGULADOR`). A PWA do cidadão está em desenvolvimento e não está concluída; a listagem é consumida somente pelo BFF profissional (protótipo) e pela interface mínima `/profissional`, e o detalhamento por ID não tem consumidor. Também não existem endpoint nem persistência para o relato estruturado.
+**Não implementado:** outras atualizações e exclusão de ocorrências (a única atualização implementada é a avaliação manual, `POST /api/v1/ocorrencias/{id}/avaliacao`, exclusiva de `REGULADOR`), isolamento por instituição, fluxo profissional de autenticação (login) pronto para uso operacional, habilitação operacional do MFA, BFF profissional homologado com o Keycloak real e painéis profissionais da central, das equipes e do hospital (a área `/profissional` é apenas uma interface mínima de listagem, sem homologação). Os endpoints de negócio do backend são o `POST` público, os dois `GET` protegidos (`CENTRAL` ou `REGULADOR`), o `POST /api/v1/ocorrencias/{id}/avaliacao` (`REGULADOR`) e, **desabilitado por padrão**, o `POST /api/v1/transcricoes` (anônimo, somente quando habilitado explicitamente; [contrato](docs/contratos/transcricao-audio-http.md)). A PWA do cidadão está em desenvolvimento e não está concluída; a listagem é consumida somente pelo BFF profissional (protótipo) e pela interface mínima `/profissional`, e o detalhamento por ID não tem consumidor. Também não existem endpoint nem persistência para o relato estruturado.
 
 Também não há integração com SAMU, Bombeiros ou hospitais. Veja [Limitações conhecidas](#limitações-conhecidas).
 
@@ -554,7 +554,7 @@ O arquivo `infra/.env` é utilizado pelo Docker Compose e não é carregado auto
 
 ### Transcrição de áudio (Groq/Whisper) — opcional
 
-O adaptador de transcrição (IA-01.2) fica **desabilitado por padrão**: sem `GROQ_TRANSCRICAO_ENABLED=true` a API inicia normalmente, não cria o adaptador e não faz nenhuma chamada externa. Ele ainda não é exposto por HTTP (controller e limites de entrada pertencem à IA-01.3).
+O adaptador de transcrição (IA-01.2) fica **desabilitado por padrão**: sem `GROQ_TRANSCRICAO_ENABLED=true` a API inicia normalmente, não cria o adaptador e não faz nenhuma chamada externa. A exposição HTTP (IA-01.3, `POST /api/v1/transcricoes`) é um **segundo interruptor, também desabilitado por padrão**, descrito em [Endpoint HTTP de transcrição](#endpoint-http-de-transcrição-ia-013).
 
 | Variável | Finalidade |
 | --- | --- |
@@ -565,6 +565,19 @@ O adaptador de transcrição (IA-01.2) fica **desabilitado por padrão**: sem `G
 | `GROQ_TRANSCRICAO_TIMEOUT` | *Opcional.* Prazo total da chamada, incluindo a leitura da resposta (padrão `20s`; entre `1ms` e `60s`) |
 
 O destino é fixo (`https://api.groq.com/openai/v1/audio/transcriptions`). A propriedade `app.transcricao.groq.endpoint` existe apenas para testes locais contra servidor simulado; aceita somente `https` (ou `http` em `localhost`, `127.0.0.1` e `[::1]`), sem credenciais, query ou fragmento. A chamada não segue redirecionamentos, não faz retry (inclusive em timeout e HTTP 429), mantém o áudio somente em memória e aceita respostas de até 64 KiB.
+
+#### Endpoint HTTP de transcrição (IA-01.3)
+
+`POST /api/v1/transcricoes` recebe o áudio binário (`audio/webm`, `audio/mp4` ou `audio/ogg`, até 2 MiB) e devolve `{"texto": "..."}` com `Cache-Control: no-store`. Está **desabilitado por padrão**, não está publicamente disponível, não foi homologado clinicamente e destina-se somente a dados sintéticos em ambiente controlado. Não cria ocorrência, não persiste áudio nem transcrição e a transcrição só deve ser aplicada à descrição após revisão explícita do cidadão (etapa posterior da PWA). Contrato completo, erros, limites e restrições em [`docs/contratos/transcricao-audio-http.md`](docs/contratos/transcricao-audio-http.md).
+
+| Variável | Finalidade |
+| --- | --- |
+| `TRANSCRICAO_HTTP_ENABLED` | *Opcional.* `true` expõe o endpoint (padrão `false`). Exige também `GROQ_TRANSCRICAO_ENABLED=true`; sem o provedor, a API falha na inicialização |
+| `TRANSCRICAO_HTTP_MAX_CONCURRENT` | *Opcional.* Transcrições simultâneas por instância (padrão `2`; de 1 a 10) |
+| `TRANSCRICAO_HTTP_MAX_PER_MINUTE` | *Opcional.* Solicitações por minuto por instância (padrão `6`; de 1 a 600) |
+| `TRANSCRICAO_HTTP_MAX_PER_DAY` | *Opcional.* Solicitações por dia por instância (padrão `100`; de 1 a 10000) |
+
+O acesso é anônimo (fluxo do cidadão), restrito a `POST` no caminho exato, sem interpretar token nem cookie profissional; as demais rotas continuam protegidas. Excesso de concorrência ou de quota responde `429`. As quotas são locais à instância, não distribuídas e reiniciam com o processo, e **não** substituem limites de servidor HTTP e proxy: a habilitação local não autoriza exposição na internet e, no laboratório, o acesso deve ser restrito por rede ou proxy.
 
 Com o banco saudável, execute este bloco em Bash, a partir da raiz:
 
@@ -833,7 +846,7 @@ Valores dinâmicos dos testes (porta, `sub`, usuários e segredos sintéticos) n
 
 ## Limitações conhecidas
 
-- Os endpoints de negócio são o `POST /api/v1/ocorrencias` público, os dois `GET` protegidos (`/api/v1/ocorrencias` e `/api/v1/ocorrencias/{id}`) e a avaliação manual `POST /api/v1/ocorrencias/{id}/avaliacao` (papel `REGULADOR`, sem BFF nem interface que a consuma); não há contrato OpenAPI. Não há outro endpoint de atualização nem de exclusão. As consultas exigem token válido, papel `CENTRAL` ou `REGULADOR` e `acr` mínimo 2, e se restringem ao contexto acadêmico com dados sintéticos.
+- Os endpoints de negócio são o `POST /api/v1/ocorrencias` público, os dois `GET` protegidos (`/api/v1/ocorrencias` e `/api/v1/ocorrencias/{id}`) e a avaliação manual `POST /api/v1/ocorrencias/{id}/avaliacao` (papel `REGULADOR`, sem BFF nem interface que a consuma); a transcrição de áudio `POST /api/v1/transcricoes` existe apenas no backend, desabilitada por padrão e sem BFF nem interface que a consuma; não há contrato OpenAPI. Não há outro endpoint de atualização nem de exclusão. As consultas exigem token válido, papel `CENTRAL` ou `REGULADOR` e `acr` mínimo 2, e se restringem ao contexto acadêmico com dados sintéticos.
 - Não há idempotência: repetir o `POST` cria outra ocorrência. Resultados incertos no frontend não provocam reenvio automático.
 - A PWA-02 está apenas parcialmente homologada e não há Service Worker nem suporte offline (veja [Status](#status) e [Validação integrada A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md)).
 - O PostgreSQL persistente de desenvolvimento possui histórico Flyway sem a `V1` aplicada, conforme diagnóstico anterior; aplicá-la depende de etapa autorizada específica.

@@ -1,5 +1,6 @@
 package br.com.pavanello.prehospitalar.seguranca.infrastructure.configuration;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
@@ -31,6 +32,7 @@ public class SegurancaHttpConfiguration {
     private static final String ROTA_CONSULTA_LISTAGEM = "/api/v1/ocorrencias";
     private static final String ROTA_CONSULTA_DETALHE = "/api/v1/ocorrencias/{id}";
     private static final String ROTA_AVALIACAO = "/api/v1/ocorrencias/{id}/avaliacao";
+    private static final String ROTA_TRANSCRICAO_PUBLICA = "/api/v1/transcricoes";
     private static final String ROTA_METADADOS_BLOQUEADOS = "/.well-known/**";
 
     @Bean
@@ -49,6 +51,16 @@ public class SegurancaHttpConfiguration {
     SecurityFilterChain cadeiaDeRegistroPublico(HttpSecurity http) {
         return comPoliticaBase(http)
                 .securityMatcher(PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, ROTA_REGISTRO_PUBLICO))
+                .authorizeHttpRequests(autorizacao -> autorizacao.anyRequest().permitAll())
+                .build();
+    }
+
+    @Bean
+    @Order(1)
+    @ConditionalOnProperty(prefix = "app.transcricao.http", name = "enabled", havingValue = "true")
+    SecurityFilterChain cadeiaDeTranscricaoPublica(HttpSecurity http) {
+        return comPoliticaBase(http)
+                .securityMatcher(PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, ROTA_TRANSCRICAO_PUBLICA))
                 .authorizeHttpRequests(autorizacao -> autorizacao.anyRequest().permitAll())
                 .build();
     }
