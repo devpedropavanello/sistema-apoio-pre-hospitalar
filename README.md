@@ -552,6 +552,20 @@ As cinco variáveis `OIDC_*` obrigatórias (todas, exceto `OIDC_CLOCK_SKEW` e os
 
 O arquivo `infra/.env` é utilizado pelo Docker Compose e não é carregado automaticamente pela API.
 
+### Transcrição de áudio (Groq/Whisper) — opcional
+
+O adaptador de transcrição (IA-01.2) fica **desabilitado por padrão**: sem `GROQ_TRANSCRICAO_ENABLED=true` a API inicia normalmente, não cria o adaptador e não faz nenhuma chamada externa. Ele ainda não é exposto por HTTP (controller e limites de entrada pertencem à IA-01.3).
+
+| Variável | Finalidade |
+| --- | --- |
+| `GROQ_TRANSCRICAO_ENABLED` | *Opcional.* `true` habilita o adaptador (padrão `false`) |
+| `GROQ_API_KEY` | Chave da Groq. Obrigatória somente quando habilitado; ausente, vazia, com espaços ou acima de 512 caracteres impede a inicialização. Exclusiva do backend: nunca em `NEXT_PUBLIC_*`, no frontend, em logs ou no repositório |
+| `GROQ_TRANSCRICAO_MODEL` | *Opcional.* Modelo Whisper (padrão `whisper-large-v3-turbo`) |
+| `GROQ_TRANSCRICAO_CONNECT_TIMEOUT` | *Opcional.* Timeout de conexão (padrão `2s`; entre `1ms` e `10s`) |
+| `GROQ_TRANSCRICAO_TIMEOUT` | *Opcional.* Prazo total da chamada, incluindo a leitura da resposta (padrão `20s`; entre `1ms` e `60s`) |
+
+O destino é fixo (`https://api.groq.com/openai/v1/audio/transcriptions`). A propriedade `app.transcricao.groq.endpoint` existe apenas para testes locais contra servidor simulado; aceita somente `https` (ou `http` em `localhost`, `127.0.0.1` e `[::1]`), sem credenciais, query ou fragmento. A chamada não segue redirecionamentos, não faz retry (inclusive em timeout e HTTP 429), mantém o áudio somente em memória e aceita respostas de até 64 KiB.
+
 Com o banco saudável, execute este bloco em Bash, a partir da raiz:
 
 ```bash
