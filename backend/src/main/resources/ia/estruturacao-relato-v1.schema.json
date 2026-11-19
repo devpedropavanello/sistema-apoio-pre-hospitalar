@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pre-hospitalar:schema:ia:estruturacao-relato:v1",
+  "title": "Estruturação de relato — resultado canônico V1",
+  "description": "Resultado produzido pela API a partir de candidatos de extração com citações literais. Não é a resposta bruta de nenhum fornecedor de IA. Não contém gravidade, diagnóstico, prioridade ou conduta.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tipoContrato", "versaoContrato", "processadoEm", "queixaPrincipal", "achados", "pendencias"],
+  "properties": {
+    "tipoContrato": { "const": "ESTRUTURACAO_RELATO" },
+    "versaoContrato": { "const": 1 },
+    "processadoEm": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?!.*\\.[0-9]{7})",
+      "description": "Instante de processamento gerado pela aplicação, com precisão de microssegundos. O padrão rejeita mais de seis dígitos fracionários e não restringe o fuso nem as demais partes do formato date-time."
+    },
+    "queixaPrincipal": { "$ref": "#/$defs/queixaPrincipal" },
+    "achados": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 9,
+      "uniqueItems": true,
+      "description": "Todos os códigos do catálogo aparecem ao menos uma vez. Um código sem declaração aparece uma única vez como NAO_INFORMADO; um código com declarações pode ter até uma entrada por estado.",
+      "items": { "$ref": "#/$defs/achado" }
+    },
+    "pendencias": {
+      "type": "array",
+      "maxItems": 7,
+      "uniqueItems": true,
+      "description": "No máximo uma pendência por par alvo/motivo: ambiguidade da queixa, mais ambiguidade e conflito para cada código do catálogo.",
+      "items": { "$ref": "#/$defs/pendencia" }
+    }
+  },
+  "$defs": {
+    "estadoQueixaPrincipal": {
+      "enum": ["INFORMADO", "DESCONHECIDO", "NAO_INFORMADO", "AMBIGUO"]
+    },
+    "codigoAchado": {
+      "enum": ["SANGRAMENTO", "DIFICULDADE_RESPIRATORIA", "ALTERACAO_RESPONSIVIDADE"]
+    },
+    "estadoAchado": {
+      "enum": ["AFIRMADO", "NEGADO_EXPLICITAMENTE", "DESCONHECIDO", "NAO_INFORMADO"]
+    },
+    "motivoPendencia": {
+      "enum": ["AMBIGUIDADE", "CONFLITO"]
+    },
+    "tipoAlvo": {
+      "enum": ["QUEIXA_PRINCIPAL", "ACHADO"]
+    },
+    "trechoEvidencia": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inicio", "fim", "trecho"],
+      "description": "Posições em pontos de código Unicode, a partir de zero, sobre o texto efetivamente processado (descrição sem espaços nas extremidades). inicio é inclusivo e fim é exclusivo; fim - inicio é o número de pontos de código de trecho.",
+      "properties": {
+        "inicio": { "type": "integer", "minimum": 0, "maximum": 3999 },
+        "fim": { "type": "integer", "minimum": 1, "maximum": 4000 },
+        "trecho": { "type": "string", "minLength": 1, "maxLength": 400 }
+      }
+    },
+    "evidenciasDoItem": {
+      "type": "array",
+      "maxItems": 3,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/trechoEvidencia" }
+    },
+    "evidenciasDoConflito": {
+      "type": "array",
+      "maxItems": 6,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/trechoEvidencia" }
+    },
+    "queixaPrincipal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["estado", "valor", "evidencias"],
+      "properties": {
+        "estado": { "$ref": "#/$defs/estadoQueixaPrincipal" },
+        "valor": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 1214,
+          "description": "Derivado dos trechos validados, na ordem do texto, unidos por ' [...] '. Nulo quando o estado não é INFORMADO."
+        },
+        "evidencias": { "$ref": "#/$defs/evidenciasDoItem" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "estado": { "const": "INFORMADO" } } },
+          "then": { "properties": { "valor": { "type": "string" } } },
+          "else": { "properties": { "valor": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "estado": { "const": "NAO_INFORMADO" } } },
+          "then": { "properties": { "evidencias": { "maxItems": 0 } } },
+          "else": { "properties": { "evidencias": { "minItems": 1 } } }
+        }
+      ]
+    },
+    "achado": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["codigo", "estado", "evidencias"],
+      "properties": {
+        "codigo": { "$ref": "#/$defs/codigoAchado" },
+        "estado": { "$ref": "#/$defs/estadoAchado" },
+        "evidencias": { "$ref": "#/$defs/evidenciasDoItem" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "estado": { "const": "NAO_INFORMADO" } } },
+          "then": { "properties": { "evidencias": { "maxItems": 0 } } },
+          "else": { "properties": { "evidencias": { "minItems": 1 } } }
+        }
+      ]
+    },
+    "alvo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tipo", "codigo"],
+      "properties": {
+        "tipo": { "$ref": "#/$defs/tipoAlvo" },
+        "codigo": {
+          "anyOf": [{ "$ref": "#/$defs/codigoAchado" }, { "type": "null" }]
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "tipo": { "const": "QUEIXA_PRINCIPAL" } } },
+          "then": { "properties": { "codigo": { "type": "null" } } },
+          "else": { "properties": { "codigo": { "$ref": "#/$defs/codigoAchado" } } }
+        }
+      ]
+    },
+    "pendencia": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alvo", "motivo", "evidencias"],
+      "properties": {
+        "alvo": { "$ref": "#/$defs/alvo" },
+        "motivo": { "$ref": "#/$defs/motivoPendencia" },
+        "evidencias": { "$ref": "#/$defs/evidenciasDoConflito", "minItems": 1 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "motivo": { "const": "AMBIGUIDADE" } } },
+          "then": { "properties": { "evidencias": { "maxItems": 3 } } }
+        },
+        {
+          "if": { "properties": { "motivo": { "const": "CONFLITO" } } },
+          "then": { "properties": { "alvo": { "properties": { "tipo": { "const": "ACHADO" } } } } }
+        }
+      ]
+    }
+  }
+}
