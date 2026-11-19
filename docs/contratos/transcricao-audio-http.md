@@ -17,7 +17,7 @@ Este documento descreve o comportamento **efetivamente implementado** na etapa I
 9. [Concorrência e quotas](#9-concorrência-e-quotas)
 10. [O que o endpoint não faz](#10-o-que-o-endpoint-não-faz)
 11. [Restrições do ambiente de demonstração](#11-restrições-do-ambiente-de-demonstração)
-12. [Responsabilidades posteriores](#12-responsabilidades-posteriores)
+12. [Responsabilidades dos demais componentes](#12-responsabilidades-dos-demais-componentes)
 13. [Limitações conhecidas](#13-limitações-conhecidas)
 14. [Testes](#14-testes)
 
@@ -27,7 +27,7 @@ Este documento descreve o comportamento **efetivamente implementado** na etapa I
 | --- | --- | --- | --- |
 | `POST` | `/api/v1/transcricoes` | `TranscreverAudioUseCase` | Anônimo, **somente quando habilitado** |
 
-Fluxo aprovado: PWA Next.js → BFF → API Spring Boot → `TranscreverAudioUseCase` → `ServicoTranscricao` → `GroqTranscricaoAdapter`. Nesta etapa existe apenas o trecho da API; BFF e PWA pertencem às etapas seguintes.
+Fluxo aprovado: PWA Next.js → BFF → API Spring Boot → `TranscreverAudioUseCase` → `ServicoTranscricao` → `GroqTranscricaoAdapter`. Este documento trata do trecho da API; o BFF está descrito em [`transcricao-audio-bff.md`](transcricao-audio-bff.md) e a PWA em [`transcricao-audio-pwa.md`](transcricao-audio-pwa.md).
 
 ## 2. Habilitação
 
@@ -163,10 +163,10 @@ O áudio é enviado ao fornecedor externo (Groq) quando a integração está hab
 - Se for necessário alcançar o backend a partir de outro host do laboratório, restringir a origem por **rede ou proxy reverso** e impor limites de tamanho, tempo e conexões no proxy.
 - Não habilitar a integração Groq em ambientes compartilhados. A chave (`GROQ_API_KEY`) é exclusiva do backend.
 
-## 12. Responsabilidades posteriores
+## 12. Responsabilidades dos demais componentes
 
-- **BFF Next.js (IA-01.4):** receber o áudio da PWA, repassá-lo à API **sem persisti-lo**, aplicar seus próprios limites de tamanho, taxa e tempo, traduzir os códigos de erro e nunca expor a chave nem detalhes internos.
-- **PWA (IA-01.5 e IA-01.6):** captura do microfone e reprodução (IA-01.5, descrita em [`transcricao-audio-pwa.md`](transcricao-audio-pwa.md)) e **revisão humana obrigatória** (IA-01.6, ainda não implementada). A transcrição somente deve ser aplicada à descrição após revisão e confirmação **explícitas** do cidadão.
+- **BFF Next.js (IA-01.4, implementado):** recebe o áudio da PWA, repassa-o à API **sem persisti-lo**, aplica seus próprios limites de tamanho, taxa e tempo, traduz os códigos de erro e nunca expõe a chave nem detalhes internos (contrato em [`transcricao-audio-bff.md`](transcricao-audio-bff.md)).
+- **PWA (IA-01.5 e IA-01.6, implementadas):** captura do microfone e reprodução (IA-01.5) e **revisão humana obrigatória** com aplicação explícita à descrição (IA-01.6), descritas em [`transcricao-audio-pwa.md`](transcricao-audio-pwa.md). A transcrição só é aplicada à descrição após revisão e ação **explícitas** do cidadão.
 - **IA-02:** estruturação de relatos, fora deste contrato.
 
 ## 13. Limitações conhecidas
