@@ -12,6 +12,7 @@ import {
   prepararAmbienteDeAudio,
   type AmbienteDeAudio,
 } from "./helpers/midia-falsa";
+import { PROPRIEDADES_DO_RELATO } from "./helpers/propriedades-relato";
 
 const WEBM = "audio/webm;codecs=opus";
 
@@ -119,7 +120,7 @@ afterEach(() => {
 describe("RelatoPorAudio — envio ao BFF", () => {
   it("não envia nada ao concluir a gravação: o envio depende de ação explícita", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await chegarAoAudioPronto(usuario);
 
@@ -129,7 +130,7 @@ describe("RelatoPorAudio — envio ao BFF", () => {
 
   it("envia os bytes originais do Blob com o Content-Type gravado e indica andamento com opção de cancelar", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await chegarAoAudioPronto(usuario, Uint8Array.of(10, 20, 30));
 
     await usuario.click(botao("Transcrever áudio"));
@@ -148,7 +149,7 @@ describe("RelatoPorAudio — envio ao BFF", () => {
 
   it("bloqueia o duplo envio", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await chegarAoAudioPronto(usuario);
 
     await usuario.dblClick(botao("Transcrever áudio"));
@@ -156,17 +157,18 @@ describe("RelatoPorAudio — envio ao BFF", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("conclui com HTTP 200 válido sem expor nem aplicar o texto, e impede reenvio do mesmo áudio", async () => {
+  it("conclui com HTTP 200 válido exibindo o texto para revisão, sem aplicá-lo, e impede reenvio do mesmo áudio", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await transcreverComResposta(usuario, json(200, { texto: "Texto sintético transcrito." }));
 
+    const revisao = within(grupo()).getByLabelText(/texto transcrito/i) as HTMLTextAreaElement;
     expect(status()).toMatch(/transcrição concluída/i);
     expect(status()).toMatch(/nada foi alterado na descrição/i);
-    expect(grupo().textContent).not.toContain("Texto sintético transcrito.");
+    expect(revisao.value).toBe("Texto sintético transcrito.");
     expect(talvezBotao("Transcrever áudio")).toBeNull();
-    expect(document.activeElement).toBe(botao("Gravar novamente"));
+    expect(document.activeElement).toBe(revisao);
     expect(ambiente.urls.ativas.size).toBe(1);
   });
 
@@ -216,7 +218,7 @@ describe("RelatoPorAudio — envio ao BFF", () => {
 describe("RelatoPorAudio — cancelamento, operações obsoletas e desmontagem", () => {
   it("cancelar a transcrição aborta o fetch, preserva a gravação e informa que o serviço pode ter processado", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await chegarAoAudioPronto(usuario);
     await usuario.click(botao("Transcrever áudio"));
 
@@ -233,7 +235,7 @@ describe("RelatoPorAudio — cancelamento, operações obsoletas e desmontagem",
   it("ignora a resposta tardia de uma transcrição cancelada", async () => {
     honrarAbort = false;
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await chegarAoAudioPronto(usuario);
     await usuario.click(botao("Transcrever áudio"));
     await usuario.click(botao("Cancelar transcrição"));
@@ -298,7 +300,7 @@ describe("RelatoPorAudio — cancelamento, operações obsoletas e desmontagem",
   it("desmontar durante a transcrição aborta o fetch, revoga a URL e ignora a resposta tardia", async () => {
     honrarAbort = false;
     const usuario = userEvent.setup();
-    const { unmount } = render(<RelatoPorAudio />);
+    const { unmount } = render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await chegarAoAudioPronto(usuario);
     await usuario.click(botao("Transcrever áudio"));
 
@@ -311,7 +313,7 @@ describe("RelatoPorAudio — cancelamento, operações obsoletas e desmontagem",
 
   it("aplica o prazo local de 35 s: aborta, informa o tempo esgotado e não repete o POST", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await chegarAoAudioPronto(usuario);
     vi.useFakeTimers();
     fireEvent.click(botao("Transcrever áudio"));
@@ -337,7 +339,7 @@ describe("RelatoPorAudio — cancelamento, operações obsoletas e desmontagem",
 
   it("cancelar a transcrição elimina o prazo: o tempo seguinte não produz erro de tempo esgotado", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await chegarAoAudioPronto(usuario);
     vi.useFakeTimers();
     fireEvent.click(botao("Transcrever áudio"));
@@ -376,7 +378,7 @@ describe("RelatoPorAudio — erros do BFF", () => {
     "HTTP %i %j: mensagem pública, sem retry automático e gravação preservada",
     async (statusHttp, corpo, headers, mensagem, podeTentar) => {
       const usuario = userEvent.setup();
-      render(<RelatoPorAudio />);
+      render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
       await transcreverComResposta(usuario, json(statusHttp, corpo, headers));
 
@@ -393,7 +395,7 @@ describe("RelatoPorAudio — erros do BFF", () => {
 
   it("apresenta o Retry-After como orientação, sem garantia de disponibilidade", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await transcreverComResposta(usuario, json(429, { codigo: "QUOTA_EXCEDIDA" }, { "Retry-After": "120" }));
 
@@ -403,7 +405,7 @@ describe("RelatoPorAudio — erros do BFF", () => {
 
   it("não menciona espera quando o Retry-After é inválido", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await transcreverComResposta(usuario, json(429, { codigo: "QUOTA_EXCEDIDA" }, { "Retry-After": "amanhã" }));
 
@@ -412,7 +414,7 @@ describe("RelatoPorAudio — erros do BFF", () => {
 
   it("trata resposta 200 sem texto válido como resposta inesperada", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await transcreverComResposta(usuario, json(200, { texto: "   " }));
 
@@ -422,7 +424,7 @@ describe("RelatoPorAudio — erros do BFF", () => {
 
   it("trata falha de rede sem repetir o envio", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await chegarAoAudioPronto(usuario);
     fetchMock.mockReset();
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
@@ -437,7 +439,7 @@ describe("RelatoPorAudio — erros do BFF", () => {
 
   it("permite nova tentativa somente por ação explícita, enviando de novo o mesmo áudio", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await transcreverComResposta(usuario, json(503, { codigo: "TRANSCRICAO_INDISPONIVEL" }));
 
     await usuario.click(botao("Tentar transcrever novamente"));

@@ -105,9 +105,14 @@ function playerDoAudio(): HTMLAudioElement | null {
 
 async function preencherFormulario(usuario: Usuario): Promise<void> {
   const { descricao, telefone, endereco } = campos();
-  await usuario.type(descricao, DESCRICAO);
-  await usuario.type(telefone, TELEFONE);
-  await usuario.type(endereco, ENDERECO);
+  for (const [campo, valor] of [
+    [descricao, DESCRICAO],
+    [telefone, TELEFONE],
+    [endereco, ENDERECO],
+  ] as const) {
+    await usuario.click(campo);
+    await usuario.paste(valor);
+  }
 }
 
 function ultimoGravador(): GravadorFalso {

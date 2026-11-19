@@ -3,7 +3,9 @@
 import { useEffect, useRef } from "react";
 
 import estilos from "../registrar-ocorrencia-form.module.css";
+import type { AplicadorDeTranscricao } from "./aplicacao-da-transcricao";
 import { MENSAGENS_INDISPONIVEL } from "./mensagens";
+import { RevisaoDaTranscricao } from "./revisao-da-transcricao";
 import { LIMITE_DURACAO_MS } from "./suporte-audio";
 import { useRelatoPorAudio, type AudioGravado, type EstadoRelato } from "./use-relato-por-audio";
 
@@ -34,7 +36,7 @@ function textoDeStatus(estado: EstadoRelato): string {
     case "transcrevendo":
       return "Transcrevendo o áudio… Isso pode levar até cerca de 30 segundos.";
     case "transcrito":
-      return "Transcrição concluída. Nada foi alterado na descrição, e o texto ainda não pode ser inserido no formulário nesta versão.";
+      return "Transcrição concluída. Revise e corrija o texto abaixo. Nada foi alterado na descrição até que você escolha usar o texto.";
     case "erro":
       return estado.erro.mensagem;
   }
@@ -52,7 +54,13 @@ function audioDoEstado(estado: EstadoRelato): AudioGravado | undefined {
   }
 }
 
-export function RelatoPorAudio() {
+type Props = {
+  readonly descricaoAtual: string;
+  readonly aoAplicar: AplicadorDeTranscricao;
+  readonly aplicacaoBloqueada: boolean;
+};
+
+export function RelatoPorAudio({ descricaoAtual, aoAplicar, aplicacaoBloqueada }: Props) {
   const { estado, iniciar, parar, descartar, transcrever, cancelarTranscricao } = useRelatoPorAudio();
   const grupoRef = useRef<HTMLFieldSetElement>(null);
   const situacaoAnterior = useRef(estado.situacao);
@@ -143,7 +151,7 @@ export function RelatoPorAudio() {
             <button
               type="button"
               className={estilos.botaoSecundario}
-              data-foco={estado.situacao === "transcrito" || (estado.situacao === "erro" && !podeRetomar) ? "primario" : undefined}
+              data-foco={estado.situacao === "erro" && !podeRetomar ? "primario" : undefined}
               onClick={() => void iniciar()}
             >
               Gravar novamente
@@ -165,6 +173,16 @@ export function RelatoPorAudio() {
           <p>{textoDeStatus(estado)}</p>
         )}
       </div>
+
+      {estado.situacao === "transcrito" ? (
+        <RevisaoDaTranscricao
+          key={`revisao-${estado.audio.url}`}
+          textoInicial={estado.texto}
+          descricaoAtual={descricaoAtual}
+          aoAplicar={aoAplicar}
+          bloqueada={aplicacaoBloqueada}
+        />
+      ) : null}
     </fieldset>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 
 import type {
   ErroValidacao,
@@ -15,6 +15,11 @@ import {
 } from "../../lib/ocorrencias/validacao";
 import { LocalizacaoAtual } from "./localizacao-atual";
 import estilos from "./registrar-ocorrencia-form.module.css";
+import {
+  combinarDescricao,
+  type ModoDeAplicacao,
+  type ResultadoDaAplicacao,
+} from "./relato-por-audio/aplicacao-da-transcricao";
 import { RelatoPorAudio } from "./relato-por-audio/relato-por-audio";
 import { useLocalizacaoAtual, type Coordenadas } from "./use-localizacao-atual";
 
@@ -99,6 +104,13 @@ function sincronizarErrosComLocalizacao(atuais: ErrosPorCampo, haCoordenadas: bo
   if (!obsoleto) return atuais;
   const restantes = { ...atuais };
   delete restantes.endereco;
+  return restantes;
+}
+
+function semErroDoCampo(atuais: ErrosPorCampo, campo: Campo): ErrosPorCampo {
+  if (atuais[campo] === undefined) return atuais;
+  const restantes = { ...atuais };
+  delete restantes[campo];
   return restantes;
 }
 
@@ -246,6 +258,14 @@ export function RegistrarOcorrenciaForm() {
   const descricaoRef = useRef<HTMLTextAreaElement>(null);
   const telefoneRef = useRef<HTMLInputElement>(null);
   const enderecoRef = useRef<HTMLInputElement>(null);
+  const botaoEnviarRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const ativo = document.activeElement;
+    if (registrosConfirmados > 0 && (ativo === null || ativo === document.body)) {
+      botaoEnviarRef.current?.focus();
+    }
+  }, [registrosConfirmados]);
 
   function focarPrimeiroInvalido(invalidos: ErrosPorCampo): void {
     const primeiro = ORDEM_DOS_CAMPOS.find((campo) => invalidos[campo] !== undefined);
@@ -258,13 +278,17 @@ export function RegistrarOcorrenciaForm() {
   function aoAlterar(campo: Campo, definir: (valor: string) => void) {
     return (evento: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       definir(evento.target.value);
-      setErros((atuais) => {
-        if (atuais[campo] === undefined) return atuais;
-        const restantes = { ...atuais };
-        delete restantes[campo];
-        return restantes;
-      });
+      setErros((atuais) => semErroDoCampo(atuais, campo));
     };
+  }
+
+  function aplicarTranscricao(texto: string, modo: ModoDeAplicacao): ResultadoDaAplicacao {
+    const resultado = combinarDescricao(descricao, texto, modo);
+    if (resultado.ok) {
+      setDescricao(resultado.descricao);
+      setErros((atuais) => semErroDoCampo(atuais, "descricao"));
+    }
+    return resultado;
   }
 
   async function aoEnviar(evento: FormEvent<HTMLFormElement>): Promise<void> {
@@ -358,7 +382,12 @@ export function RegistrarOcorrenciaForm() {
         ) : null}
       </div>
 
-      <RelatoPorAudio key={registrosConfirmados} />
+      <RelatoPorAudio
+        key={registrosConfirmados}
+        descricaoAtual={descricao}
+        aoAplicar={aplicarTranscricao}
+        aplicacaoBloqueada={enviando}
+      />
 
       <div className={estilos.campo}>
         <label htmlFor={`${base}-telefone`}>Telefone de contato</label>
@@ -426,7 +455,7 @@ export function RegistrarOcorrenciaForm() {
         aoDescartar={localizacao.descartar}
       />
 
-      <button type="submit" className={estilos.botao} disabled={enviando}>
+      <button type="submit" className={estilos.botao} ref={botaoEnviarRef} disabled={enviando}>
         {enviando ? "Enviando…" : "Registrar ocorrência"}
       </button>
 

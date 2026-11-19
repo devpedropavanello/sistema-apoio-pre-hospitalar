@@ -16,6 +16,7 @@ import {
   type AmbienteDeAudio,
   type StreamFalso,
 } from "./helpers/midia-falsa";
+import { PROPRIEDADES_DO_RELATO } from "./helpers/propriedades-relato";
 
 const WEBM = "audio/webm;codecs=opus";
 const LIMITE_BYTES = 2_097_152;
@@ -91,7 +92,7 @@ afterEach(() => {
 
 describe("RelatoPorAudio — disponibilidade", () => {
   it("é opcional: apresenta apenas a ação de gravar e não pede o microfone ao renderizar", () => {
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     expect(botao("Gravar relato por áudio").disabled).toBe(false);
     expect(ambiente.microfone.getUserMedia).not.toHaveBeenCalled();
@@ -100,7 +101,7 @@ describe("RelatoPorAudio — disponibilidade", () => {
   });
 
   it("explica que a descrição não é alterada e que a gravação não é guardada", () => {
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     expect(grupo().textContent).toMatch(/somente depois que você acionar o botão/i);
     expect(grupo().textContent).toMatch(/não é guardad[oa] no navegador/i);
@@ -123,7 +124,7 @@ describe("RelatoPorAudio — disponibilidade", () => {
   ])("informa a indisponibilidade %s e não oferece gravação", (_nome, preparar, mensagem) => {
     preparar();
 
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     expect(grupo().textContent).toMatch(mensagem);
     expect(talvezBotao(/gravar/i)).toBeNull();
@@ -134,7 +135,7 @@ describe("RelatoPorAudio — disponibilidade", () => {
 describe("RelatoPorAudio — permissão do microfone", () => {
   it("solicita somente áudio, uma única vez, e mostra o estado de espera com opção de cancelar", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await usuario.dblClick(botao("Gravar relato por áudio"));
 
@@ -152,7 +153,7 @@ describe("RelatoPorAudio — permissão do microfone", () => {
     ["QualquerOutra", /não foi possível acessar o microfone/i],
   ])("trata a falha %s sem iniciar gravação e mantém nova tentativa possível", async (nome, mensagem) => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await usuario.click(botao("Gravar relato por áudio"));
 
     await ambiente.microfone.pedidos[0]?.rejeitar(nome);
@@ -165,7 +166,7 @@ describe("RelatoPorAudio — permissão do microfone", () => {
 
   it("encerra imediatamente os tracks quando a permissão chega depois do cancelamento", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await usuario.click(botao("Gravar relato por áudio"));
     await usuario.click(botao("Cancelar gravação"));
     const tardio = criarStreamFalso(3);
@@ -180,7 +181,7 @@ describe("RelatoPorAudio — permissão do microfone", () => {
 
   it("encerra os tracks quando a permissão chega depois da desmontagem", async () => {
     const usuario = userEvent.setup();
-    const { unmount } = render(<RelatoPorAudio />);
+    const { unmount } = render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await usuario.click(botao("Gravar relato por áudio"));
     unmount();
     const tardio = criarStreamFalso(2);
@@ -193,7 +194,7 @@ describe("RelatoPorAudio — permissão do microfone", () => {
 
   it("não deixa uma permissão antiga iniciar gravação depois de cancelar e pedir de novo", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await usuario.click(botao("Gravar relato por áudio"));
     await usuario.click(botao("Cancelar gravação"));
     await usuario.click(botao("Gravar relato por áudio"));
@@ -214,7 +215,7 @@ describe("RelatoPorAudio — permissão do microfone", () => {
 describe("RelatoPorAudio — gravação", () => {
   it("entra em gravação com duração visível, indicador textual e foco em Parar gravação", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await comecarAGravar(usuario);
 
@@ -227,7 +228,7 @@ describe("RelatoPorAudio — gravação", () => {
 
   it("atualiza a duração exibida sem anunciá-la na região de status", async () => {
     vi.useFakeTimers();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     fireEvent.click(botao("Gravar relato por áudio"));
     await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
     const antes = regiaoDeStatus().textContent;
@@ -242,7 +243,7 @@ describe("RelatoPorAudio — gravação", () => {
 
   it("parar finaliza, preserva o último bloco, libera o microfone e prepara a reprodução", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     const stream = await comecarAGravar(usuario);
     gravador().emitirDados(Uint8Array.of(1, 2));
 
@@ -271,7 +272,7 @@ describe("RelatoPorAudio — gravação", () => {
   ])("grava em %s conforme o suporte do navegador e mantém o tipo no Blob", async (_nome, suportados, esperado) => {
     instalarGravador(...suportados);
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await gravarEPararComAudio(usuario);
 
@@ -282,7 +283,7 @@ describe("RelatoPorAudio — gravação", () => {
   it("recusa a gravação quando o formato efetivo produzido não é aceito pelo contrato", async () => {
     GravadorFalso.mimeTypeEfetivo = "video/webm;codecs=vp8";
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     const stream = await comecarAGravar(usuario);
 
@@ -294,7 +295,7 @@ describe("RelatoPorAudio — gravação", () => {
 
   it("rejeita gravação vazia sem criar URL de reprodução", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     const stream = await gravarEPararComAudio(usuario, 0);
 
@@ -306,7 +307,7 @@ describe("RelatoPorAudio — gravação", () => {
 
   it("aceita áudio exatamente no limite de 2 MiB", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await gravarEPararComAudio(usuario, LIMITE_BYTES);
 
@@ -316,7 +317,7 @@ describe("RelatoPorAudio — gravação", () => {
 
   it("interrompe e descarta áudio acima de 2 MiB, liberando o microfone", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     const stream = await comecarAGravar(usuario);
 
     gravador().emitirDados(LIMITE_BYTES);
@@ -332,7 +333,7 @@ describe("RelatoPorAudio — gravação", () => {
 
   it("encerra aos 60 s, preservando o áudio, sem ação do cidadão", async () => {
     vi.useFakeTimers();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     fireEvent.click(botao("Gravar relato por áudio"));
     const stream = criarStreamFalso();
     await ambiente.microfone.pedidos[0]?.resolver(stream);
@@ -352,7 +353,7 @@ describe("RelatoPorAudio — gravação", () => {
 
   it("trata erro do MediaRecorder: descarta, informa e libera o microfone", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     const stream = await comecarAGravar(usuario);
     gravador().emitirDados(10);
 
@@ -366,7 +367,7 @@ describe("RelatoPorAudio — gravação", () => {
 
   it("não inicia uma segunda gravação enquanto há uma ativa", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await comecarAGravar(usuario);
 
     expect(talvezBotao("Gravar relato por áudio")).toBeNull();
@@ -379,7 +380,7 @@ describe("RelatoPorAudio — cancelamento e desmontagem", () => {
   it("cancelar durante a gravação libera todos os tracks, descarta os dados e devolve o foco", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const usuario = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     const stream = await comecarAGravar(usuario, criarStreamFalso(3));
     gravador().emitirDados(10);
 
@@ -400,7 +401,7 @@ describe("RelatoPorAudio — cancelamento e desmontagem", () => {
 
   it("cancelar durante a finalização descarta o áudio que chegaria em seguida", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     const stream = await comecarAGravar(usuario);
     gravador().emitirDados(10);
     await usuario.click(botao("Parar gravação"));
@@ -416,7 +417,7 @@ describe("RelatoPorAudio — cancelamento e desmontagem", () => {
   it("desmontar durante a gravação libera o microfone e o gravador sem atualizar o estado", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const usuario = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
-    const { unmount } = render(<RelatoPorAudio />);
+    const { unmount } = render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     const stream = await comecarAGravar(usuario, criarStreamFalso(3));
     gravador().emitirDados(10);
 
@@ -435,7 +436,7 @@ describe("RelatoPorAudio — cancelamento e desmontagem", () => {
 
   it("desmontar durante a finalização não cria URL de reprodução", async () => {
     const usuario = userEvent.setup();
-    const { unmount } = render(<RelatoPorAudio />);
+    const { unmount } = render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     const stream = await comecarAGravar(usuario);
     gravador().emitirDados(10);
     await usuario.click(botao("Parar gravação"));
@@ -451,7 +452,7 @@ describe("RelatoPorAudio — cancelamento e desmontagem", () => {
 describe("RelatoPorAudio — reprodução e descarte", () => {
   it("expõe um player nativo com rótulo acessível apontando para a URL temporária", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await gravarEPararComAudio(usuario);
 
@@ -463,10 +464,10 @@ describe("RelatoPorAudio — reprodução e descarte", () => {
 
   it("não revoga a URL enquanto o player depende dela e mantém uma única URL ativa", async () => {
     const usuario = userEvent.setup();
-    const { rerender } = render(<RelatoPorAudio />);
+    const { rerender } = render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await gravarEPararComAudio(usuario);
-    rerender(<RelatoPorAudio />);
+    rerender(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     expect(ambiente.urls.criadas).toHaveLength(1);
     expect(ambiente.urls.ativas.size).toBe(1);
@@ -474,7 +475,7 @@ describe("RelatoPorAudio — reprodução e descarte", () => {
 
   it("descartar revoga a URL, remove o player e devolve a opção de gravar", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await gravarEPararComAudio(usuario);
 
     await usuario.click(botao("Descartar gravação"));
@@ -486,7 +487,7 @@ describe("RelatoPorAudio — reprodução e descarte", () => {
 
   it("gravar novamente revoga a URL anterior e cria uma única nova, com microfone novo", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     const primeiro = await gravarEPararComAudio(usuario, Uint8Array.of(1));
     const urlAnterior = ambiente.urls.criadas[0]?.url;
 
@@ -506,7 +507,7 @@ describe("RelatoPorAudio — reprodução e descarte", () => {
 
   it("desmontar com áudio pronto revoga a URL temporária", async () => {
     const usuario = userEvent.setup();
-    const { unmount } = render(<RelatoPorAudio />);
+    const { unmount } = render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await gravarEPararComAudio(usuario);
     expect(ambiente.urls.ativas.size).toBe(1);
 
@@ -517,7 +518,7 @@ describe("RelatoPorAudio — reprodução e descarte", () => {
 
   it("não persiste a gravação em armazenamento do navegador", async () => {
     const usuario = userEvent.setup();
-    render(<RelatoPorAudio />);
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
     await gravarEPararComAudio(usuario);
 
@@ -531,7 +532,7 @@ describe("RelatoPorAudio — StrictMode", () => {
     const usuario = userEvent.setup();
     const { unmount } = render(
       <StrictMode>
-        <RelatoPorAudio />
+        <RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />
       </StrictMode>,
     );
 
