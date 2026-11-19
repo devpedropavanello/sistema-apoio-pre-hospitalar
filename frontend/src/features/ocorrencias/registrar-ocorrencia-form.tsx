@@ -15,6 +15,7 @@ import {
 } from "../../lib/ocorrencias/validacao";
 import { LocalizacaoAtual } from "./localizacao-atual";
 import estilos from "./registrar-ocorrencia-form.module.css";
+import { RelatoPorAudio } from "./relato-por-audio/relato-por-audio";
 import { useLocalizacaoAtual, type Coordenadas } from "./use-localizacao-atual";
 
 const ROTA_BFF = "/api/v1/ocorrencias";
@@ -224,6 +225,7 @@ export function RegistrarOcorrenciaForm() {
   const [erros, setErros] = useState<ErrosPorCampo>({});
   const [mensagem, setMensagem] = useState<Mensagem | null>(null);
   const [enviando, setEnviando] = useState(false);
+  const [registrosConfirmados, setRegistrosConfirmados] = useState(0);
   const localizacao = useLocalizacaoAtual();
   const coordenadas = localizacao.estado.situacao === "obtida" ? localizacao.estado.coordenadas : undefined;
   const enderecoObrigatorio = coordenadas === undefined;
@@ -310,6 +312,7 @@ export function RegistrarOcorrenciaForm() {
         setTelefone("");
         setEndereco("");
         localizacao.descartar();
+        setRegistrosConfirmados((total) => total + 1);
         setMensagem({ tipo: "sucesso", texto: TEXTO_SUCESSO, identificador: desfecho.identificador });
       } else if (desfecho.tipo === "campos") {
         setErros(desfecho.erros);
@@ -354,6 +357,8 @@ export function RegistrarOcorrenciaForm() {
           </p>
         ) : null}
       </div>
+
+      <RelatoPorAudio key={registrosConfirmados} />
 
       <div className={estilos.campo}>
         <label htmlFor={`${base}-telefone`}>Telefone de contato</label>

@@ -638,7 +638,7 @@ O frontend lê a origem da API em `BACKEND_API_ORIGIN`. Para configurá-la local
 
 ### Transcrição de áudio no BFF (IA-01.4) — opcional
 
-O Route Handler `POST /api/v1/transcricoes` do Next.js repassa o áudio binário (`audio/webm`, `audio/mp4` ou `audio/ogg`, até 2 MiB) à API Spring, sem persisti-lo, e devolve `{"texto": "..."}`. Está **desabilitado por padrão**, depende das habilitações do backend (`GROQ_TRANSCRICAO_ENABLED` e `TRANSCRICAO_HTTP_ENABLED`), **não foi homologado com a Groq real** e destina-se somente a dados sintéticos em laboratório. A captura de áudio e a revisão humana da transcrição ainda não existem na PWA (IA-01.5 e IA-01.6). Contrato completo em [`docs/contratos/transcricao-audio-bff.md`](docs/contratos/transcricao-audio-bff.md).
+O Route Handler `POST /api/v1/transcricoes` do Next.js repassa o áudio binário (`audio/webm`, `audio/mp4` ou `audio/ogg`, até 2 MiB) à API Spring, sem persisti-lo, e devolve `{"texto": "..."}`. Está **desabilitado por padrão**, depende das habilitações do backend (`GROQ_TRANSCRICAO_ENABLED` e `TRANSCRICAO_HTTP_ENABLED`), **não foi homologado com a Groq real** e destina-se somente a dados sintéticos em laboratório. A PWA já oferece a captura opcional de áudio (IA-01.5, [`docs/contratos/transcricao-audio-pwa.md`](docs/contratos/transcricao-audio-pwa.md)); a revisão humana e a aplicação explícita da transcrição à descrição ainda não existem (IA-01.6). Contrato completo em [`docs/contratos/transcricao-audio-bff.md`](docs/contratos/transcricao-audio-bff.md).
 
 | Variável (somente servidor) | Finalidade |
 | --- | --- |

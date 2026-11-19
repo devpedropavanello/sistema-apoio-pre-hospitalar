@@ -166,7 +166,7 @@ O áudio é enviado ao fornecedor externo (Groq) quando a integração está hab
 ## 12. Responsabilidades posteriores
 
 - **BFF Next.js (IA-01.4):** receber o áudio da PWA, repassá-lo à API **sem persisti-lo**, aplicar seus próprios limites de tamanho, taxa e tempo, traduzir os códigos de erro e nunca expor a chave nem detalhes internos.
-- **PWA (IA-01.5 e IA-01.6):** captura do microfone, reprodução e **revisão humana obrigatória**. A transcrição somente deve ser aplicada à descrição após revisão e confirmação **explícitas** do cidadão.
+- **PWA (IA-01.5 e IA-01.6):** captura do microfone e reprodução (IA-01.5, descrita em [`transcricao-audio-pwa.md`](transcricao-audio-pwa.md)) e **revisão humana obrigatória** (IA-01.6, ainda não implementada). A transcrição somente deve ser aplicada à descrição após revisão e confirmação **explícitas** do cidadão.
 - **IA-02:** estruturação de relatos, fora deste contrato.
 
 ## 13. Limitações conhecidas

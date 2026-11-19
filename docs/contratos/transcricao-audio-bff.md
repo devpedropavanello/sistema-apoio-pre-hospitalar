@@ -2,7 +2,7 @@
 
 Este documento descreve o comportamento **efetivamente implementado** na etapa IA-01.4: o Route Handler `POST /api/v1/transcricoes` do Next.js, que recebe o áudio do navegador e o repassa à API Spring Boot (contrato em [`transcricao-audio-http.md`](transcricao-audio-http.md)). Código de referência: `frontend/src/app/api/v1/transcricoes/route.ts` e `frontend/src/lib/transcricao/`. Quando houver diferença entre este texto e o código, vale o código.
 
-> **Escopo.** Protótipo acadêmico, para demonstração em ambiente controlado e com **dados sintéticos**. A rota está **desabilitada por padrão**, **não foi homologada com a Groq real** nem clinicamente e **não está autorizada para exposição na internet**. A transcrição é apenas um texto auxiliar: não é diagnóstico, classificação clínica nem substitui o atendimento convencional. **A captura de áudio na PWA ainda não existe** (IA-01.5).
+> **Escopo.** Protótipo acadêmico, para demonstração em ambiente controlado e com **dados sintéticos**. A rota está **desabilitada por padrão**, **não foi homologada com a Groq real** nem clinicamente e **não está autorizada para exposição na internet**. A transcrição é apenas um texto auxiliar: não é diagnóstico, classificação clínica nem substitui o atendimento convencional. A captura opcional de áudio na PWA (IA-01.5) está descrita em [`transcricao-audio-pwa.md`](transcricao-audio-pwa.md).
 
 ## 1. Visão geral
 

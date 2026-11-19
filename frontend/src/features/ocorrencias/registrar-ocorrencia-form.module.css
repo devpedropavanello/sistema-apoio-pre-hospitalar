@@ -229,3 +229,24 @@
     transition: opacity 0.15s ease-in-out;
   }
 }
+
+.gravacaoAtiva {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 2px solid var(--cor-erro);
+  border-radius: 0.5rem;
+  font-weight: 600;
+}
+
+.relogio {
+  font-variant-numeric: tabular-nums;
+}
+
+.player {
+  width: 100%;
+  max-width: 100%;
+}

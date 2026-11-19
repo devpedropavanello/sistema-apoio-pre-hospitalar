@@ -1,0 +1,170 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+
+import estilos from "../registrar-ocorrencia-form.module.css";
+import { MENSAGENS_INDISPONIVEL } from "./mensagens";
+import { LIMITE_DURACAO_MS } from "./suporte-audio";
+import { useRelatoPorAudio, type AudioGravado, type EstadoRelato } from "./use-relato-por-audio";
+
+const SEGUNDOS_LIMITE = LIMITE_DURACAO_MS / 1_000;
+
+function formatarRelogio(segundos: number): string {
+  const minutos = Math.floor(segundos / 60);
+  const resto = segundos % 60;
+  return `${String(minutos).padStart(2, "0")}:${String(resto).padStart(2, "0")}`;
+}
+
+function textoDeStatus(estado: EstadoRelato): string {
+  switch (estado.situacao) {
+    case "indisponivel":
+      return MENSAGENS_INDISPONIVEL[estado.motivo];
+    case "ocioso":
+      return "";
+    case "solicitando-permissao":
+      return "Aguardando a permissão do microfone…";
+    case "gravando":
+      return "Gravando. Use o botão Parar gravação quando terminar.";
+    case "finalizando":
+      return "Finalizando a gravação…";
+    case "audio-pronto": {
+      const base = `Gravação pronta (cerca de ${estado.audio.duracaoSegundos} s). Ouça se quiser e solicite a transcrição.`;
+      return estado.aviso === undefined ? base : `${estado.aviso} ${base}`;
+    }
+    case "transcrevendo":
+      return "Transcrevendo o áudio… Isso pode levar até cerca de 30 segundos.";
+    case "transcrito":
+      return "Transcrição concluída. Nada foi alterado na descrição, e o texto ainda não pode ser inserido no formulário nesta versão.";
+    case "erro":
+      return estado.erro.mensagem;
+  }
+}
+
+function audioDoEstado(estado: EstadoRelato): AudioGravado | undefined {
+  switch (estado.situacao) {
+    case "audio-pronto":
+    case "transcrevendo":
+    case "transcrito":
+    case "erro":
+      return estado.audio;
+    default:
+      return undefined;
+  }
+}
+
+export function RelatoPorAudio() {
+  const { estado, iniciar, parar, descartar, transcrever, cancelarTranscricao } = useRelatoPorAudio();
+  const grupoRef = useRef<HTMLFieldSetElement>(null);
+  const situacaoAnterior = useRef(estado.situacao);
+
+  useEffect(() => {
+    if (situacaoAnterior.current === estado.situacao) {
+      return;
+    }
+    situacaoAnterior.current = estado.situacao;
+    const grupo = grupoRef.current;
+    const ativo = document.activeElement;
+    const foco = grupo?.querySelector<HTMLElement>('[data-foco="primario"]');
+    if (foco && (ativo === null || ativo === document.body || grupo?.contains(ativo))) {
+      foco.focus();
+    }
+  }, [estado.situacao]);
+
+  const audio = audioDoEstado(estado);
+  const ocupado = estado.situacao === "solicitando-permissao" || estado.situacao === "finalizando" || estado.situacao === "transcrevendo";
+  const gravando = estado.situacao === "gravando";
+  const podeRetomar = estado.situacao === "erro" && estado.erro.podeTentarNovamente && estado.audio !== undefined;
+  const erroSemAudio = estado.situacao === "erro" && estado.audio === undefined;
+
+  return (
+    <fieldset ref={grupoRef} className={estilos.localizacao} aria-busy={ocupado}>
+      <legend>Relato por áudio (opcional)</legend>
+      <p className={estilos.dica}>
+        Grave um relato de até {SEGUNDOS_LIMITE} segundos para obter um texto de apoio. O navegador pedirá acesso ao
+        microfone somente depois que você acionar o botão. A gravação não é guardada no navegador e só é enviada ao
+        serviço de transcrição quando você solicitar. A descrição não é alterada automaticamente, a transcrição pode
+        conter erros e não é diagnóstico. Em caso de urgência, ligue 192.
+      </p>
+
+      {gravando ? (
+        <p className={estilos.gravacaoAtiva}>
+          <span aria-hidden="true">● </span>
+          <strong>Gravando</strong>{" "}
+          <span role="timer" aria-label="Duração da gravação" className={estilos.relogio}>
+            {formatarRelogio(estado.segundos)} de {formatarRelogio(SEGUNDOS_LIMITE)}
+          </span>
+        </p>
+      ) : null}
+
+      {audio !== undefined ? (
+        <audio
+          key={audio.url}
+          className={estilos.player}
+          controls
+          preload="metadata"
+          src={audio.url}
+          aria-label="Reprodução da gravação"
+        />
+      ) : null}
+
+      <div className={estilos.acoes}>
+        {estado.situacao === "ocioso" || erroSemAudio ? (
+          <button type="button" className={estilos.botaoSecundario} data-foco="primario" onClick={() => void iniciar()}>
+            Gravar relato por áudio
+          </button>
+        ) : null}
+        {gravando ? (
+          <button type="button" className={estilos.botaoSecundario} data-foco="primario" onClick={parar}>
+            Parar gravação
+          </button>
+        ) : null}
+        {estado.situacao === "solicitando-permissao" || gravando || estado.situacao === "finalizando" ? (
+          <button type="button" className={estilos.botaoSecundario} onClick={descartar}>
+            Cancelar gravação
+          </button>
+        ) : null}
+        {estado.situacao === "audio-pronto" ? (
+          <button type="button" className={estilos.botaoSecundario} data-foco="primario" onClick={() => void transcrever()}>
+            Transcrever áudio
+          </button>
+        ) : null}
+        {podeRetomar ? (
+          <button type="button" className={estilos.botaoSecundario} data-foco="primario" onClick={() => void transcrever()}>
+            Tentar transcrever novamente
+          </button>
+        ) : null}
+        {estado.situacao === "transcrevendo" ? (
+          <button type="button" className={estilos.botaoSecundario} data-foco="primario" onClick={cancelarTranscricao}>
+            Cancelar transcrição
+          </button>
+        ) : null}
+        {audio !== undefined && estado.situacao !== "transcrevendo" ? (
+          <>
+            <button
+              type="button"
+              className={estilos.botaoSecundario}
+              data-foco={estado.situacao === "transcrito" || (estado.situacao === "erro" && !podeRetomar) ? "primario" : undefined}
+              onClick={() => void iniciar()}
+            >
+              Gravar novamente
+            </button>
+            <button type="button" className={estilos.botaoSecundario} onClick={descartar}>
+              Descartar gravação
+            </button>
+          </>
+        ) : null}
+      </div>
+
+      <div aria-live="polite" aria-atomic="true" className={estilos.regiaoLocalizacao}>
+        {estado.situacao === "erro" || estado.situacao === "indisponivel" ? (
+          <p className={estilos.falhaLocalizacao}>
+            <span aria-hidden="true">⚠ </span>
+            {textoDeStatus(estado)}
+          </p>
+        ) : (
+          <p>{textoDeStatus(estado)}</p>
+        )}
+      </div>
+    </fieldset>
+  );
+}
