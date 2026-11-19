@@ -26,12 +26,13 @@ export function combinarDescricao(
   if (texto === "") {
     return { ok: false, motivo: "texto-vazio" };
   }
-  if (texto.includes("\u0000")) {
-    return { ok: false, motivo: "caractere-invalido" };
-  }
 
   const base = modo === "acrescentar" ? descricaoAtual.replace(ESPACOS_FINAIS, "") : "";
   const descricao = removerEspacosComoJava(base) === "" ? texto : `${base}${SEPARADOR}${texto}`;
+
+  if (removerEspacosComoJava(descricao).includes("\u0000")) {
+    return { ok: false, motivo: "caractere-invalido" };
+  }
 
   if (contarPontosDeCodigo(removerEspacosComoJava(descricao)) > TAMANHO_MAXIMO_DESCRICAO) {
     return { ok: false, motivo: "excede-limite" };

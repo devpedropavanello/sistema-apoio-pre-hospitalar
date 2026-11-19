@@ -626,6 +626,20 @@ describe("revisão da transcrição — limite da descrição", () => {
     expect(campos().descricao.value).toBe("x".repeat(TAMANHO_MAXIMO_DESCRICAO));
   });
 
+  it("não confirma a aplicação ao acrescentar quando a descrição manual contém caractere nulo", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    fireEvent.change(campos().descricao, { target: { value: "Relato\u0000manual." } });
+    await transcrever(usuario);
+
+    await escolherEAplicar(usuario, "Acrescentar à descrição");
+
+    expect(campos().descricao.value).toBe("Relato\u0000manual.");
+    expect(campoDeRevisao().value).toBe(TEXTO);
+    expect(grupoAudio().textContent).toMatch(/caractere que não é permitido/i);
+    expect(grupoAudio().textContent).not.toMatch(/texto aplicado à descrição/i);
+  });
+
   it("não trunca silenciosamente o conteúdo longo exibido para revisão", async () => {
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);

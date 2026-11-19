@@ -44,7 +44,7 @@ function mensagemDaRecusa(motivo: MotivoDeRecusa, modo: ModoDeAplicacao, semOpco
     case "texto-vazio":
       return "Informe um texto antes de aplicar. A descrição não foi alterada.";
     case "caractere-invalido":
-      return "O texto contém um caractere que não é permitido na descrição. Remova-o e tente novamente. A descrição não foi alterada.";
+      return "O texto ou a descrição contém um caractere que não é permitido. Remova-o e tente novamente. A descrição não foi alterada.";
     case "excede-limite": {
       const alternativa = modo === "acrescentar" && !semOpcoes ? " ou escolha Substituir descrição" : "";
       return `Não foi possível aplicar: a descrição ficaria com mais de ${TAMANHO_MAXIMO_DESCRICAO} caracteres. A descrição não foi alterada. Reduza o texto acima${alternativa}.`;

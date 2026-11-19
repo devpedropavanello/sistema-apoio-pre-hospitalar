@@ -16,6 +16,24 @@ describe("combinarDescricao — texto revisado", () => {
     });
   });
 
+  it("ao acrescentar, recusa caractere nulo já presente na descrição manual, como a validação do registro", () => {
+    expect(combinarDescricao("antes\u0000depois", "Texto novo.", "acrescentar")).toEqual({
+      ok: false,
+      motivo: "caractere-invalido",
+    });
+    expect(combinarDescricao("\u0000", "Texto novo.", "acrescentar")).toEqual({
+      ok: false,
+      motivo: "caractere-invalido",
+    });
+  });
+
+  it("ao substituir, o caractere nulo da descrição manual é descartado junto com ela", () => {
+    expect(combinarDescricao("antes\u0000depois", "Texto novo.", "substituir")).toEqual({
+      ok: true,
+      descricao: "Texto novo.",
+    });
+  });
+
   it("remove espaços das extremidades do texto revisado e preserva quebras internas", () => {
     expect(combinarDescricao("", "  linha 1\nlinha 2  \n", "substituir")).toEqual({
       ok: true,
