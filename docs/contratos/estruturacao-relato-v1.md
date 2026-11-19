@@ -2,7 +2,7 @@
 
 Este documento descreve o comportamento **efetivamente implementado** na etapa IA-02.1 (branch `feat/ia-02-estruturacao-relato-json`). As referências a classes, campos, códigos de erro e limites foram conferidas nas classes de `ocorrencia/application` e nos testes. Todos os exemplos usam dados fictícios.
 
-> **Escopo.** É um contrato **interno** de um protótipo acadêmico. Nesta etapa existem apenas o contrato, o caso de uso e a porta de saída. **Não existem** fornecedor de IA, adaptador Gemini, endpoint HTTP, serialização JSON, persistência nem integração com o registro da ocorrência.
+> **Escopo.** É um contrato **interno** de um protótipo acadêmico. Na etapa IA-02.1 existem apenas o contrato, o caso de uso e a porta de saída. **Não existem** endpoint HTTP, serialização JSON do resultado, persistência nem integração com o registro da ocorrência. O adaptador Gemini da porta de saída foi adicionado na IA-02.2 e está descrito em [`estruturacao-relato-gemini.md`](estruturacao-relato-gemini.md); foi exercitado somente com servidor simulado e permanece desabilitado por padrão.
 
 ## Sumário
 
@@ -191,9 +191,9 @@ Centralizados em `LimitesEstruturacaoRelato`:
 | `MAX_CITACOES_POR_ITEM` | 3 | Citações por queixa, achado e ambiguidade; também o máximo de evidências por item e por `AMBIGUIDADE`. |
 | `MAX_PONTOS_CODIGO_CITACAO` | 400 | Por citação, após `strip()`. |
 | `MAX_EVIDENCIAS_CONFLITO` | 6 | Evidências de um `CONFLITO` (3 + 3). |
-| `LIMITE_JSON_CANDIDATO_BYTES` | 65.536 (64 KiB) | **Declarado, ainda não aplicado.** |
+| `LIMITE_JSON_CANDIDATO_BYTES` | 65.536 (64 KiB) | Não aplicado pelo caso de uso; **aplicado pelo adaptador Gemini (IA-02.2)**. |
 
-> **O limite de 64 KiB não é validado nesta etapa.** Ele se refere ao tamanho em bytes do JSON bruto do candidato e só pode ser verificado onde houver processamento binário desse JSON. A constante existe para que o adaptador da **IA-02.2** o aplique **durante a desserialização**, antes de construir o `ExtracaoRelato`. Na IA-02.1 não existe leitura de JSON.
+> **O limite de 64 KiB não é validado pelo núcleo.** Ele se refere ao tamanho em bytes do JSON bruto do candidato e só pode ser verificado onde houver processamento binário desse JSON. Na IA-02.1 não existe leitura de JSON. Na IA-02.2, o adaptador Gemini mede o JSON candidato em bytes UTF-8 **antes** de desserializá-lo e de construir o `ExtracaoRelato` (detalhes e limitações do SDK em [`estruturacao-relato-gemini.md`](estruturacao-relato-gemini.md)).
 
 ## 13. Falhas
 
@@ -293,7 +293,7 @@ Observações:
 
 Arquivo: `backend/src/main/resources/ia/estruturacao-relato-v1.schema.json` (JSON Schema 2020-12).
 
-- Descreve o **resultado canônico produzido pela API**, e **não** a resposta bruta de nenhum fornecedor. O schema de entrada do Gemini pertence à **IA-02.2**.
+- Descreve o **resultado canônico produzido pela API**, e **não** a resposta bruta de nenhum fornecedor. O schema enviado ao Gemini é distinto e está descrito em [`estruturacao-relato-gemini.md`](estruturacao-relato-gemini.md).
 - Expressa estados e evidências obrigatórias ou proibidas, enumerações, limites de itens e de comprimento, e `additionalProperties: false`.
 - Limites aplicados: `achados` com 3 a 9 itens (3 códigos × 3 estados de declaração); `pendencias` com no máximo 7 (ambiguidade da queixa, mais ambiguidade e conflito por código); `inicio` de 0 a 3.999; `fim` de 1 a 4.000; `trecho` de 1 a 400; `valor` da queixa com até 1.214 pontos de código (3 × 400 mais dois separadores de 7); evidências por item até 3 e por conflito até 6.
 - `processadoEm` mantém `format: date-time` e recebe o `pattern` `^(?!.*\\.[0-9]{7})`, que rejeita mais de seis dígitos fracionários. O padrão não restringe fuso, separadores nem a presença da fração.
@@ -311,12 +311,12 @@ Arquivo: `backend/src/main/resources/ia/estruturacao-relato-v1.schema.json` (JSO
 
 ## 18. Limitações e etapas seguintes
 
-- **Sem fornecedor real:** a porta é simulada nos testes. O adaptador Gemini, o schema de entrada do modelo, a configuração e o limite de 64 KiB na desserialização são da **IA-02.2**.
+- **Sem fornecedor real:** a porta é simulada nos testes do caso de uso. O adaptador Gemini, o schema de entrada do modelo, a configuração e o limite de 64 KiB foram implementados na **IA-02.2** e exercitados somente com servidor simulado; a validação com o fornecedor real é da **IA-02.4**.
 - **Sem integração:** a ligação com a ocorrência registrada e a revisão humana são da **IA-02.3**; a validação integrada, da **IA-02.4**.
 - **Sem persistência nem HTTP:** o resultado não é gravado nem exposto.
 - **Evidência literal ≠ correção:** o contrato garante rastreabilidade, não acerto da interpretação.
 - **Catálogo restrito:** apenas os três códigos existentes; novos códigos exigem nova versão.
 - **Literalidade estrita:** variações de normalização Unicode, caixa ou pontuação entre a citação e o texto levam à rejeição do candidato.
 - **Ordem na construção direta:** o serviço produz a ordem canônica de achados e pendências, mas o construtor público de `EstruturarRelatoResult` conserva a ordem recebida. Pendência não bloqueante.
-- **Cópia de listas de candidatos:** candidatos inválidos podem causar cópias proporcionais ao tamanho da entrada antes da rejeição. O adaptador da IA-02.2 deve limitar o JSON bruto a 64 KiB antes de construir os candidatos.
+- **Cópia de listas de candidatos:** candidatos inválidos podem causar cópias proporcionais ao tamanho da entrada antes da rejeição. O adaptador da IA-02.2 limita o JSON bruto a 64 KiB antes de construir os candidatos.
 - **Tratamento temporal ausente:** o contrato não distingue mudança de estado de divergência entre declarações.
