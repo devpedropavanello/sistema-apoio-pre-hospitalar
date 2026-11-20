@@ -33,6 +33,8 @@ Projeto em desenvolvimento como artefato computacional de Trabalho de Conclusão
 
 **Também implementado, como contrato interno:** o relato estruturado (objetos de valor, envelope de aplicação e mapper JSON V1), descrito em [Relato estruturado](#relato-estruturado). Ele não possui endpoint HTTP nem persistência, e não é produzido por nenhum caso de uso.
 
+**Também implementado, como contrato e adaptador internos (IA-02.1 e IA-02.2):** a estruturação de relatos em texto (contrato `ESTRUTURACAO_RELATO` v1, porta, caso de uso com evidências rastreáveis em [`docs/contratos/estruturacao-relato-v1.md`](docs/contratos/estruturacao-relato-v1.md)) e o adaptador do Gemini para a porta de saída ([`docs/contratos/estruturacao-relato-gemini.md`](docs/contratos/estruturacao-relato-gemini.md)). O adaptador é **desabilitado por padrão**, foi exercitado **somente com servidor HTTP simulado** (nenhuma chamada real ao Gemini), não possui endpoint HTTP, persistência nem integração com o registro de ocorrências, e não determina gravidade nem classificação clínica.
+
 **Também implementado, como consulta de ocorrências:** consulta individual e listagem paginada de ocorrências com persistência JPA (`ConsultarOcorrenciaUseCase` e `ListarOcorrenciasUseCase`), descritas em [Consultas internas de ocorrências](#consultas-internas-de-ocorrências) e no [contrato interno](docs/contratos/consulta-ocorrencias-interna.md). Os dois casos de uso estão expostos pelos endpoints protegidos `GET /api/v1/ocorrencias` e `GET /api/v1/ocorrencias/{id}` (veja [Consultas HTTP protegidas](#consultas-http-protegidas) e o [contrato HTTP](docs/contratos/consulta-ocorrencias-http.md)). Ambos exigem token válido, papel `CENTRAL` ou `REGULADOR` e `acr` mínimo 2. **Não há isolamento por instituição**: os dois papéis consultam todas as ocorrências do ambiente, o que restringe o uso ao contexto acadêmico com dados sintéticos.
 
 **Também implementado e validado somente em ambiente de testes:** a segurança OIDC/JWT da API (Resource Server, validação de claims e conversão de papéis `CENTRAL` e `REGULADOR`), agora aplicada às duas consultas de ocorrências e à avaliação manual por `REGULADOR` (REG-01.4.2, [`docs/contratos/avaliacao-ocorrencia-http.md`](docs/contratos/avaliacao-ocorrencia-http.md)), exercitada com tokens reais de um Keycloak 26.8.1 descartável (Testcontainers), conforme [Integração com tokens reais do Keycloak](#integração-com-tokens-reais-do-keycloak) e a [documentação OIDC](docs/seguranca/oidc-api.md). Isso inclui o fluxo MFA do realm versionado (senha no nível 1, senha e TOTP no nível 2, `acr=2`), a exigência de `OIDC_MINIMUM_ACR >= 2` na configuração operacional da API e a validação A4.2, que obteve tokens reais por Authorization Code com PKCE e MFA e os submeteu aos dois `GET`. Nenhum Keycloak está implantado em produção, o client BFF permanece desabilitado no realm versionado, as demais rotas continuam bloqueadas (`denyAll`), e **o MFA não está habilitado operacionalmente**.
@@ -617,6 +619,21 @@ curl -i -X POST http://127.0.0.1:8080/api/v1/ocorrencias \
 Não use dados pessoais reais.
 
 Encerre com `Ctrl + C`. As variáveis definidas no bloco são descartadas ao seu término.
+
+### Estruturação de relato (Gemini) — opcional (IA-02.2)
+
+O adaptador do Gemini para estruturar relatos fica **desabilitado por padrão**: sem `GEMINI_ESTRUTURACAO_ENABLED=true` a API inicia normalmente, não exige chave nem modelo, não cria o adaptador e não faz nenhuma chamada externa. Ele **não está exposto por HTTP** nem ligado ao registro de ocorrências, e **nunca foi executado contra a API real**.
+
+| Variável | Finalidade |
+| --- | --- |
+| `GEMINI_ESTRUTURACAO_ENABLED` | *Opcional.* `true` habilita o adaptador (padrão `false`) |
+| `GEMINI_API_KEY` | Chave do Gemini. Obrigatória somente quando habilitado. Exclusiva do backend: nunca em `NEXT_PUBLIC_*`, no frontend, em logs ou no repositório |
+| `GEMINI_ESTRUTURACAO_MODEL` | Modelo. Obrigatório quando habilitado (sem valor padrão) |
+| `GEMINI_ESTRUTURACAO_API_VERSION` | *Opcional.* Versão da API (padrão `v1`) |
+| `GEMINI_ESTRUTURACAO_TIMEOUT` | *Opcional.* Prazo por tentativa e total da chamada (padrão `20s`; entre `1ms` e `60s`) |
+| `GEMINI_ESTRUTURACAO_MAX_OUTPUT_TOKENS` | *Opcional.* Limite de tokens de saída (padrão `4096`; entre `256` e `8192`) |
+
+Há uma única requisição HTTP por chamada (sem retry automático nem repetição interna do OkHttp, inclusive após `503` com `Retry-After: 0`), redirecionamentos não são seguidos, o JSON candidato é limitado a 64 KiB (em bytes UTF-8) e texto Unicode inválido (por exemplo, surrogate isolado) é rejeitado, nunca substituído. O corpo de uma resposta HTTP de sucesso com UTF-8 malformado, ou com `charset` diferente de UTF-8, também é rejeitado antes de o SDK decodificá-lo, sem substituir bytes inválidos por U+FFFD; U+FFFD legítimo continua aceito. Essa proteção cobre o caminho `generateContent` por meio do cliente HTTP do adaptador e não cobre o modo replay do SDK (abaixo). Antes de ativar com credenciais reais, garantir que as variáveis `GOOGLE_GENAI_CLIENT_MODE`, `GOOGLE_GENAI_REPLAY_ID` e `GOOGLE_GENAI_REPLAYS_DIRECTORY` do SDK não estejam definidas. O relato é enviado integralmente ao fornecedor quando a integração está habilitada: usar somente dados fictícios. Detalhes, limitações do SDK e pendências da validação real em [`docs/contratos/estruturacao-relato-gemini.md`](docs/contratos/estruturacao-relato-gemini.md).
 
 ### Endereço de escuta HTTP
 

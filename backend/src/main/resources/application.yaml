@@ -31,6 +31,27 @@ app:
       max-per-minute: ${TRANSCRICAO_HTTP_MAX_PER_MINUTE:6}
       max-per-day: ${TRANSCRICAO_HTTP_MAX_PER_DAY:100}
 
+  estruturacao:
+    gemini:
+      # Integração de estruturação de relatos (Gemini). Desabilitada por padrão:
+      # sem GEMINI_ESTRUTURACAO_ENABLED=true nenhuma chamada externa é possível.
+      # Chave e modelo só são exigidos quando habilitada; a chave nunca deve ser versionada.
+      # O modelo não possui valor padrão e deve ser definido explicitamente.
+      enabled: ${GEMINI_ESTRUTURACAO_ENABLED:false}
+      api-key: ${GEMINI_API_KEY:}
+      model: ${GEMINI_ESTRUTURACAO_MODEL:}
+      api-version: ${GEMINI_ESTRUTURACAO_API_VERSION:v1}
+      # Prazo único por tentativa e para a chamada completa; não há nova tentativa automática.
+      timeout: ${GEMINI_ESTRUTURACAO_TIMEOUT:20s}
+      max-output-tokens: ${GEMINI_ESTRUTURACAO_MAX_OUTPUT_TOKENS:4096}
+    http:
+      # Endpoint POST /api/v1/ocorrencias/{id}/estruturacao-relato (IA-02.3), restrito ao papel REGULADOR.
+      # A rota existe sempre; sem GEMINI_ESTRUTURACAO_ENABLED=true ela responde 503 sanitizado.
+      # Os limites são locais a cada instância (não distribuídos) e reiniciam com o processo.
+      max-concurrent: ${ESTRUTURACAO_HTTP_MAX_CONCURRENT:1}
+      max-per-minute: ${ESTRUTURACAO_HTTP_MAX_PER_MINUTE:3}
+      max-per-day: ${ESTRUTURACAO_HTTP_MAX_PER_DAY:20}
+
 spring:
   application:
     name: pre-hospitalar-api

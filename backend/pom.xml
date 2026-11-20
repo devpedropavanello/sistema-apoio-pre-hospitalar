@@ -20,6 +20,7 @@
 
 	<properties>
 		<java.version>25</java.version>
+		<google-genai.version>2.4.0</google-genai.version>
 	</properties>
 
 	<dependencies>
@@ -63,6 +64,12 @@
 			<groupId>org.postgresql</groupId>
 			<artifactId>postgresql</artifactId>
 			<scope>runtime</scope>
+		</dependency>
+
+		<dependency>
+			<groupId>com.google.genai</groupId>
+			<artifactId>google-genai</artifactId>
+			<version>${google-genai.version}</version>
 		</dependency>
 
 		<dependency>

@@ -22,4 +22,10 @@ public final class PoliticasDeAcesso {
                 AuthenticatedAuthorizationManager.<RequestAuthorizationContext>authenticated(),
                 AuthorityAuthorizationManager.<RequestAuthorizationContext>hasRole("REGULADOR"));
     }
+
+    public static AuthorizationManager<RequestAuthorizationContext> acessoEstruturacaoRelato() {
+        return AuthorizationManagers.allOf(
+                AuthenticatedAuthorizationManager.<RequestAuthorizationContext>authenticated(),
+                AuthorityAuthorizationManager.<RequestAuthorizationContext>hasRole("REGULADOR"));
+    }
 }
