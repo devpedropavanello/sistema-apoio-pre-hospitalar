@@ -59,9 +59,9 @@ final class LimitadorDeRespostaHttp implements Interceptor {
 
     private ResponseBody lerEValidarUtf8(ResponseBody original) throws IOException {
         MediaType tipo = original.contentType();
-        exigirCharsetUtf8OuAusente(tipo);
         byte[] bytes;
         try (BufferedSource origem = original.source()) {
+            exigirCharsetUtf8OuAusente(tipo);
             if (origem.request(limite + 1)) {
                 throw new LimiteExcedidoException();
             }
