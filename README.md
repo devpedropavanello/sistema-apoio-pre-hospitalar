@@ -45,7 +45,7 @@ Projeto em desenvolvimento como artefato computacional de Trabalho de Conclusão
 
 **Protótipo local:** a API é um protótipo acadêmico, destinado à execução local em loopback (`127.0.0.1`). Não é um serviço de emergência, não é publicada e não substitui os números 192 (SAMU) e 193 (Bombeiros). O status `RECEBIDA` indica apenas o registro técnico da ocorrência neste sistema, e não atendimento confirmado.
 
-**Não implementado:** outras atualizações e exclusão de ocorrências (a única atualização implementada é a avaliação manual, `POST /api/v1/ocorrencias/{id}/avaliacao`, exclusiva de `REGULADOR`), isolamento por instituição, fluxo profissional de autenticação (login) pronto para uso operacional, habilitação operacional do MFA, BFF profissional homologado com o Keycloak real e painéis profissionais da central, das equipes e do hospital (a área `/profissional` é apenas uma interface mínima de listagem, sem homologação). Os endpoints de negócio do backend são o `POST` público, os dois `GET` protegidos (`CENTRAL` ou `REGULADOR`) e o `POST /api/v1/ocorrencias/{id}/avaliacao` (`REGULADOR`). A PWA do cidadão está em desenvolvimento e não está concluída; a listagem é consumida somente pelo BFF profissional (protótipo) e pela interface mínima `/profissional`, e o detalhamento por ID não tem consumidor. Também não existem endpoint nem persistência para o relato estruturado.
+**Não implementado:** outras atualizações e exclusão de ocorrências (a única atualização implementada é a avaliação manual, `POST /api/v1/ocorrencias/{id}/avaliacao`, exclusiva de `REGULADOR`), isolamento por instituição, fluxo profissional de autenticação (login) pronto para uso operacional, habilitação operacional do MFA, BFF profissional homologado com o Keycloak real e painéis profissionais da central, das equipes e do hospital (a área `/profissional` é apenas uma interface mínima de listagem, sem homologação). Os endpoints de negócio do backend são o `POST` público, os dois `GET` protegidos (`CENTRAL` ou `REGULADOR`), o `POST /api/v1/ocorrencias/{id}/avaliacao` (`REGULADOR`) e, **desabilitado por padrão**, o `POST /api/v1/transcricoes` (anônimo, somente quando habilitado explicitamente; [contrato](docs/contratos/transcricao-audio-http.md)). A PWA do cidadão está em desenvolvimento e não está concluída; a listagem é consumida somente pelo BFF profissional (protótipo) e pela interface mínima `/profissional`, e o detalhamento por ID não tem consumidor. Também não existem endpoint nem persistência para o relato estruturado.
 
 Também não há integração com SAMU, Bombeiros ou hospitais. Veja [Limitações conhecidas](#limitações-conhecidas).
 
@@ -440,7 +440,7 @@ Exemplo sintético (dados fictícios):
 ### Limites desta funcionalidade
 
 - Não existe endpoint HTTP específico para o relato estruturado, nem persistência desse documento.
-- Nenhum caso de uso produz o relato: não há transcrição de áudio, IA, classificação Manchester, decisão clínica automatizada nem despacho de ambulâncias. A ocorrência mínima continua sendo registrada pelo fluxo de `POST /api/v1/ocorrencias`.
+- Nenhum caso de uso produz o relato: a transcrição de áudio (IA-01) é opcional e independente deste contrato, e não há IA que estruture relatos, classificação Manchester, decisão clínica automatizada nem despacho de ambulâncias. A ocorrência mínima continua sendo registrada pelo fluxo de `POST /api/v1/ocorrencias`.
 - O JSON não comprova a identidade nem a proveniência declaradas, e não representa autorização de acesso aos dados. A aplicação futura deverá definir por conta própria os metadados confiáveis e validar o acesso a dados sensíveis.
 - O mapper não é um bean Spring e não é usado pelo código de produção.
 
@@ -552,6 +552,33 @@ As cinco variáveis `OIDC_*` obrigatórias (todas, exceto `OIDC_CLOCK_SKEW` e os
 
 O arquivo `infra/.env` é utilizado pelo Docker Compose e não é carregado automaticamente pela API.
 
+### Transcrição de áudio (Groq/Whisper) — opcional
+
+O adaptador de transcrição (IA-01.2) fica **desabilitado por padrão**: sem `GROQ_TRANSCRICAO_ENABLED=true` a API inicia normalmente, não cria o adaptador e não faz nenhuma chamada externa. A exposição HTTP (IA-01.3, `POST /api/v1/transcricoes`) é um **segundo interruptor, também desabilitado por padrão**, descrito em [Endpoint HTTP de transcrição](#endpoint-http-de-transcrição-ia-013).
+
+| Variável | Finalidade |
+| --- | --- |
+| `GROQ_TRANSCRICAO_ENABLED` | *Opcional.* `true` habilita o adaptador (padrão `false`) |
+| `GROQ_API_KEY` | Chave da Groq. Obrigatória somente quando habilitado; ausente, vazia, com espaços ou acima de 512 caracteres impede a inicialização. Exclusiva do backend: nunca em `NEXT_PUBLIC_*`, no frontend, em logs ou no repositório |
+| `GROQ_TRANSCRICAO_MODEL` | *Opcional.* Modelo Whisper (padrão `whisper-large-v3-turbo`) |
+| `GROQ_TRANSCRICAO_CONNECT_TIMEOUT` | *Opcional.* Timeout de conexão (padrão `2s`; entre `1ms` e `10s`) |
+| `GROQ_TRANSCRICAO_TIMEOUT` | *Opcional.* Prazo total da chamada, incluindo a leitura da resposta (padrão `20s`; entre `1ms` e `60s`) |
+
+O destino é fixo (`https://api.groq.com/openai/v1/audio/transcriptions`). A propriedade `app.transcricao.groq.endpoint` existe apenas para testes locais contra servidor simulado; aceita somente `https` (ou `http` em `localhost`, `127.0.0.1` e `[::1]`), sem credenciais, query ou fragmento. A chamada não segue redirecionamentos, não faz retry (inclusive em timeout e HTTP 429), mantém o áudio somente em memória e aceita respostas de até 64 KiB.
+
+#### Endpoint HTTP de transcrição (IA-01.3)
+
+`POST /api/v1/transcricoes` recebe o áudio binário (`audio/webm`, `audio/mp4` ou `audio/ogg`, até 2 MiB) e devolve `{"texto": "..."}` com `Cache-Control: no-store`. Está **desabilitado por padrão**, não está publicamente disponível, não foi homologado clinicamente e destina-se somente a dados sintéticos em ambiente controlado. Não cria ocorrência, não persiste áudio nem transcrição e a transcrição só deve ser aplicada à descrição após revisão explícita do cidadão (etapa posterior da PWA). Contrato completo, erros, limites e restrições em [`docs/contratos/transcricao-audio-http.md`](docs/contratos/transcricao-audio-http.md).
+
+| Variável | Finalidade |
+| --- | --- |
+| `TRANSCRICAO_HTTP_ENABLED` | *Opcional.* `true` expõe o endpoint (padrão `false`). Exige também `GROQ_TRANSCRICAO_ENABLED=true`; sem o provedor, a API falha na inicialização |
+| `TRANSCRICAO_HTTP_MAX_CONCURRENT` | *Opcional.* Transcrições simultâneas por instância (padrão `2`; de 1 a 10) |
+| `TRANSCRICAO_HTTP_MAX_PER_MINUTE` | *Opcional.* Solicitações por minuto por instância (padrão `6`; de 1 a 600) |
+| `TRANSCRICAO_HTTP_MAX_PER_DAY` | *Opcional.* Solicitações por dia por instância (padrão `100`; de 1 a 10000) |
+
+O acesso é anônimo (fluxo do cidadão), restrito a `POST` no caminho exato, sem interpretar token nem cookie profissional; as demais rotas continuam protegidas. Excesso de concorrência ou de quota responde `429`. As quotas são locais à instância, não distribuídas e reiniciam com o processo, e **não** substituem limites de servidor HTTP e proxy: a habilitação local não autoriza exposição na internet e, no laboratório, o acesso deve ser restrito por rede ou proxy.
+
 Com o banco saudável, execute este bloco em Bash, a partir da raiz:
 
 ```bash
@@ -608,6 +635,17 @@ O frontend lê a origem da API em `BACKEND_API_ORIGIN`. Para configurá-la local
 
 - `BACKEND_API_ORIGIN` é usada apenas no servidor Next.js (Route Handler do BFF). Não use o prefixo `NEXT_PUBLIC_`: o valor nunca deve ser enviado ao navegador.
 - Informe somente esquema, host e porta, sem caminho. Exemplo: `http://127.0.0.1:8080`.
+
+### Transcrição de áudio no BFF (IA-01.4) — opcional
+
+O Route Handler `POST /api/v1/transcricoes` do Next.js repassa o áudio binário (`audio/webm`, `audio/mp4` ou `audio/ogg`, até 2 MiB) à API Spring, sem persisti-lo, e devolve `{"texto": "..."}`. Está **desabilitado por padrão**, depende das habilitações do backend (`GROQ_TRANSCRICAO_ENABLED` e `TRANSCRICAO_HTTP_ENABLED`), **não foi homologado com a Groq real** e destina-se somente a dados sintéticos em laboratório. A PWA já oferece a captura opcional de áudio (IA-01.5) e a revisão humana com aplicação explícita da transcrição à descrição, por acrescentar ou substituir, sem registro automático (IA-01.6); contrato em [`docs/contratos/transcricao-audio-pwa.md`](docs/contratos/transcricao-audio-pwa.md). Não houve validação em dispositivo real nem homologação clínica. Contrato completo em [`docs/contratos/transcricao-audio-bff.md`](docs/contratos/transcricao-audio-bff.md).
+
+| Variável (somente servidor) | Finalidade |
+| --- | --- |
+| `BFF_TRANSCRICAO_ENABLED` | `true` habilita a rota (padrão: desabilitada) |
+| `BFF_TRANSCRICAO_ALLOWED_ORIGINS` | Origens do navegador aceitas (`Origin` exato), separadas por vírgula; obrigatória quando habilitada |
+
+Os limites locais (2 simultâneas, 6 por minuto e 100 por dia, por processo) são voláteis e não distribuídos, e não substituem limites de proxy reverso; a rota não deve ser publicada na internet com base apenas neles.
 
 ## Testes e build
 
@@ -819,7 +857,7 @@ Valores dinâmicos dos testes (porta, `sub`, usuários e segredos sintéticos) n
 
 ## Limitações conhecidas
 
-- Os endpoints de negócio são o `POST /api/v1/ocorrencias` público, os dois `GET` protegidos (`/api/v1/ocorrencias` e `/api/v1/ocorrencias/{id}`) e a avaliação manual `POST /api/v1/ocorrencias/{id}/avaliacao` (papel `REGULADOR`, sem BFF nem interface que a consuma); não há contrato OpenAPI. Não há outro endpoint de atualização nem de exclusão. As consultas exigem token válido, papel `CENTRAL` ou `REGULADOR` e `acr` mínimo 2, e se restringem ao contexto acadêmico com dados sintéticos.
+- Os endpoints de negócio são o `POST /api/v1/ocorrencias` público, os dois `GET` protegidos (`/api/v1/ocorrencias` e `/api/v1/ocorrencias/{id}`) e a avaliação manual `POST /api/v1/ocorrencias/{id}/avaliacao` (papel `REGULADOR`, sem BFF nem interface que a consuma); a transcrição de áudio `POST /api/v1/transcricoes` está implementada no backend Spring e no BFF Next.js, ambos desabilitados por padrão, e a PWA já oferece captura e revisão humana do texto (IA-01.5 e IA-01.6); a validação integrada com fornecedor simulado foi executada na IA-01.7 (relatório em [`docs/validacao-ia-01-7.md`](docs/validacao-ia-01-7.md)), enquanto a validação com a Groq real, em navegador real com microfone e em Safari/iPhone **continua pendente**; não há contrato OpenAPI. Não há outro endpoint de atualização nem de exclusão. As consultas exigem token válido, papel `CENTRAL` ou `REGULADOR` e `acr` mínimo 2, e se restringem ao contexto acadêmico com dados sintéticos.
 - Não há idempotência: repetir o `POST` cria outra ocorrência. Resultados incertos no frontend não provocam reenvio automático.
 - A PWA-02 está apenas parcialmente homologada e não há Service Worker nem suporte offline (veja [Status](#status) e [Validação integrada A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md)).
 - O PostgreSQL persistente de desenvolvimento possui histórico Flyway sem a `V1` aplicada, conforme diagnóstico anterior; aplicá-la depende de etapa autorizada específica.
@@ -833,7 +871,7 @@ Valores dinâmicos dos testes (porta, `sub`, usuários e segredos sintéticos) n
 - A listagem paginada usa `OFFSET`; sob escritas concorrentes, conteúdo e total podem divergir, e não há paginação por cursor nem índice para a ordenação por `registrada_em`.
 - A única atualização de ocorrência implementada é a avaliação manual (`POST /api/v1/ocorrencias/{id}/avaliacao`, exclusiva de `REGULADOR`); não há outra atualização nem exclusão.
 - Os status implementados são `RECEBIDA` e `AVALIADA`; `AVALIADA` indica avaliação manual registrada, não classificação clínica, despacho nem encaminhamento.
-- **Relato estruturado:** contrato interno V1, sem endpoint HTTP, sem persistência e sem caso de uso que o produza. Contém apenas `queixaPrincipal`, só aceita as origens `DESCRICAO_OCORRENCIA` (relato) e `ESTRUTURACAO_MANUAL` (informação) e não representa resposta negativa. Não há IA, transcrição de áudio, classificação Manchester nem decisão clínica automatizada. O JSON não autentica identidade ou proveniência nem autoriza acesso (veja [Relato estruturado](#relato-estruturado)).
+- **Relato estruturado:** contrato interno V1, sem endpoint HTTP, sem persistência e sem caso de uso que o produza. Contém apenas `queixaPrincipal`, só aceita as origens `DESCRICAO_OCORRENCIA` (relato) e `ESTRUTURACAO_MANUAL` (informação) e não representa resposta negativa. Nenhum componente de IA, a transcrição de áudio (IA-01, independente deste contrato), classificação Manchester ou decisão clínica automatizada produz este relato. O JSON não autentica identidade ou proveniência nem autoriza acesso (veja [Relato estruturado](#relato-estruturado)).
 - A propagação `REQUIRED` implica que, em uma transação externa, o caso de uso não controla o commit (veja [Transações](#transações)).
 - **`U+0000`:** o domínio rejeita `U+0000` na descrição e no endereço informado (`FORMATO_INVALIDO`), mas o PostgreSQL continua não suportando esse caractere (`SQLSTATE 22021`). A análise e a correção se limitam a `U+0000`; outras entradas que o PostgreSQL possa não representar não foram investigadas.
 - **Cobertura transacional:** o teste de falha tardia de persistência na transação própria do serviço deixou de existir, porque o domínio rejeita a entrada que a provocava (veja [Transações](#transações)). Nenhum outro teste cobre esse caso específico.

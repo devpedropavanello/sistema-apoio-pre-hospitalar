@@ -12,6 +12,24 @@ app:
       clock-skew: ${OIDC_CLOCK_SKEW:60s}
       jwk-set-connect-timeout: ${OIDC_JWK_SET_CONNECT_TIMEOUT:2s}
       jwk-set-read-timeout: ${OIDC_JWK_SET_READ_TIMEOUT:3s}
+  transcricao:
+    groq:
+      # Integração de transcrição de áudio (Groq/Whisper). Desabilitada por padrão:
+      # sem GROQ_TRANSCRICAO_ENABLED=true nenhuma chamada externa é possível.
+      # A chave só é exigida quando habilitada e nunca deve ser versionada.
+      enabled: ${GROQ_TRANSCRICAO_ENABLED:false}
+      api-key: ${GROQ_API_KEY:}
+      model: ${GROQ_TRANSCRICAO_MODEL:whisper-large-v3-turbo}
+      connect-timeout: ${GROQ_TRANSCRICAO_CONNECT_TIMEOUT:2s}
+      timeout: ${GROQ_TRANSCRICAO_TIMEOUT:20s}
+    http:
+      # Endpoint POST /api/v1/transcricoes (IA-01.3). Desabilitado por padrão e independente
+      # da integração Groq: exige TRANSCRICAO_HTTP_ENABLED=true e GROQ_TRANSCRICAO_ENABLED=true.
+      # Os limites são locais a cada instância (não distribuídos) e reiniciam com o processo.
+      enabled: ${TRANSCRICAO_HTTP_ENABLED:false}
+      max-concurrent: ${TRANSCRICAO_HTTP_MAX_CONCURRENT:2}
+      max-per-minute: ${TRANSCRICAO_HTTP_MAX_PER_MINUTE:6}
+      max-per-day: ${TRANSCRICAO_HTTP_MAX_PER_DAY:100}
 
 spring:
   application:
