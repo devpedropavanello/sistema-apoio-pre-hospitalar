@@ -16,6 +16,7 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
@@ -32,6 +33,7 @@ public class SegurancaHttpConfiguration {
     private static final String ROTA_CONSULTA_LISTAGEM = "/api/v1/ocorrencias";
     private static final String ROTA_CONSULTA_DETALHE = "/api/v1/ocorrencias/{id}";
     private static final String ROTA_AVALIACAO = "/api/v1/ocorrencias/{id}/avaliacao";
+    private static final String ROTA_ESTRUTURACAO_RELATO = "/api/v1/ocorrencias/{id}/estruturacao-relato";
     private static final String ROTA_TRANSCRICAO_PUBLICA = "/api/v1/transcricoes";
     private static final String ROTA_METADADOS_BLOQUEADOS = "/.well-known/**";
 
@@ -79,7 +81,12 @@ public class SegurancaHttpConfiguration {
                         .access(PoliticasDeAcesso.acessoConsultaOcorrencias())
                         .requestMatchers(rotas.matcher(HttpMethod.POST, ROTA_AVALIACAO))
                         .access(PoliticasDeAcesso.acessoAvaliacaoOcorrencias())
+                        .requestMatchers(rotas.matcher(HttpMethod.POST, ROTA_ESTRUTURACAO_RELATO))
+                        .access(PoliticasDeAcesso.acessoEstruturacaoRelato())
                         .anyRequest().denyAll())
+                .addFilterAfter(
+                        new RejeicaoDeCorpoDeRequisicaoFilter(rotas.matcher(HttpMethod.POST, ROTA_ESTRUTURACAO_RELATO)),
+                        AuthorizationFilter.class)
                 .build();
     }
 
