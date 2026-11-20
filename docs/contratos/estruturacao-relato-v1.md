@@ -2,7 +2,7 @@
 
 Este documento descreve o comportamento **efetivamente implementado** na etapa IA-02.1 (branch `feat/ia-02-estruturacao-relato-json`). As referências a classes, campos, códigos de erro e limites foram conferidas nas classes de `ocorrencia/application` e nos testes. Todos os exemplos usam dados fictícios.
 
-> **Escopo.** É um contrato **interno** de um protótipo acadêmico. Na etapa IA-02.1 existem apenas o contrato, o caso de uso e a porta de saída. **Não existem** endpoint HTTP, serialização JSON do resultado, persistência nem integração com o registro da ocorrência. O adaptador Gemini da porta de saída foi adicionado na IA-02.2 e está descrito em [`estruturacao-relato-gemini.md`](estruturacao-relato-gemini.md); foi exercitado somente com servidor simulado e permanece desabilitado por padrão.
+> **Escopo.** É um contrato **interno** de um protótipo acadêmico. Na etapa IA-02.1 existiam apenas o contrato, o caso de uso e a porta de saída. O adaptador Gemini da porta de saída foi adicionado na IA-02.2 e está descrito em [`estruturacao-relato-gemini.md`](estruturacao-relato-gemini.md); foi exercitado somente com servidor simulado e permanece desabilitado por padrão. A exposição HTTP sobre ocorrências já registradas foi adicionada na IA-02.3 e está descrita em [`estruturacao-relato-http.md`](estruturacao-relato-http.md). **Continua não existindo persistência** do resultado: ele é produzido em memória e devolvido na resposta.
 
 ## Sumário
 
@@ -312,8 +312,8 @@ Arquivo: `backend/src/main/resources/ia/estruturacao-relato-v1.schema.json` (JSO
 ## 18. Limitações e etapas seguintes
 
 - **Sem fornecedor real:** a porta é simulada nos testes do caso de uso. O adaptador Gemini, o schema de entrada do modelo, a configuração e o limite de 64 KiB foram implementados na **IA-02.2** e exercitados somente com servidor simulado; a validação com o fornecedor real é da **IA-02.4**.
-- **Sem integração:** a ligação com a ocorrência registrada e a revisão humana são da **IA-02.3**; a validação integrada, da **IA-02.4**.
-- **Sem persistência nem HTTP:** o resultado não é gravado nem exposto.
+- **Integração parcial:** a ligação com a ocorrência registrada foi implementada na **IA-02.3** ([`estruturacao-relato-http.md`](estruturacao-relato-http.md)); a revisão humana e a validação integrada são da **IA-02.4**.
+- **Sem persistência:** o resultado é exposto pelo endpoint da IA-02.3, mas **não é gravado** em nenhum momento.
 - **Evidência literal ≠ correção:** o contrato garante rastreabilidade, não acerto da interpretação.
 - **Catálogo restrito:** apenas os três códigos existentes; novos códigos exigem nova versão.
 - **Literalidade estrita:** variações de normalização Unicode, caixa ou pontuação entre a citação e o texto levam à rejeição do candidato.
