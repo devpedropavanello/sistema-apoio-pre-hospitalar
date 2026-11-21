@@ -297,7 +297,7 @@ describe("listagem de ocorrências", () => {
     expect(within(linhas[1] as HTMLElement).getByText("RECEBIDA")).toBeTruthy();
   });
 
-  it("apresenta tabela semântica somente com id, status, data UTC e ação de detalhe, preservando a ordem recebida", async () => {
+  it("apresenta tabela semântica somente com id, status, data em horário de Brasília e ação de detalhe, preservando a ordem recebida", async () => {
     await renderizarAutenticado(
       pagina(0, [{ ...ITEM_B, descricao: "texto clínico sintético", telefoneContato: "+5500000000000" }, ITEM_A], 2),
     );
@@ -307,7 +307,7 @@ describe("listagem de ocorrências", () => {
     expect(within(tabela).getAllByRole("columnheader").map((celula) => celula.textContent)).toEqual([
       "Identificador",
       "Status",
-      "Registrada em (UTC)",
+      "Registrada em (horário de Brasília)",
       "Detalhe",
     ]);
     const linhas = within(tabela).getAllByRole("row").slice(1);
@@ -316,7 +316,7 @@ describe("listagem de ocorrências", () => {
     expect(within(linhas[1] as HTMLElement).getByText("RECEBIDA")).toBeTruthy();
     const instante = linhas[1]?.querySelector("time");
     expect(instante?.getAttribute("datetime")).toBe("2026-10-20T15:00:00.123456Z");
-    expect(instante?.textContent).toBe("20/10/2026, 15:00:00 UTC");
+    expect(instante?.textContent).toBe("20/10/2026, 12:00:00 (Brasília)");
     expect(document.body.textContent).not.toContain("texto clínico sintético");
     expect(document.body.textContent).not.toContain("+5500000000000");
   });

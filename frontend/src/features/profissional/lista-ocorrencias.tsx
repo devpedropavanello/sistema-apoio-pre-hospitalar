@@ -12,7 +12,7 @@ import {
   type MotivoFalhaConsulta,
 } from "./cliente-bff";
 import { DetalheOcorrencia, type EstadoEnvio } from "./detalhe-ocorrencia";
-import { formatarInstanteUtc } from "./formatar-instante";
+import { formatarInstanteBrasilia } from "./formatar-instante";
 import { criarArmazemObservacoes, useObservacoes } from "./observacoes-ocorrencias";
 
 type ErroLista =
@@ -326,7 +326,7 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
                 <tr>
                   <th scope="col">Identificador</th>
                   <th scope="col">Status</th>
-                  <th scope="col">Registrada em (UTC)</th>
+                  <th scope="col">Registrada em (horário de Brasília)</th>
                   <th scope="col">Detalhe</th>
                 </tr>
               </thead>
@@ -340,7 +340,7 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
                       <code translate="no">{item.status}</code>
                     </td>
                     <td>
-                      <time dateTime={item.registradaEm}>{formatarInstanteUtc(item.registradaEm)}</time>
+                      <time dateTime={item.registradaEm}>{formatarInstanteBrasilia(item.registradaEm)}</time>
                     </td>
                     <td>
                       <button
