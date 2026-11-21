@@ -119,6 +119,42 @@ export function useRelatoPorAudio(): RelatoPorAudio {
     };
   }, [encerrarOperacoes, revogarUrl]);
 
+  const executarTranscricao = useCallback(
+    async (audio: AudioGravado) => {
+      encerrarOperacoes();
+      const operacao = geracao.current;
+      const controlador = new AbortController();
+      const prazo = { esgotado: false };
+      const temporizador = setTimeout(() => {
+        prazo.esgotado = true;
+        controlador.abort();
+      }, PRAZO_DA_TRANSCRICAO_MS);
+      transcricao.current = {
+        encerrar: () => {
+          clearTimeout(temporizador);
+          controlador.abort();
+        },
+      };
+      mudar({ situacao: "transcrevendo", audio });
+
+      const resultado = await transcreverAudio({ blob: audio.blob, mime: audio.mime, signal: controlador.signal });
+      clearTimeout(temporizador);
+      if (!vigente(operacao)) {
+        return;
+      }
+      transcricao.current = undefined;
+
+      if (resultado.tipo === "texto") {
+        mudar({ situacao: "transcrito", audio, texto: resultado.texto });
+      } else if (resultado.tipo === "abortada" && prazo.esgotado) {
+        mudar({ situacao: "erro", erro: mensagemDeTempoEsgotado(), audio });
+      } else {
+        mudar({ situacao: "erro", erro: mensagemDeTranscricao(resultado), audio });
+      }
+    },
+    [encerrarOperacoes, mudar, vigente],
+  );
+
   const concluirGravacao = useCallback(
     (operacao: number, resultado: ResultadoSessao) => {
       if (!vigente(operacao)) {
@@ -131,18 +167,15 @@ export function useRelatoPorAudio(): RelatoPorAudio {
       }
       const url = URL.createObjectURL(resultado.blob);
       urlAtual.current = url;
-      mudar({
-        situacao: "audio-pronto",
-        audio: {
-          url,
-          blob: resultado.blob,
-          mime: resultado.mime,
-          duracaoSegundos: Math.round(resultado.duracaoMs / 1_000),
-          tamanhoBytes: resultado.blob.size,
-        },
+      void executarTranscricao({
+        url,
+        blob: resultado.blob,
+        mime: resultado.mime,
+        duracaoSegundos: Math.round(resultado.duracaoMs / 1_000),
+        tamanhoBytes: resultado.blob.size,
       });
     },
-    [mudar, vigente],
+    [executarTranscricao, mudar, vigente],
   );
 
   const iniciar = useCallback(async () => {
@@ -218,37 +251,8 @@ export function useRelatoPorAudio(): RelatoPorAudio {
     if (audio === undefined) {
       return;
     }
-    encerrarOperacoes();
-    const operacao = geracao.current;
-    const controlador = new AbortController();
-    const prazo = { esgotado: false };
-    const temporizador = setTimeout(() => {
-      prazo.esgotado = true;
-      controlador.abort();
-    }, PRAZO_DA_TRANSCRICAO_MS);
-    transcricao.current = {
-      encerrar: () => {
-        clearTimeout(temporizador);
-        controlador.abort();
-      },
-    };
-    mudar({ situacao: "transcrevendo", audio });
-
-    const resultado = await transcreverAudio({ blob: audio.blob, mime: audio.mime, signal: controlador.signal });
-    clearTimeout(temporizador);
-    if (!vigente(operacao)) {
-      return;
-    }
-    transcricao.current = undefined;
-
-    if (resultado.tipo === "texto") {
-      mudar({ situacao: "transcrito", audio, texto: resultado.texto });
-    } else if (resultado.tipo === "abortada" && prazo.esgotado) {
-      mudar({ situacao: "erro", erro: mensagemDeTempoEsgotado(), audio });
-    } else {
-      mudar({ situacao: "erro", erro: mensagemDeTranscricao(resultado), audio });
-    }
-  }, [encerrarOperacoes, mudar, vigente]);
+    await executarTranscricao(audio);
+  }, [executarTranscricao]);
 
   const cancelarTranscricao = useCallback(() => {
     const atual = estadoAtual.current;

@@ -175,7 +175,7 @@ describe("iniciarSessaoGravacao — parada normal", () => {
     expect(resultados).toHaveLength(1);
   });
 
-  it("conclui sem lançar exceção quando o gravador já está inativo ao parar", () => {
+  it("não promove blocos parciais a áudio quando o gravador já está inativo ao parar", () => {
     const sessao = iniciar();
     gravador().emitirDados(10);
     gravador().state = "inactive";
@@ -183,9 +183,195 @@ describe("iniciarSessaoGravacao — parada normal", () => {
     expect(() => sessao.parar()).not.toThrow();
 
     expect(gravador().chamadasDeStop).toBe(0);
+    expect(resultados).toEqual([{ tipo: "erro", motivo: "gravador" }]);
+    expect(faixasEncerradas()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("não conclui a gravação com blocos intermediários nem antes do evento stop", () => {
+    const sessao = iniciar();
+    gravador().emitirDados(10);
+    gravador().emitirDados(20);
+    vi.advanceTimersByTime(5_000);
+
+    expect(resultados).toEqual([]);
+
+    sessao.parar();
+    gravador().emitirDados(30);
+
+    expect(resultados).toEqual([]);
+    expect(faixasEncerradas()).toBe(false);
+
+    gravador().emitirParada();
+
+    expect(resultados).toHaveLength(1);
+    expect(faixasEncerradas()).toBe(true);
+  });
+
+  it("ignora blocos e eventos de parada recebidos depois da conclusão", () => {
+    const sessao = iniciar();
+    gravador().emitirDados(10);
+    sessao.parar();
+    gravador().emitirParada();
+
+    gravador().emitirDados(10);
+    gravador().emitirParada();
+    gravador().emitirErro();
+
     expect(resultados).toHaveLength(1);
     expect(resultados[0]?.tipo).toBe("audio");
+  });
+});
+
+describe("iniciarSessaoGravacao — interrupção espontânea", () => {
+  it("não entrega áudio quando o gravador dispara stop sem parada solicitada", () => {
+    iniciar();
+    gravador().emitirDados(10);
+    gravador().emitirDados(10);
+
+    gravador().state = "inactive";
+    gravador().emitirParada();
+
+    expect(resultados).toEqual([{ tipo: "erro", motivo: "gravador" }]);
     expect(faixasEncerradas()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(gravador().ondataavailable).toBeNull();
+    expect(gravador().onstop).toBeNull();
+  });
+
+  it("não entrega áudio quando o stop espontâneo ocorre com o último bloco já recebido", () => {
+    iniciar();
+
+    gravador().finalizarComDados(10);
+
+    expect(resultados).toEqual([{ tipo: "erro", motivo: "gravador" }]);
+    expect(faixasEncerradas()).toBe(true);
+  });
+
+  it("não entrega áudio e não conclui duas vezes se o stop espontâneo se repete", () => {
+    iniciar();
+    gravador().emitirDados(10);
+
+    gravador().emitirParada();
+    gravador().emitirParada();
+
+    expect(resultados).toEqual([{ tipo: "erro", motivo: "gravador" }]);
+  });
+
+  it("o stop espontâneo ocorrido antes do limite de 60 s não deixa o relógio produzir nova conclusão", () => {
+    iniciar();
+    gravador().emitirDados(10);
+    gravador().emitirParada();
+
+    vi.advanceTimersByTime(120_000);
+
+    expect(resultados).toHaveLength(1);
+    expect(resultados[0]).toEqual({ tipo: "erro", motivo: "gravador" });
+  });
+});
+
+function encerrarFontesDeAudio(): void {
+  for (const faixa of stream.faixas) faixa.readyState = "ended";
+}
+
+describe("iniciarSessaoGravacao — fonte de áudio encerrada com o gravador ainda ativo", () => {
+  it("parada manual com todas as faixas encerradas não entrega áudio, interrompe o gravador e libera os recursos", () => {
+    const sessao = iniciar();
+    gravador().emitirDados(10);
+    gravador().emitirDados(10);
+    encerrarFontesDeAudio();
+    expect(gravador().state).toBe("recording");
+
+    sessao.parar();
+    gravador().finalizarComDados(10);
+
+    expect(resultados).toEqual([{ tipo: "erro", motivo: "gravador" }]);
+    expect(gravador().chamadasDeStop).toBe(1);
+    expect(faixasEncerradas()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(gravador().ondataavailable).toBeNull();
+    expect(gravador().onstop).toBeNull();
+    expect(gravador().onerror).toBeNull();
+  });
+
+  it("limite de 60 s com todas as faixas encerradas não entrega áudio", () => {
+    iniciar();
+    gravador().emitirDados(10);
+    encerrarFontesDeAudio();
+
+    vi.advanceTimersByTime(60_000);
+    gravador().finalizarComDados(10);
+    vi.advanceTimersByTime(120_000);
+
+    expect(resultados).toEqual([{ tipo: "erro", motivo: "gravador" }]);
+    expect(faixasEncerradas()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("faixa encerrada entre o pedido de parada e o evento stop não entrega áudio", () => {
+    const sessao = iniciar();
+    gravador().emitirDados(10);
+    sessao.parar();
+
+    encerrarFontesDeAudio();
+    gravador().finalizarComDados(10);
+
+    expect(resultados).toEqual([{ tipo: "erro", motivo: "gravador" }]);
+    expect(faixasEncerradas()).toBe(true);
+  });
+
+  it("não rejeita a parada quando ainda resta uma faixa de áudio ativa", async () => {
+    const sessao = iniciar();
+    gravador().emitirDados(Uint8Array.of(1));
+    const primeira = stream.faixas[0];
+    if (primeira === undefined) throw new Error("faixa ausente");
+    primeira.readyState = "ended";
+
+    sessao.parar();
+    gravador().finalizarComDados(Uint8Array.of(2));
+
+    const resultado = resultados[0];
+    if (resultado?.tipo !== "audio") throw new Error("esperava áudio");
+    expect(Array.from(await lerBytes(resultado.blob))).toEqual([1, 2]);
+  });
+
+  it("a limpeza das faixas feita pela própria sessão depois da conclusão válida não gera segunda conclusão", () => {
+    const sessao = iniciar();
+    gravador().emitirDados(10);
+    sessao.parar();
+    gravador().emitirParada();
+    expect(faixasEncerradas()).toBe(true);
+
+    gravador().emitirParada();
+    sessao.parar();
+    vi.advanceTimersByTime(120_000);
+
+    expect(resultados).toHaveLength(1);
+    expect(resultados[0]?.tipo).toBe("audio");
+  });
+
+  it("cancelar com todas as faixas encerradas não entrega resultado", () => {
+    const sessao = iniciar();
+    gravador().emitirDados(10);
+    encerrarFontesDeAudio();
+
+    sessao.cancelar();
+    gravador().finalizarComDados(10);
+
+    expect(resultados).toEqual([]);
+    expect(gravador().chamadasDeStop).toBe(1);
+  });
+
+  it("erro do gravador com as faixas encerradas conclui uma única vez", () => {
+    iniciar();
+    gravador().emitirDados(10);
+    encerrarFontesDeAudio();
+
+    gravador().emitirErro();
+    gravador().emitirErro();
+    gravador().emitirParada();
+
+    expect(resultados).toEqual([{ tipo: "erro", motivo: "gravador" }]);
   });
 });
 
@@ -286,6 +472,19 @@ describe("iniciarSessaoGravacao — cancelamento e falhas", () => {
 
     expect(gravador().chamadasDeStop).toBe(0);
     expect(faixasEncerradas()).toBe(true);
+  });
+
+  it("cancelar durante a finalização descarta o áudio e não entrega resultado", () => {
+    const sessao = iniciar();
+    gravador().emitirDados(10);
+    sessao.parar();
+
+    sessao.cancelar();
+    gravador().finalizarComDados(10);
+
+    expect(resultados).toEqual([]);
+    expect(faixasEncerradas()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("cancelar depois da conclusão não altera o resultado entregue", () => {

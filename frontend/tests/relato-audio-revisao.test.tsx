@@ -137,14 +137,13 @@ async function gravarAudioPronto(usuario: Usuario, bytes = Uint8Array.of(1, 2, 3
   return stream;
 }
 
-async function solicitarTranscricao(usuario: Usuario): Promise<PedidoDeTranscricao> {
-  await usuario.click(botaoAudio("Transcrever áudio"));
+function transcricaoIniciada(): PedidoDeTranscricao {
   return transcricoes[transcricoes.length - 1] as PedidoDeTranscricao;
 }
 
 async function transcrever(usuario: Usuario, texto = TEXTO): Promise<StreamFalso> {
   const stream = await gravarAudioPronto(usuario);
-  const pedido = await solicitarTranscricao(usuario);
+  const pedido = transcricaoIniciada();
   await pedido.responder(json(200, { texto }));
   return stream;
 }
@@ -248,7 +247,7 @@ describe("revisão da transcrição — apresentação e edição", () => {
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);
     await gravarAudioPronto(usuario);
-    const pedido = await solicitarTranscricao(usuario);
+    const pedido = transcricaoIniciada();
 
     await pedido.responder(json(503, { codigo: "SERVICO_NAO_CONFIGURADO" }));
 
@@ -402,7 +401,7 @@ describe("revisão da transcrição — aplicação com descrição preenchida",
     render(<RegistrarOcorrenciaForm />);
     await usuario.type(campos().descricao, "Início");
     await gravarAudioPronto(usuario);
-    const pedido = await solicitarTranscricao(usuario);
+    const pedido = transcricaoIniciada();
 
     await usuario.type(campos().descricao, " e continuação");
     await pedido.responder(json(200, { texto: TEXTO }));
@@ -738,7 +737,7 @@ describe("revisão da transcrição — novas gravações, descarte e respostas 
     await usuario.click(botaoAudio("Parar gravação"));
     ultimoGravador().emitirParada();
     expect(talvezCampoDeRevisao()).toBeNull();
-    const pedido = await solicitarTranscricao(usuario);
+    const pedido = transcricaoIniciada();
     await pedido.responder(json(200, { texto: SEGUNDO_TEXTO }));
 
     expect(campoDeRevisao().value).toBe(SEGUNDO_TEXTO);
@@ -782,7 +781,7 @@ describe("revisão da transcrição — novas gravações, descarte e respostas 
     ultimoGravador().emitirDados(Uint8Array.of(7));
     await usuario.click(botaoAudio("Parar gravação"));
     ultimoGravador().emitirParada();
-    const pedido = await solicitarTranscricao(usuario);
+    const pedido = transcricaoIniciada();
     await pedido.responder(json(200, { texto: SEGUNDO_TEXTO }));
 
     expect(campos().descricao.value).toBe(TEXTO);
@@ -797,7 +796,7 @@ describe("revisão da transcrição — novas gravações, descarte e respostas 
     render(<RegistrarOcorrenciaForm />);
     await usuario.type(campos().descricao, DESCRICAO);
     await gravarAudioPronto(usuario);
-    const pedido = await solicitarTranscricao(usuario);
+    const pedido = transcricaoIniciada();
 
     await usuario.click(botaoAudio("Cancelar transcrição"));
     await pedido.responder(json(200, { texto: "Texto tardio." }));
@@ -811,14 +810,14 @@ describe("revisão da transcrição — novas gravações, descarte e respostas 
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);
     await gravarAudioPronto(usuario, Uint8Array.of(1));
-    const antigo = await solicitarTranscricao(usuario);
+    const antigo = transcricaoIniciada();
     await usuario.click(botaoAudio("Cancelar transcrição"));
     await usuario.click(botaoAudio("Gravar novamente"));
     await ambiente.microfone.pedidos[1]?.resolver(criarStreamFalso());
     ultimoGravador().emitirDados(Uint8Array.of(2));
     await usuario.click(botaoAudio("Parar gravação"));
     ultimoGravador().emitirParada();
-    const atual = await solicitarTranscricao(usuario);
+    const atual = transcricaoIniciada();
 
     await atual.responder(json(200, { texto: SEGUNDO_TEXTO }));
     await antigo.responder(json(200, { texto: "Texto da gravação antiga." }));
@@ -840,7 +839,7 @@ describe("revisão da transcrição — novas gravações, descarte e respostas 
     await usuario.click(botaoAudio("Parar gravação"));
     ultimoGravador().emitirParada();
     expect(campos().descricao.value).toBe(DESCRICAO);
-    const pedido = await solicitarTranscricao(usuario);
+    const pedido = transcricaoIniciada();
     expect(campos().descricao.value).toBe(DESCRICAO);
     await pedido.responder(json(200, { texto: TEXTO }));
     expect(campos().descricao.value).toBe(DESCRICAO);
@@ -912,7 +911,7 @@ describe("revisão da transcrição — registro confirmado e privacidade", () =
     await preencherContatoEEndereco(usuario);
 
     await gravarAudioPronto(usuario, Uint8Array.of(8));
-    const pedido = await solicitarTranscricao(usuario);
+    const pedido = transcricaoIniciada();
     await pedido.responder(json(200, { texto: TEXTO }));
 
     expect(transcricoes).toHaveLength(2);
@@ -927,7 +926,7 @@ describe("revisão da transcrição — registro confirmado e privacidade", () =
     render(<RegistrarOcorrenciaForm />);
     await preencherTudo(usuario);
     await gravarAudioPronto(usuario);
-    const pendente = await solicitarTranscricao(usuario);
+    const pendente = transcricaoIniciada();
 
     await usuario.click(botaoRegistrar());
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain(ID));
