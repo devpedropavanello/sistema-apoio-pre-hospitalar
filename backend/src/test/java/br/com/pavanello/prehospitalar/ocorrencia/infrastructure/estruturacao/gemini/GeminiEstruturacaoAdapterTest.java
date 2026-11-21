@@ -757,30 +757,42 @@ class GeminiEstruturacaoAdapterTest {
         assertEquals(Categoria.RESPOSTA_EXCESSIVA, categoria(erro));
     }
 
+    private static byte[] envelopeValidoComEspacosFinaisAte(int tamanho) {
+        byte[] base = GeminiServidorDeTeste.envelope("STOP", CANDIDATO_SEM_ACHADOS).getBytes(StandardCharsets.UTF_8);
+        byte[] resultado = java.util.Arrays.copyOf(base, tamanho);
+        java.util.Arrays.fill(resultado, base.length, tamanho, (byte) ' ');
+        return resultado;
+    }
+
     @Test
-    void respostaHttpSemTamanhoDeclaradoEInterrompidaAoUltrapassarOLimite() {
-        AtomicInteger enviados = new AtomicInteger();
-        servidor.comportar(troca -> {
-            troca.getResponseHeaders().set("Content-Type", "application/json");
-            troca.sendResponseHeaders(200, 0);
-            byte[] bloco = new byte[8192];
-            java.util.Arrays.fill(bloco, (byte) ' ');
-            try (OutputStream saida = troca.getResponseBody()) {
-                for (int i = 0; i < 4096; i++) {
-                    saida.write(bloco);
-                    saida.flush();
-                    enviados.addAndGet(bloco.length);
-                }
-            } catch (IOException erro) {
-                return;
-            }
-        });
+    void respostaHttpChunkedUmByteAcimaDoLimiteEhRejeitadaComoExcessivaEmUmaUnicaRequisicao() {
+        int limite = LimitesCandidatoGemini.MAX_BYTES_DA_RESPOSTA_HTTP;
+        byte[] excedente = envelopeValidoComEspacosFinaisAte(limite + 1);
+        byte[] prefixo = java.util.Arrays.copyOf(excedente, limite);
+        servidor.comportar(GeminiServidorDeTeste.responderBytesEmBlocos("application/json", excedente, 8192));
 
         EstruturacaoRelatoIndisponivelException erro = indisponivel(adaptador());
 
         assertAll(
+                () -> assertEquals(limite + 1, excedente.length),
+                () -> assertEquals(limite, prefixo.length),
+                () -> assertEquals(MAPEADOR.readTree(prefixo), MAPEADOR.readTree(excedente)),
                 () -> assertEquals(Categoria.RESPOSTA_EXCESSIVA, categoria(erro)),
-                () -> assertTrue(enviados.get() < 32 * 1024 * 1024));
+                () -> assertEquals(1, servidor.quantidadeDeRequisicoes()),
+                () -> assertEquals("POST", servidor.requisicoes().get(0).metodo()));
+    }
+
+    @Test
+    void respostaHttpChunkedExatamenteNoLimiteComEnvelopeValidoEhAceita() {
+        byte[] exato = envelopeValidoComEspacosFinaisAte(LimitesCandidatoGemini.MAX_BYTES_DA_RESPOSTA_HTTP);
+        servidor.comportar(GeminiServidorDeTeste.responderBytesEmBlocos("application/json", exato, 8192));
+
+        ExtracaoRelato extracao = adaptador().extrair(RELATO);
+
+        assertAll(
+                () -> assertEquals(LimitesCandidatoGemini.MAX_BYTES_DA_RESPOSTA_HTTP, exato.length),
+                () -> assertEquals(EstadoQueixaPrincipal.NAO_INFORMADO, extracao.queixaPrincipal().estado()),
+                () -> assertEquals(1, servidor.quantidadeDeRequisicoes()));
     }
 
     @Test

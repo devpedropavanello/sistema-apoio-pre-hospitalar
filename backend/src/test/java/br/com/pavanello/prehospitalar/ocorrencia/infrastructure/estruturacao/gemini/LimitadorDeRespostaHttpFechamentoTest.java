@@ -15,6 +15,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -22,9 +23,12 @@ import okio.Buffer;
 import okio.BufferedSource;
 import okio.ForwardingSource;
 import okio.Okio;
+import okio.Source;
+import okio.Timeout;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -114,6 +118,105 @@ class LimitadorDeRespostaHttpFechamentoTest {
         assertAll(
                 () -> assertInstanceOf(LimitadorDeRespostaHttp.LimiteExcedidoException.class, erro),
                 () -> assertTrue(corpo.fechado()));
+    }
+
+    @Test
+    void limitadorParaNoPrimeiroByteExcedenteSemConsumirACaudaDisponivel() {
+        int tamanhoTotal = 64 * 1024;
+        int bytesPorEntrega = 25;
+        OrigemControlada origem = new OrigemControlada(tamanhoTotal, bytesPorEntrega);
+        OkHttpClient cliente = new OkHttpClient.Builder()
+                .retryOnConnectionFailure(false)
+                .addInterceptor(new LimitadorDeRespostaHttp(LIMITE))
+                .addInterceptor(cadeia -> new Response.Builder()
+                        .request(cadeia.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(new ResponseBody() {
+
+                            @Override
+                            public MediaType contentType() {
+                                return MediaType.get("application/json; charset=UTF-8");
+                            }
+
+                            @Override
+                            public long contentLength() {
+                                return -1;
+                            }
+
+                            @Override
+                            public BufferedSource source() {
+                                return Okio.buffer(origem);
+                            }
+                        })
+                        .build())
+                .build();
+
+        IOException erro = assertThrows(IOException.class, () -> cliente.newCall(requisicao()).execute());
+
+        assertAll(
+                () -> assertEquals(0, (LIMITE + 1) % bytesPorEntrega),
+                () -> assertInstanceOf(LimitadorDeRespostaHttp.LimiteExcedidoException.class, erro),
+                () -> assertEquals(LIMITE + 1, origem.bytesEntregues(), "a origem deve entregar apenas até a sentinela"),
+                () -> assertFalse(origem.leituraAposASentinela(), "nenhuma leitura pode ocorrer depois da sentinela"),
+                () -> assertEquals(tamanhoTotal - (LIMITE + 1), origem.bytesRestantes(), "a cauda deve permanecer disponível"),
+                () -> assertTrue(origem.fechada(), "a origem deve ser fechada antes do encerramento do teste"));
+    }
+
+    private static final class OrigemControlada implements Source {
+
+        private final byte[] conteudo;
+        private final int bytesPorEntrega;
+        private int posicao;
+        private boolean leituraAposASentinela;
+        private boolean fechada;
+
+        OrigemControlada(int tamanho, int bytesPorEntrega) {
+            this.conteudo = new byte[tamanho];
+            Arrays.fill(conteudo, (byte) ' ');
+            this.bytesPorEntrega = bytesPorEntrega;
+        }
+
+        long bytesEntregues() {
+            return posicao;
+        }
+
+        long bytesRestantes() {
+            return conteudo.length - posicao;
+        }
+
+        boolean leituraAposASentinela() {
+            return leituraAposASentinela;
+        }
+
+        boolean fechada() {
+            return fechada;
+        }
+
+        @Override
+        public long read(Buffer destino, long bytes) {
+            if (posicao > LIMITE) {
+                leituraAposASentinela = true;
+            }
+            if (posicao >= conteudo.length) {
+                return -1;
+            }
+            int entrega = (int) Math.min(Math.min(bytes, bytesPorEntrega), conteudo.length - posicao);
+            destino.write(conteudo, posicao, entrega);
+            posicao += entrega;
+            return entrega;
+        }
+
+        @Override
+        public Timeout timeout() {
+            return Timeout.NONE;
+        }
+
+        @Override
+        public void close() {
+            fechada = true;
+        }
     }
 
     private static final class CorpoInstrumentado implements Interceptor {
