@@ -578,8 +578,9 @@ O destino é fixo (`https://api.groq.com/openai/v1/audio/transcriptions`). A pro
 | `TRANSCRICAO_HTTP_MAX_CONCURRENT` | *Opcional.* Transcrições simultâneas por instância (padrão `2`; de 1 a 10) |
 | `TRANSCRICAO_HTTP_MAX_PER_MINUTE` | *Opcional.* Solicitações por minuto por instância (padrão `6`; de 1 a 600) |
 | `TRANSCRICAO_HTTP_MAX_PER_DAY` | *Opcional.* Solicitações por dia por instância (padrão `100`; de 1 a 10000) |
+| `TRANSCRICAO_HTTP_UPLOAD_TIMEOUT` | *Opcional.* Prazo total para receber o corpo do áudio, contado a partir da admissão (padrão `5s`; maior que zero e até `30s`) |
 
-O acesso é anônimo (fluxo do cidadão), restrito a `POST` no caminho exato, sem interpretar token nem cookie profissional; as demais rotas continuam protegidas. Excesso de concorrência ou de quota responde `429`. As quotas são locais à instância, não distribuídas e reiniciam com o processo, e **não** substituem limites de servidor HTTP e proxy: a habilitação local não autoriza exposição na internet e, no laboratório, o acesso deve ser restrito por rede ou proxy.
+O acesso é anônimo (fluxo do cidadão), restrito a `POST` no caminho exato, sem interpretar token nem cookie profissional; as demais rotas continuam protegidas. Excesso de concorrência ou de quota responde `429`; corpo não recebido por completo dentro do prazo responde `408` (`ENVIO_EXPIRADO`), com a vaga devolvida e a quota consumida. As quotas são locais à instância, não distribuídas e reiniciam com o processo, e **não** substituem limites de servidor HTTP e proxy: a habilitação local não autoriza exposição na internet e, no laboratório, o acesso deve ser restrito por rede ou proxy.
 
 Com o banco saudável, execute este bloco em Bash, a partir da raiz:
 
