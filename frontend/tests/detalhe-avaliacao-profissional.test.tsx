@@ -243,7 +243,7 @@ describe("consulta de detalhe", () => {
     expect(within(secao).getByRole("heading", { level: 3, name: "Detalhe da ocorrência" })).toBeTruthy();
     expect(valorDe(secao, "Identificador")).toBe(ID_A);
     expect(valorDe(secao, "Status")).toMatch(/RECEBIDA/);
-    expect(valorDe(secao, "Registrada em (UTC)")).toBe("20/10/2026, 15:00:00 UTC");
+    expect(valorDe(secao, "Registrada em (horário de Brasília)")).toBe("20/10/2026, 12:00:00 (Brasília)");
     expect(valorDe(secao, "Descrição")).toBe("Texto <b>literal</b> & mais");
     expect(valorDe(secao, "Telefone de contato")).toBe("+5500000000000");
     expect(secao.querySelector("b")).toBeNull();
@@ -252,6 +252,20 @@ describe("consulta de detalhe", () => {
     expect(quantas(ocorrencias(0))).toBe(1);
     expect(quantas(detalhe(ID_A))).toBe(1);
     expect(document.activeElement).toBe(within(secao).getByRole("heading", { level: 3 }));
+  });
+
+  it("apresenta o mesmo horário de Brasília na lista e no detalhe, preservando o instante ISO em time[datetime]", async () => {
+    await renderizarAutenticado();
+    const linha = botaoDetalhe(ID_A).closest("tr") as HTMLElement;
+    const instanteDaLista = linha.querySelector("time") as HTMLTimeElement;
+
+    const secao = await abrirDetalhe(ID_A);
+    const instanteDoDetalhe = secao.querySelector("time") as HTMLTimeElement;
+
+    expect(instanteDaLista.getAttribute("datetime")).toBe("2026-10-20T15:00:00.123456Z");
+    expect(instanteDoDetalhe.getAttribute("datetime")).toBe("2026-10-20T15:00:00.123456Z");
+    expect(instanteDoDetalhe.textContent).toBe(instanteDaLista.textContent);
+    expect(instanteDoDetalhe.textContent).toBe("20/10/2026, 12:00:00 (Brasília)");
   });
 
   it("preserva coordenadas zero e apresenta campos opcionais ausentes", async () => {
@@ -593,7 +607,7 @@ describe("sucesso da avaliação", () => {
     await waitFor(() => expect(valorDe(secaoDetalhe(), "Status")).toMatch(/AVALIADA/));
     expect(screen.queryByLabelText("Observações da avaliação")).toBeNull();
     expect(screen.queryByRole("button", { name: "Confirmar avaliação" })).toBeNull();
-    expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada em 14\/11\/2026, 15:00:00 UTC/);
+    expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada em 14\/11\/2026, 12:00:00 \(Brasília\)/);
     expect(avisoDetalhe().textContent).toMatch(/não pode ser sobrescrita/i);
     expect(document.activeElement).toBe(
       within(avisoDetalhe())

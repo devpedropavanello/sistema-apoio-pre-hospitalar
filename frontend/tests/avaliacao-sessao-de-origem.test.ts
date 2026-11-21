@@ -299,7 +299,7 @@ describe("avaliação vinculada à sessão de origem, com os handlers reais do B
     await revisar(OBSERVACOES_A);
     await confirmar();
 
-    await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada em 14\/11\/2026, 15:00:00 UTC/));
+    await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada em 14\/11\/2026, 12:00:00 \(Brasília\)/));
     const chaves = chamadasBff.map((chamada) => chamada.chave);
     expect(chaves.filter((chave) => chave === ROTA_CSRF)).toHaveLength(1);
     expect(chaves.indexOf(ROTA_CSRF)).toBeLessThan(chaves.indexOf(ROTA_LISTAGEM));

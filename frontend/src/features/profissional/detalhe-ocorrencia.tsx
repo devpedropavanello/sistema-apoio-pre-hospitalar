@@ -17,7 +17,7 @@ import {
   type MotivoNaoEnvio,
   type ResultadoAvaliacao,
 } from "./cliente-bff";
-import { formatarInstanteUtc } from "./formatar-instante";
+import { formatarInstanteBrasilia } from "./formatar-instante";
 import type { ArmazemObservacoes } from "./observacoes-ocorrencias";
 
 type ErroDetalhe =
@@ -333,7 +333,7 @@ export function DetalheOcorrencia({
     notificar(
       {
         tipo: "sucesso",
-        texto: `Avaliação registrada em ${formatarInstanteUtc(confirmacao.avaliadaEm)}. A ocorrência está AVALIADA e a avaliação não pode ser sobrescrita.`,
+        texto: `Avaliação registrada em ${formatarInstanteBrasilia(confirmacao.avaliadaEm)}. A ocorrência está AVALIADA e a avaliação não pode ser sobrescrita.`,
       },
       true,
     );
@@ -570,9 +570,9 @@ export function DetalheOcorrencia({
             </dd>
           </div>
           <div>
-            <dt>Registrada em (UTC)</dt>
+            <dt>Registrada em (horário de Brasília)</dt>
             <dd>
-              <time dateTime={ocorrencia.registradaEm}>{formatarInstanteUtc(ocorrencia.registradaEm)}</time>
+              <time dateTime={ocorrencia.registradaEm}>{formatarInstanteBrasilia(ocorrencia.registradaEm)}</time>
             </dd>
           </div>
           <div>
