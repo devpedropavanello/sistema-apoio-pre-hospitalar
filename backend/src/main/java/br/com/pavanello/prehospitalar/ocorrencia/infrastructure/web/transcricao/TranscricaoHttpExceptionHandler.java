@@ -55,6 +55,13 @@ public class TranscricaoHttpExceptionHandler {
 
     @ExceptionHandler(AudioRejeitadoException.class)
     ResponseEntity<ProblemDetail> handleAudioRejeitado(AudioRejeitadoException ex) {
+        if (ex.status() == HttpStatus.REQUEST_TIMEOUT) {
+            return resposta(
+                    ex.status(),
+                    "Envio do áudio expirado",
+                    "O envio do áudio não foi concluído dentro do tempo limite.",
+                    ex.campo(), ex.codigo(), null);
+        }
         String detalhe = ex.status() == HttpStatus.UNSUPPORTED_MEDIA_TYPE
                 ? "O conteúdo enviado não corresponde ao formato de mídia declarado."
                 : "Não foi possível ler o corpo da requisição.";

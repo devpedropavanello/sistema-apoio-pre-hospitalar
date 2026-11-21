@@ -22,6 +22,8 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.web.FilterChainProxy;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.RequestBuilder;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
@@ -59,7 +61,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         OcorrenciaHttpExceptionHandler.class,
         OcorrenciaHttpConfiguration.class,
         SegurancaHttpConfiguration.class,
-        TranscricaoControllerTest.RelogioDeTeste.class
+        TranscricaoControllerTest.RelogioDeTeste.class,
+        CorpoNaoBloqueanteDeTeste.class
 })
 class TranscricaoControllerTest {
 
@@ -91,6 +94,10 @@ class TranscricaoControllerTest {
     @MockitoBean
     private JwtDecoder jwtDecoder;
 
+    private ResultActions executar(RequestBuilder requisicao) throws Exception {
+        return CorpoNaoBloqueanteDeTeste.executar(mockMvc, requisicao);
+    }
+
     @BeforeEach
     void esvaziarJanelasDeQuota() {
         relogio.avancar(Duration.ofHours(25));
@@ -112,7 +119,7 @@ class TranscricaoControllerTest {
     void transcreveERespondeSomenteOCampoTextoComNoStore() throws Exception {
         when(useCase.transcrever(any())).thenReturn(new TranscricaoResult(TEXTO));
 
-        MvcResult resultado = mockMvc.perform(postWebm())
+        MvcResult resultado = executar(postWebm())
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(header().string("Content-Type", MediaType.APPLICATION_JSON_VALUE))
@@ -131,7 +138,7 @@ class TranscricaoControllerTest {
         byte[] audio = AudiosSinteticos.webm(300);
         when(useCase.transcrever(any())).thenReturn(new TranscricaoResult(TEXTO));
 
-        mockMvc.perform(post("AUDIO/WEBM; codecs=opus", audio)).andExpect(status().isOk());
+        executar(post("AUDIO/WEBM; codecs=opus", audio)).andExpect(status().isOk());
 
         ArgumentCaptor<TranscreverAudioCommand> comando = ArgumentCaptor.forClass(TranscreverAudioCommand.class);
         verify(useCase, times(1)).transcrever(comando.capture());
@@ -156,7 +163,7 @@ class TranscricaoControllerTest {
         };
         when(useCase.transcrever(any())).thenReturn(new TranscricaoResult(TEXTO));
 
-        mockMvc.perform(post(contentType, audio)).andExpect(status().isOk());
+        executar(post(contentType, audio)).andExpect(status().isOk());
 
         ArgumentCaptor<TranscreverAudioCommand> comando = ArgumentCaptor.forClass(TranscreverAudioCommand.class);
         verify(useCase).transcrever(comando.capture());
@@ -167,7 +174,7 @@ class TranscricaoControllerTest {
     void aceitaExatamenteDoisMebibytes() throws Exception {
         when(useCase.transcrever(any())).thenReturn(new TranscricaoResult(TEXTO));
 
-        mockMvc.perform(post("audio/webm", AudiosSinteticos.webm(AudiosSinteticos.LIMITE)))
+        executar(post("audio/webm", AudiosSinteticos.webm(AudiosSinteticos.LIMITE)))
                 .andExpect(status().isOk());
 
         ArgumentCaptor<TranscreverAudioCommand> comando = ArgumentCaptor.forClass(TranscreverAudioCommand.class);
@@ -177,7 +184,7 @@ class TranscricaoControllerTest {
 
     @Test
     void rejeitaUmByteAcimaDoLimiteComPayloadTooLarge() throws Exception {
-        mockMvc.perform(post("audio/webm", AudiosSinteticos.webm(AudiosSinteticos.LIMITE + 1)))
+        executar(post("audio/webm", AudiosSinteticos.webm(AudiosSinteticos.LIMITE + 1)))
                 .andExpect(status().isContentTooLarge())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.codigo").value("TAMANHO_EXCEDIDO"))
@@ -188,7 +195,7 @@ class TranscricaoControllerTest {
 
     @Test
     void rejeitaCorpoVazioComBadRequest() throws Exception {
-        mockMvc.perform(post("audio/webm", new byte[0]))
+        executar(post("audio/webm", new byte[0]))
                 .andExpect(status().isBadRequest())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.codigo").value("VAZIO"))
@@ -199,7 +206,7 @@ class TranscricaoControllerTest {
 
     @Test
     void rejeitaCorpoAusenteComBadRequest() throws Exception {
-        mockMvc.perform(post("audio/webm", null))
+        executar(post("audio/webm", null))
                 .andExpect(status().isBadRequest())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.codigo").value("VAZIO"));
@@ -209,7 +216,7 @@ class TranscricaoControllerTest {
 
     @Test
     void rejeitaContentTypeAusenteComUnsupportedMediaType() throws Exception {
-        mockMvc.perform(post(null, AudiosSinteticos.webm(64)))
+        executar(post(null, AudiosSinteticos.webm(64)))
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.codigo").value("FORMATO_NAO_ACEITO"))
@@ -231,7 +238,7 @@ class TranscricaoControllerTest {
             "not a media type"
     })
     void rejeitaFormatoDeMidiaNaoAceitoComUnsupportedMediaType(String contentType) throws Exception {
-        mockMvc.perform(post(contentType, AudiosSinteticos.webm(64)))
+        executar(post(contentType, AudiosSinteticos.webm(64)))
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.codigo").value("FORMATO_NAO_ACEITO"));
@@ -241,7 +248,7 @@ class TranscricaoControllerTest {
 
     @Test
     void rejeitaConteudoQueNaoCorrespondeAoFormatoDeclaradoSemChamarAPorta() throws Exception {
-        mockMvc.perform(post("audio/webm", AudiosSinteticos.ogg(128)))
+        executar(post("audio/webm", AudiosSinteticos.ogg(128)))
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.codigo").value("CONTEUDO_INCOMPATIVEL"))
@@ -254,7 +261,7 @@ class TranscricaoControllerTest {
     void transcricaoInutilizavelDevolve422() throws Exception {
         when(useCase.transcrever(any())).thenThrow(new TranscricaoInutilizavelException());
 
-        mockMvc.perform(postWebm())
+        executar(postWebm())
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.codigo").value("TRANSCRICAO_INUTILIZAVEL"));
@@ -265,7 +272,7 @@ class TranscricaoControllerTest {
         when(useCase.transcrever(any())).thenThrow(new TranscricaoIndisponivelException(
                 new RuntimeException(SEGREDO_DO_FORNECEDOR + " Bearer chave-xyz Groq")));
 
-        MvcResult resultado = mockMvc.perform(postWebm())
+        MvcResult resultado = executar(postWebm())
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(header().doesNotExist("Retry-After"))
@@ -280,7 +287,7 @@ class TranscricaoControllerTest {
         when(useCase.transcrever(any())).thenThrow(new TranscricaoIndisponivelException(
                 new java.net.http.HttpTimeoutException("request timed out")));
 
-        mockMvc.perform(postWebm())
+        executar(postWebm())
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.codigo").value("TRANSCRICAO_INDISPONIVEL"));
     }
@@ -289,7 +296,7 @@ class TranscricaoControllerTest {
     void falhaInesperadaPreservaOErroInternoPadraoSemVazarDados() throws Exception {
         when(useCase.transcrever(any())).thenThrow(new IllegalStateException(SEGREDO_DO_FORNECEDOR));
 
-        MvcResult resultado = mockMvc.perform(postWebm())
+        MvcResult resultado = executar(postWebm())
                 .andExpect(status().isInternalServerError())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.codigo").value("ERRO_INTERNO"))
@@ -300,7 +307,7 @@ class TranscricaoControllerTest {
 
     @Test
     void errosDeClienteNaoCarregamAudioNemTextoSensivel() throws Exception {
-        MvcResult resultado = mockMvc.perform(post("audio/webm", AudiosSinteticos.ogg(128)))
+        MvcResult resultado = executar(post("audio/webm", AudiosSinteticos.ogg(128)))
                 .andExpect(status().isUnsupportedMediaType())
                 .andReturn();
 
@@ -340,7 +347,7 @@ class TranscricaoControllerTest {
     void ignoraBearerECookieSemProcessarCredenciaisProfissionais() throws Exception {
         when(useCase.transcrever(any())).thenReturn(new TranscricaoResult(TEXTO));
 
-        mockMvc.perform(postWebm()
+        executar(postWebm()
                         .header("Authorization", "Bearer token-profissional-invalido")
                         .header("Cookie", "JSESSIONID=abc; sessao=xyz"))
                 .andExpect(status().isOk())
@@ -359,7 +366,7 @@ class TranscricaoControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
 
-        mockMvc.perform(postWebm().header("Origin", "https://origem-externa.invalid"))
+        executar(postWebm().header("Origin", "https://origem-externa.invalid"))
                 .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
     }
 
@@ -367,7 +374,7 @@ class TranscricaoControllerTest {
     void naoExigeTokenCsrfPoisACadeiaEStatelessComoOsDemaisEndpointsPublicos() throws Exception {
         when(useCase.transcrever(any())).thenReturn(new TranscricaoResult(TEXTO));
 
-        mockMvc.perform(postWebm()).andExpect(status().isOk());
+        executar(postWebm()).andExpect(status().isOk());
     }
 
     @Test

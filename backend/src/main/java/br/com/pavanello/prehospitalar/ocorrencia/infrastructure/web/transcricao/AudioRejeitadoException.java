@@ -8,6 +8,7 @@ final class AudioRejeitadoException extends RuntimeException {
 
     static final String CODIGO_CONTEUDO_INCOMPATIVEL = "CONTEUDO_INCOMPATIVEL";
     static final String CODIGO_CORPO_ILEGIVEL = "CORPO_ILEGIVEL";
+    static final String CODIGO_ENVIO_EXPIRADO = "ENVIO_EXPIRADO";
 
     private final HttpStatus status;
     private final String campo;
@@ -28,6 +29,11 @@ final class AudioRejeitadoException extends RuntimeException {
     static AudioRejeitadoException corpoIlegivel() {
         return new AudioRejeitadoException(
                 HttpStatus.BAD_REQUEST, AudioInvalidoException.CAMPO_CONTEUDO, CODIGO_CORPO_ILEGIVEL);
+    }
+
+    static AudioRejeitadoException envioExpirado() {
+        return new AudioRejeitadoException(
+                HttpStatus.REQUEST_TIMEOUT, AudioInvalidoException.CAMPO_CONTEUDO, CODIGO_ENVIO_EXPIRADO);
     }
 
     HttpStatus status() {

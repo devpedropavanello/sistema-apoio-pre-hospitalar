@@ -1,9 +1,7 @@
 package br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.transcricao;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.Arrays;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -15,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -22,9 +21,7 @@ class LeitorDeCorpoLimitadoTest {
 
     private static final int LIMITE = TranscreverAudioCommand.TAMANHO_MAXIMO_BYTES;
 
-    private static AudioInvalidoException rejeicaoDe(InputStream corpo) {
-        return assertThrows(AudioInvalidoException.class, () -> LeitorDeCorpoLimitado.ler(corpo));
-    }
+    private final LeitorDeCorpoLimitado leitor = new LeitorDeCorpoLimitado();
 
     @Test
     void oLimiteDaBordaCoincideComOInvariantDoCommand() {
@@ -33,17 +30,25 @@ class LeitorDeCorpoLimitadoTest {
     }
 
     @Test
-    void aceitaExatamenteODoisMebibytes() {
+    void aceitaExatamenteODoisMebibytesRecebidosEmVariasEtapas() {
         byte[] original = AudiosSinteticos.webm(LIMITE);
+        FluxoDeCorpoControlado fluxo = new FluxoDeCorpoControlado();
 
-        byte[] lido = LeitorDeCorpoLimitado.ler(new ByteArrayInputStream(original));
+        for (int inicio = 0; inicio < original.length; inicio += 300_000) {
+            fluxo.disponibilizar(Arrays.copyOfRange(original, inicio, Math.min(original.length, inicio + 300_000)));
+            leitor.lerDisponivel(fluxo);
+        }
+        fluxo.encerrar();
+        leitor.lerDisponivel(fluxo);
 
-        assertArrayEquals(original, lido);
+        assertArrayEquals(original, leitor.concluir());
     }
 
     @Test
     void rejeitaUmByteAcimaDoLimite() {
-        AudioInvalidoException falha = rejeicaoDe(new ByteArrayInputStream(AudiosSinteticos.webm(LIMITE + 1)));
+        FluxoDeCorpoControlado fluxo = FluxoDeCorpoControlado.completo(AudiosSinteticos.webm(LIMITE + 1));
+
+        AudioInvalidoException falha = assertThrows(AudioInvalidoException.class, () -> leitor.lerDisponivel(fluxo));
 
         assertAll(
                 () -> assertEquals(AudioInvalidoException.CAMPO_CONTEUDO, falha.getCampo()),
@@ -52,31 +57,30 @@ class LeitorDeCorpoLimitadoTest {
 
     @Test
     void naoConsomeMaisDoQueOLimiteMaisUmByteDeUmFluxoSemFim() {
-        AtomicLong consumidos = new AtomicLong();
-        InputStream infinito = new InputStream() {
-            @Override
-            public int read() {
-                consumidos.incrementAndGet();
-                return 7;
-            }
+        FluxoDeCorpoControlado infinito = new FluxoDeCorpoControlado();
+        infinito.gerarSemFim();
 
-            @Override
-            public int read(byte[] destino, int deslocamento, int tamanho) {
-                consumidos.addAndGet(tamanho);
-                java.util.Arrays.fill(destino, deslocamento, deslocamento + tamanho, (byte) 7);
-                return tamanho;
-            }
-        };
-
-        AudioInvalidoException falha = rejeicaoDe(infinito);
+        AudioInvalidoException falha = assertThrows(AudioInvalidoException.class, () -> leitor.lerDisponivel(infinito));
 
         assertEquals(AudioInvalidoException.TAMANHO_EXCEDIDO, falha.getCodigo());
-        assertTrue(consumidos.get() <= LIMITE + 1L, "consumidos: " + consumidos.get());
+        assertTrue(infinito.consumidos() <= LIMITE + 1L, "consumidos: " + infinito.consumidos());
+    }
+
+    @Test
+    void naoLeQuandoOFluxoNaoTemDadosProntos() {
+        FluxoDeCorpoControlado fluxo = new FluxoDeCorpoControlado();
+
+        leitor.lerDisponivel(fluxo);
+
+        assertEquals(0, fluxo.leituras());
+        assertFalse(fluxo.isFinished());
     }
 
     @Test
     void rejeitaCorpoVazio() {
-        AudioInvalidoException falha = rejeicaoDe(new ByteArrayInputStream(new byte[0]));
+        leitor.lerDisponivel(FluxoDeCorpoControlado.completo(new byte[0]));
+
+        AudioInvalidoException falha = assertThrows(AudioInvalidoException.class, leitor::concluir);
 
         assertAll(
                 () -> assertEquals(AudioInvalidoException.CAMPO_CONTEUDO, falha.getCampo()),
@@ -85,20 +89,16 @@ class LeitorDeCorpoLimitadoTest {
 
     @Test
     void traduzFalhaDeLeituraParaRejeicaoGenericaSemDetalhesDoErroOriginal() {
-        InputStream quebrado = new InputStream() {
-            @Override
-            public int read() throws IOException {
-                throw new IOException("detalhe interno SEGREDO-4417");
-            }
-        };
+        FluxoDeCorpoControlado quebrado = new FluxoDeCorpoControlado();
+        quebrado.falharNaProximaLeitura(new IOException("detalhe interno SEGREDO-4417"));
 
         AudioRejeitadoException falha =
-                assertThrows(AudioRejeitadoException.class, () -> LeitorDeCorpoLimitado.ler(quebrado));
+                assertThrows(AudioRejeitadoException.class, () -> leitor.lerDisponivel(quebrado));
 
         assertAll(
                 () -> assertEquals(HttpStatus.BAD_REQUEST, falha.status()),
                 () -> assertEquals(AudioRejeitadoException.CODIGO_CORPO_ILEGIVEL, falha.codigo()),
-                () -> assertTrue(!falha.getMessage().contains("SEGREDO-4417")));
+                () -> assertFalse(falha.getMessage().contains("SEGREDO-4417")));
     }
 
     @Test

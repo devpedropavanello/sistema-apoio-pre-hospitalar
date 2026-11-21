@@ -551,6 +551,20 @@ describe("respostas do backend", () => {
     expect(upstream.requisicoes).toHaveLength(1);
   });
 
+  it("não atribui ao cidadão o 408 ENVIO_EXPIRADO do backend: responde 502 sem repetir o envio", async () => {
+    const upstream = await subir((_req, r) =>
+      responder(r, 408, { codigo: "ENVIO_EXPIRADO", detail: "detalhe interno" }, { Connection: "close" }),
+    );
+
+    const resposta = await handlerPara({ backend: upstream.origem })(requisicao());
+    const texto = await resposta.text();
+
+    expect(resposta.status).toBe(502);
+    expect(JSON.parse(texto)).toMatchObject({ codigo: "RESPOSTA_INVALIDA" });
+    expect(texto).not.toMatch(/ENVIO_EXPIRADO|detalhe interno/);
+    expect(upstream.requisicoes).toHaveLength(1);
+  });
+
   it.each([
     ["JSON inválido", "{texto:"],
     ["corpo vazio", ""],

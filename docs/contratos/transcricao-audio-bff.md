@@ -54,13 +54,14 @@ Erro: `{"codigo":"...","mensagem":"..."}` (mensagens públicas fixas, sem conte�
 | 429 | `LIMITE_EXCEDIDO` | Backend com código não reconhecido |
 | 499 | `REQUISICAO_CANCELADA` | BFF: o cliente cancelou; a resposta existe apenas por completude |
 | 502 | `FALHA_DE_COMUNICACAO` | Conexão recusada, encerrada, resetada ou resposta cortada |
-| 502 | `RESPOSTA_INVALIDA` | Status inesperado (inclusive `401`, `403`, `404`, `5xx`, redirecionamento), JSON inválido, `texto` ausente, vazio ou não textual, resposta acima de 64 KiB |
+| 502 | `RESPOSTA_INVALIDA` | Status inesperado (inclusive `401`, `403`, `404`, `408`, `5xx`, redirecionamento), JSON inválido, `texto` ausente, vazio ou não textual, resposta acima de 64 KiB |
 | 503 | `TRANSCRICAO_INDISPONIVEL` | Backend |
 | 503 | `SERVICO_NAO_CONFIGURADO` | BFF desabilitado ou mal configurado |
 | 504 | `TEMPO_ESGOTADO` | BFF: o backend não respondeu em 30 s |
 
 - Para os códigos 400, 413, 415, 422, 429 e 503 do backend, o BFF lê até 64 KiB, aceita apenas `codigo` pertencente à lista permitida para aquele status e descarta o restante (`title`, `detail`, URLs, stack traces).
 - `Retry-After` do backend só é preservado em `QUOTA_EXCEDIDA`, quando for inteiro de 1 a 86.400. Nos 429 do BFF, o valor é calculado localmente.
+- O `408 ENVIO_EXPIRADO` do backend (prazo de recebimento da API) é tratado como `502 RESPOSTA_INVALIDA`, sem nova tentativa. O BFF encaminha um áudio já completo em memória, então essa expiração indica falha no trecho BFF → API, e não lentidão do cidadão; por isso não é convertida no `408 ENVIO_EXPIRADO` do próprio BFF.
 - **Um `401` do backend nunca é repassado como `401`.** O histórico da IA-01.3 registra que uploads interrompidos podem provocar um redispatch interno com `401`; ele não indica sessão inválida do cidadão e não inicia nenhum fluxo de autenticação.
 
 ## 5. Validação de origem

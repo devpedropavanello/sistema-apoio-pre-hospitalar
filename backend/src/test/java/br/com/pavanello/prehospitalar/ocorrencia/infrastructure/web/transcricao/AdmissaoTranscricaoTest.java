@@ -32,7 +32,7 @@ class AdmissaoTranscricaoTest {
     }
 
     private AdmissaoTranscricao admissao(int simultaneas, int porMinuto, int porDia) {
-        return new AdmissaoTranscricao(new TranscricaoHttpProperties(true, simultaneas, porMinuto, porDia), relogio);
+        return new AdmissaoTranscricao(new TranscricaoHttpProperties(true, simultaneas, porMinuto, porDia, Duration.ofSeconds(5)), relogio);
     }
 
     private static TranscricaoNaoAdmitidaException rejeicaoDe(AdmissaoTranscricao admissao) {

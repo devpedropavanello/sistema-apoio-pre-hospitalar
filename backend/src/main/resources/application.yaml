@@ -30,6 +30,9 @@ app:
       max-concurrent: ${TRANSCRICAO_HTTP_MAX_CONCURRENT:2}
       max-per-minute: ${TRANSCRICAO_HTTP_MAX_PER_MINUTE:6}
       max-per-day: ${TRANSCRICAO_HTTP_MAX_PER_DAY:100}
+      # Prazo total para receber o corpo do áudio, contado a partir da admissão (até 30s).
+      # Expirado, a leitura é encerrada, a vaga é devolvida e a resposta é 408 ENVIO_EXPIRADO.
+      upload-timeout: ${TRANSCRICAO_HTTP_UPLOAD_TIMEOUT:5s}
 
   estruturacao:
     gemini:

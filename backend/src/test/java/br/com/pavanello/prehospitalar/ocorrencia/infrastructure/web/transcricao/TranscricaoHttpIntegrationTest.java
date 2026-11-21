@@ -1,9 +1,13 @@
 package br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.transcricao;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -12,10 +16,16 @@ import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterAll;
@@ -24,6 +34,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -50,6 +61,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
                 "app.transcricao.http.max-concurrent=2",
                 "app.transcricao.http.max-per-minute=600",
                 "app.transcricao.http.max-per-day=10000",
+                "app.transcricao.http.upload-timeout=2s",
                 "app.transcricao.groq.enabled=true",
                 "app.transcricao.groq.api-key=chave-ficticia-de-teste-0001",
                 "app.transcricao.groq.timeout=2s"
@@ -62,6 +74,9 @@ class TranscricaoHttpIntegrationTest {
     private static final String TEXTO = "Homem caiu da moto e está consciente.";
     private static final String SEGREDO_DO_FORNECEDOR = "SEGREDO-FORNECEDOR-9917";
     private static final int LIMITE = AudiosSinteticos.LIMITE;
+    private static final Duration PRAZO_DE_ENVIO = Duration.ofSeconds(2);
+    private static final Duration MARGEM = Duration.ofSeconds(3);
+    private static final int VAGAS = 2;
 
     private static final GroqSimulado GROQ = GroqSimulado.iniciar();
 
@@ -89,6 +104,9 @@ class TranscricaoHttpIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private AdmissaoTranscricao admissao;
 
     private HttpClient cliente;
 
@@ -143,6 +161,91 @@ class TranscricaoHttpIntegrationTest {
         assertFalse(corpo.toLowerCase().contains("groq"), corpo);
         assertFalse(corpo.contains("Exception"), corpo);
         assertFalse(corpo.contains("\tat "), corpo);
+    }
+
+    @FunctionalInterface
+    private interface Condicao {
+
+        boolean satisfeita() throws Exception;
+    }
+
+    private static boolean aguardarAte(Duration limite, Condicao condicao) throws Exception {
+        long fim = System.nanoTime() + limite.toNanos();
+        while (System.nanoTime() < fim) {
+            if (condicao.satisfeita()) {
+                return true;
+            }
+            Thread.sleep(10);
+        }
+        return condicao.satisfeita();
+    }
+
+    private int vagasLivres() throws ReflectiveOperationException {
+        Field vagas = AdmissaoTranscricao.class.getDeclaredField("vagas");
+        vagas.setAccessible(true);
+        return ((Semaphore) vagas.get(admissao)).availablePermits();
+    }
+
+    private static long threadsBloqueadasLendoCorpo() {
+        return Thread.getAllStackTraces().entrySet().stream()
+                .filter(thread -> thread.getKey().getState() == Thread.State.WAITING
+                        || thread.getKey().getState() == Thread.State.TIMED_WAITING)
+                .filter(thread -> List.of(thread.getValue()).stream()
+                        .anyMatch(quadro -> quadro.getMethodName().equals("fillReadBuffer")))
+                .count();
+    }
+
+    private Socket abrirEnvioIncompleto(String enquadramento, byte[] parcial) throws IOException {
+        Socket socket = new Socket(InetAddress.getByName(LOOPBACK), porta);
+        socket.setSoTimeout((int) PRAZO_DE_ENVIO.plus(MARGEM).toMillis());
+        String cabecalhos = "POST " + ROTA + " HTTP/1.1\r\n"
+                + "Host: " + LOOPBACK + "\r\n"
+                + "Content-Type: audio/webm\r\n"
+                + enquadramento + "\r\n\r\n";
+        OutputStream saida = socket.getOutputStream();
+        saida.write(cabecalhos.getBytes(StandardCharsets.US_ASCII));
+        saida.write(parcial);
+        saida.flush();
+        return socket;
+    }
+
+    private static String lerAteOServidorEncerrar(Socket socket) throws IOException {
+        ByteArrayOutputStream recebido = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4_096];
+        InputStream entrada = socket.getInputStream();
+        try {
+            int lidos;
+            while ((lidos = entrada.read(buffer)) != -1) {
+                recebido.write(buffer, 0, lidos);
+            }
+        } catch (SocketTimeoutException conexaoMantidaAberta) {
+            throw new AssertionError("o servidor não encerrou a conexão: " + recebido.toString(StandardCharsets.UTF_8));
+        } catch (SocketException conexaoResetadaPeloServidor) {
+            return recebido.toString(StandardCharsets.UTF_8);
+        }
+        return recebido.toString(StandardCharsets.UTF_8);
+    }
+
+    private static int gotejar(Socket socket) throws InterruptedException {
+        int enviados = 0;
+        try {
+            OutputStream saida = socket.getOutputStream();
+            while (true) {
+                saida.write(0x55);
+                saida.flush();
+                enviados++;
+                Thread.sleep(100);
+            }
+        } catch (IOException conexaoEncerrada) {
+            return enviados;
+        }
+    }
+
+    private static byte[] concatenar(byte[] primeiro, byte[] segundo) {
+        byte[] resultado = new byte[primeiro.length + segundo.length];
+        System.arraycopy(primeiro, 0, resultado, 0, primeiro.length);
+        System.arraycopy(segundo, 0, resultado, primeiro.length, segundo.length);
+        return resultado;
     }
 
     @Test
@@ -415,5 +518,131 @@ class TranscricaoHttpIntegrationTest {
         assertEquals(415, enviar("audio/webm", AudiosSinteticos.ogg(512)).statusCode());
 
         assertEquals(antes, jdbc.queryForObject("SELECT COUNT(*) FROM ocorrencias", Long.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void expiraOEnvioIncompletoCom408EEncerraAConexaoSemChamarOFornecedor(boolean comContentLength) throws Exception {
+        byte[] inicio = AudiosSinteticos.webm(16);
+        String enquadramento = comContentLength ? "Content-Length: 1024" : "Transfer-Encoding: chunked";
+        byte[] parcial = comContentLength
+                ? inicio
+                : concatenar("400\r\n".getBytes(StandardCharsets.US_ASCII), inicio);
+        long partida = System.nanoTime();
+
+        String resposta;
+        try (Socket socket = abrirEnvioIncompleto(enquadramento, parcial)) {
+            resposta = lerAteOServidorEncerrar(socket);
+        }
+        Duration decorrido = Duration.ofNanos(System.nanoTime() - partida);
+
+        String minusculas = resposta.toLowerCase(Locale.ROOT);
+        assertTrue(resposta.startsWith("HTTP/1.1 408"), resposta);
+        assertTrue(resposta.contains("\"codigo\":\"ENVIO_EXPIRADO\""), resposta);
+        assertTrue(minusculas.contains("cache-control: no-store"), resposta);
+        assertTrue(minusculas.contains("connection: close"), resposta);
+        assertSemConteudoSensivel(resposta);
+        assertTrue(decorrido.compareTo(PRAZO_DE_ENVIO) >= 0, decorrido.toString());
+        assertTrue(decorrido.compareTo(PRAZO_DE_ENVIO.plus(MARGEM)) < 0, decorrido.toString());
+        assertTrue(GROQ.recebidas().isEmpty());
+        assertEquals(VAGAS, vagasLivres());
+    }
+
+    @Test
+    void oPrazoETotalEEncerraOEnvioQueContinuaGotejandoBytes() throws Exception {
+        try (ExecutorService gotejador = Executors.newSingleThreadExecutor();
+                Socket socket = abrirEnvioIncompleto("Content-Length: 100000", AudiosSinteticos.webm(16))) {
+            assertTrue(aguardarAte(MARGEM, () -> vagasLivres() == VAGAS - 1));
+            long partida = System.nanoTime();
+            Future<Integer> gotejados = gotejador.submit(() -> gotejar(socket));
+
+            assertTrue(aguardarAte(PRAZO_DE_ENVIO.plus(MARGEM), () -> vagasLivres() == VAGAS));
+            Duration retida = Duration.ofNanos(System.nanoTime() - partida);
+            String resposta = lerAteOServidorEncerrar(socket);
+
+            assertTrue(retida.compareTo(PRAZO_DE_ENVIO.plus(MARGEM)) < 0, retida.toString());
+            assertTrue(resposta.isEmpty() || resposta.startsWith("HTTP/1.1 408"), resposta);
+            assertTrue(gotejados.get(10, TimeUnit.SECONDS) >= 10, "o cliente deve ter enviado bytes durante o prazo");
+        }
+        assertTrue(GROQ.recebidas().isEmpty());
+    }
+
+    @Test
+    void enviosLentosOcupamAsVagasSemBloquearThreadsEAsDevolvemAoExpirar() throws Exception {
+        try (Socket primeiro = abrirEnvioIncompleto("Content-Length: 1024", AudiosSinteticos.webm(16));
+                Socket segundo = abrirEnvioIncompleto("Content-Length: 1024", AudiosSinteticos.webm(16))) {
+            assertTrue(aguardarAte(MARGEM, () -> vagasLivres() == 0));
+            assertEquals(0, threadsBloqueadasLendoCorpo());
+
+            HttpResponse<String> excedente = enviar("audio/webm", AudiosSinteticos.webm(512));
+
+            assertEquals(429, excedente.statusCode());
+            assertTrue(excedente.body().contains("CONCORRENCIA_EXCEDIDA"), excedente.body());
+            assertEquals(0, vagasLivres());
+            assertTrue(lerAteOServidorEncerrar(primeiro).startsWith("HTTP/1.1 408"));
+            assertTrue(lerAteOServidorEncerrar(segundo).startsWith("HTTP/1.1 408"));
+        }
+        assertEquals(VAGAS, vagasLivres());
+        assertTrue(GROQ.recebidas().isEmpty());
+
+        CountDownLatch emExecucao = new CountDownLatch(VAGAS);
+        CountDownLatch liberar = new CountDownLatch(1);
+        GROQ.comportamento(troca -> {
+            emExecucao.countDown();
+            liberar.await(10, TimeUnit.SECONDS);
+            GroqSimulado.respondendo(200, "{\"text\":\"" + TEXTO + "\"}").tratar(troca);
+        });
+        HttpRequest requisicao = requisicao("audio/webm")
+                .POST(BodyPublishers.ofByteArray(AudiosSinteticos.webm(512)))
+                .build();
+        CompletableFuture<HttpResponse<String>> primeira =
+                cliente.sendAsync(requisicao, HttpResponse.BodyHandlers.ofString());
+        CompletableFuture<HttpResponse<String>> segunda =
+                cliente.sendAsync(requisicao, HttpResponse.BodyHandlers.ofString());
+
+        assertTrue(emExecucao.await(10, TimeUnit.SECONDS));
+        liberar.countDown();
+        assertEquals(200, primeira.get(10, TimeUnit.SECONDS).statusCode());
+        assertEquals(200, segunda.get(10, TimeUnit.SECONDS).statusCode());
+        assertEquals(VAGAS, vagasLivres());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void desconexaoDuranteOEnvioLiberaAVagaAntesDoPrazo(boolean abrupta) throws Exception {
+        Socket socket = abrirEnvioIncompleto("Content-Length: 1024", AudiosSinteticos.webm(16));
+        assertTrue(aguardarAte(MARGEM, () -> vagasLivres() == VAGAS - 1));
+        if (abrupta) {
+            socket.setSoLinger(true, 0);
+        }
+
+        socket.close();
+
+        assertTrue(aguardarAte(PRAZO_DE_ENVIO.dividedBy(2), () -> vagasLivres() == VAGAS));
+        assertTrue(GROQ.recebidas().isEmpty());
+    }
+
+    @Test
+    void recebeOCorpoEnviadoEmPartesEspacadasDentroDoPrazo() throws Exception {
+        byte[] audio = AudiosSinteticos.webm(3 * 1_024);
+        String enquadramento = "Content-Length: " + audio.length + "\r\nConnection: close";
+
+        String resposta;
+        try (Socket socket = abrirEnvioIncompleto(enquadramento, Arrays.copyOfRange(audio, 0, 1_024))) {
+            OutputStream saida = socket.getOutputStream();
+            Thread.sleep(150);
+            saida.write(audio, 1_024, 1_024);
+            saida.flush();
+            Thread.sleep(150);
+            saida.write(audio, 2_048, 1_024);
+            saida.flush();
+            resposta = lerAteOServidorEncerrar(socket);
+        }
+
+        assertTrue(resposta.startsWith("HTTP/1.1 200"), resposta);
+        assertTrue(resposta.contains("{\"texto\":\"" + TEXTO + "\"}"), resposta);
+        assertEquals(1, GROQ.recebidas().size());
+        assertTrue(GROQ.recebidas().get(0).contem(audio));
+        assertEquals(VAGAS, vagasLivres());
     }
 }
