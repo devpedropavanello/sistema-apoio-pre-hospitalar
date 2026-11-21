@@ -1,5 +1,6 @@
 package br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.transcricao;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
@@ -12,10 +13,13 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.RequestBuilder;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
@@ -26,11 +30,14 @@ import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.configuratio
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.exception.OcorrenciaHttpExceptionHandler;
 import br.com.pavanello.prehospitalar.seguranca.infrastructure.configuration.SegurancaHttpConfiguration;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -41,7 +48,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
                 "app.transcricao.http.enabled=true",
                 "app.transcricao.http.max-concurrent=1",
                 "app.transcricao.http.max-per-minute=2",
-                "app.transcricao.http.max-per-day=100"
+                "app.transcricao.http.max-per-day=100",
+                "app.transcricao.http.upload-timeout=300ms"
         })
 @Import({
         TranscricaoHttpExceptionHandler.class,
@@ -49,7 +57,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         OcorrenciaHttpExceptionHandler.class,
         OcorrenciaHttpConfiguration.class,
         SegurancaHttpConfiguration.class,
-        TranscricaoAdmissaoHttpTest.RelogioDeTeste.class
+        TranscricaoAdmissaoHttpTest.RelogioDeTeste.class,
+        CorpoNaoBloqueanteDeTeste.class
 })
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 class TranscricaoAdmissaoHttpTest {
@@ -78,6 +87,10 @@ class TranscricaoAdmissaoHttpTest {
     @MockitoBean
     private JwtDecoder jwtDecoder;
 
+    private ResultActions executar(RequestBuilder requisicao) throws Exception {
+        return CorpoNaoBloqueanteDeTeste.executar(mockMvc, requisicao);
+    }
+
     private static MockHttpServletRequestBuilder postWebm() {
         return MockMvcRequestBuilders.post(ROTA)
                 .header("Content-Type", "audio/webm")
@@ -96,14 +109,14 @@ class TranscricaoAdmissaoHttpTest {
 
         CompletableFuture<Integer> primeira = CompletableFuture.supplyAsync(() -> {
             try {
-                return mockMvc.perform(postWebm()).andReturn().getResponse().getStatus();
+                return executar(postWebm()).andReturn().getResponse().getStatus();
             } catch (Exception falha) {
                 throw new IllegalStateException(falha);
             }
         });
         assertTrue(emExecucao.await(10, TimeUnit.SECONDS));
 
-        mockMvc.perform(postWebm())
+        executar(postWebm())
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(header().doesNotExist("Retry-After"))
@@ -113,16 +126,16 @@ class TranscricaoAdmissaoHttpTest {
         liberar.countDown();
         org.junit.jupiter.api.Assertions.assertEquals(200, primeira.get(10, TimeUnit.SECONDS));
 
-        mockMvc.perform(postWebm()).andExpect(status().isOk());
+        executar(postWebm()).andExpect(status().isOk());
     }
 
     @Test
     void rejeitaAQuotaPorMinutoComRetryAfterEReadmiteQuandoAJanelaExpira() throws Exception {
         when(useCase.transcrever(any())).thenReturn(new TranscricaoResult(TEXTO));
 
-        mockMvc.perform(postWebm()).andExpect(status().isOk());
-        mockMvc.perform(postWebm()).andExpect(status().isOk());
-        mockMvc.perform(postWebm())
+        executar(postWebm()).andExpect(status().isOk());
+        executar(postWebm()).andExpect(status().isOk());
+        executar(postWebm())
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(header().string("Retry-After", "60"))
@@ -131,7 +144,7 @@ class TranscricaoAdmissaoHttpTest {
         verify(useCase, times(2)).transcrever(any());
 
         relogio.avancar(Duration.ofSeconds(60));
-        mockMvc.perform(postWebm()).andExpect(status().isOk());
+        executar(postWebm()).andExpect(status().isOk());
         verify(useCase, times(3)).transcrever(any());
     }
 
@@ -141,8 +154,8 @@ class TranscricaoAdmissaoHttpTest {
                 .thenThrow(new TranscricaoIndisponivelException(new java.net.http.HttpTimeoutException("expirou")))
                 .thenReturn(new TranscricaoResult(TEXTO));
 
-        mockMvc.perform(postWebm()).andExpect(status().isServiceUnavailable());
-        mockMvc.perform(postWebm()).andExpect(status().isOk());
+        executar(postWebm()).andExpect(status().isServiceUnavailable());
+        executar(postWebm()).andExpect(status().isOk());
     }
 
     @Test
@@ -151,17 +164,17 @@ class TranscricaoAdmissaoHttpTest {
                 .thenThrow(new IllegalStateException("falha sintética"))
                 .thenReturn(new TranscricaoResult(TEXTO));
 
-        mockMvc.perform(postWebm()).andExpect(status().isInternalServerError());
-        mockMvc.perform(postWebm()).andExpect(status().isOk());
+        executar(postWebm()).andExpect(status().isInternalServerError());
+        executar(postWebm()).andExpect(status().isOk());
     }
 
     @Test
     void aAdmissaoAntecedeALeituraEAValidacaoDoCorpo() throws Exception {
         when(useCase.transcrever(any())).thenReturn(new TranscricaoResult(TEXTO));
-        mockMvc.perform(postWebm()).andExpect(status().isOk());
-        mockMvc.perform(postWebm()).andExpect(status().isOk());
+        executar(postWebm()).andExpect(status().isOk());
+        executar(postWebm()).andExpect(status().isOk());
 
-        mockMvc.perform(MockMvcRequestBuilders.post(ROTA)
+        executar(MockMvcRequestBuilders.post(ROTA)
                         .header("Content-Type", "audio/webm")
                         .content(AudiosSinteticos.ogg(128)))
                 .andExpect(status().isTooManyRequests())
@@ -173,13 +186,40 @@ class TranscricaoAdmissaoHttpTest {
         when(useCase.transcrever(any())).thenReturn(new TranscricaoResult(TEXTO));
 
         for (int i = 0; i < 5; i++) {
-            mockMvc.perform(MockMvcRequestBuilders.post(ROTA)
+            executar(MockMvcRequestBuilders.post(ROTA)
                             .header("Content-Type", "audio/wav")
                             .content(AudiosSinteticos.webm(64)))
                     .andExpect(status().isUnsupportedMediaType());
         }
 
-        mockMvc.perform(postWebm()).andExpect(status().isOk());
-        mockMvc.perform(postWebm()).andExpect(status().isOk());
+        executar(postWebm()).andExpect(status().isOk());
+        executar(postWebm()).andExpect(status().isOk());
+    }
+
+    @Test
+    void envioNaoConcluidoNoPrazoDevolve408SanitizadoSemChamarAPortaConsumindoQuotaELiberandoAVaga()
+            throws Exception {
+        when(useCase.transcrever(any())).thenReturn(new TranscricaoResult(TEXTO));
+
+        String corpo = executar(postWebm().header(
+                        CorpoNaoBloqueanteDeTeste.CABECALHO_ENVIO, CorpoNaoBloqueanteDeTeste.ENVIO_PENDENTE))
+                .andExpect(status().isRequestTimeout())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().doesNotExist("Retry-After"))
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.codigo").value("ENVIO_EXPIRADO"))
+                .andExpect(jsonPath("$.campo").value("conteudo"))
+                .andExpect(jsonPath("$.title").value("Envio do áudio expirado"))
+                .andExpect(jsonPath("$.detail").value("O envio do áudio não foi concluído dentro do tempo limite."))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+
+        assertFalse(corpo.contains("Exception"), corpo);
+        assertFalse(corpo.contains(AudiosSinteticos.SENTINELA), corpo);
+        verifyNoInteractions(useCase);
+
+        executar(postWebm()).andExpect(status().isOk());
+        executar(postWebm())
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.codigo").value("QUOTA_EXCEDIDA"));
     }
 }

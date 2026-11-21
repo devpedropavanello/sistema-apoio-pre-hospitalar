@@ -1,6 +1,7 @@
 package br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.transcricao;
 
 import java.time.Clock;
+import java.time.Duration;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -144,7 +145,9 @@ class TranscricaoHttpConfigurationTest {
             "max-per-minute=0",
             "max-per-minute=601",
             "max-per-day=0",
-            "max-per-day=10001"
+            "max-per-day=10001",
+            "upload-timeout=0s",
+            "upload-timeout=31s"
     })
     void falhaDeFormaSeguraQuandoHabilitadoComLimiteInvalido(String propriedade) {
         contexto.withPropertyValues(
@@ -162,6 +165,7 @@ class TranscricaoHttpConfigurationTest {
                         HTTP + "max-concurrent=3",
                         HTTP + "max-per-minute=9",
                         HTTP + "max-per-day=300",
+                        HTTP + "upload-timeout=7s",
                         GROQ + "enabled=true",
                         GROQ + "api-key=" + CHAVE)
                 .run(aplicacao -> {
@@ -169,7 +173,8 @@ class TranscricaoHttpConfigurationTest {
                     assertAll(
                             () -> assertEquals(3, propriedades.maxConcurrent()),
                             () -> assertEquals(9, propriedades.maxPerMinute()),
-                            () -> assertEquals(300, propriedades.maxPerDay()));
+                            () -> assertEquals(300, propriedades.maxPerDay()),
+                            () -> assertEquals(Duration.ofSeconds(7), propriedades.uploadTimeout()));
                 });
     }
 
@@ -183,7 +188,8 @@ class TranscricaoHttpConfigurationTest {
                             () -> assertFalse(propriedades.enabled()),
                             () -> assertEquals(2, propriedades.maxConcurrent()),
                             () -> assertEquals(6, propriedades.maxPerMinute()),
-                            () -> assertEquals(100, propriedades.maxPerDay()));
+                            () -> assertEquals(100, propriedades.maxPerDay()),
+                            () -> assertEquals(Duration.ofSeconds(5), propriedades.uploadTimeout()));
                 });
     }
 }
