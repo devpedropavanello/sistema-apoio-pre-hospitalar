@@ -93,7 +93,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     expect(screen.getByRole("status").textContent).toContain(ID);
   });
 
-  it("gravar, parar e transcrever não registram a ocorrência nem alteram nenhum campo", async () => {
+  it("gravar, parar e transcrever automaticamente não registram a ocorrência nem alteram nenhum campo", async () => {
     ambiente = prepararAmbienteDeAudio();
     const usuario = userEvent.setup();
     fetchMock.mockResolvedValue(json(200, { texto: "Texto transcrito que não deve entrar na descrição." }));
@@ -108,14 +108,11 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     gravador.emitirDados(Uint8Array.of(1, 2, 3));
     await usuario.click(botaoAudio("Parar gravação"));
     gravador.emitirParada();
-    expect(valoresDosCampos()).toEqual(antes);
-    expect(chamadasPara("/api/v1/transcricoes")).toBe(0);
-
-    await act(async () => {
-      await usuario.click(botaoAudio("Transcrever áudio"));
-    });
+    await act(async () => undefined);
 
     expect(chamadasPara("/api/v1/transcricoes")).toBe(1);
+    expect(grupoAudio().textContent).toMatch(/transcrição concluída/i);
+    expect(valoresDosCampos()).toEqual(antes);
     expect(chamadasPara("/api/v1/ocorrencias")).toBe(0);
     expect(valoresDosCampos()).toEqual(antes);
     expect(screen.getByLabelText(/descrição da ocorrência/i)).toHaveProperty("value", DESCRICAO);
@@ -138,7 +135,8 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     gravador.emitirDados(4);
     await usuario.click(botaoAudio("Parar gravação"));
     gravador.emitirParada();
-    await usuario.click(botaoAudio("Transcrever áudio"));
+    await act(async () => undefined);
+    expect(chamadasPara("/api/v1/transcricoes")).toBe(1);
     expect(grupoAudio().textContent).toMatch(/indisponível ou não está habilitado/i);
     expect(valoresDosCampos()).toEqual([DESCRICAO, TELEFONE, ENDERECO]);
 
@@ -148,9 +146,10 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     expect(screen.getByRole("status").textContent).toContain(ID);
   });
 
-  it("as validações do registro continuam valendo com uma gravação pronta", async () => {
+  it("as validações do registro continuam valendo com uma gravação em transcrição", async () => {
     ambiente = prepararAmbienteDeAudio();
     const usuario = userEvent.setup();
+    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
     render(<RegistrarOcorrenciaForm />);
     await usuario.click(botaoAudio("Gravar relato por áudio"));
     await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
@@ -173,5 +172,92 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
 
     expect(screen.getAllByRole("textbox")).toHaveLength(3);
     expect(screen.getAllByRole("status")).toHaveLength(1);
+  });
+
+  it("permite digitar a descrição manualmente enquanto a transcrição está pendente e registra uma única ocorrência por submissão explícita", async () => {
+    ambiente = prepararAmbienteDeAudio();
+    const usuario = userEvent.setup();
+    let resolverTranscricao: (resposta: Response) => void = () => undefined;
+    fetchMock.mockImplementation((url) =>
+      url === "/api/v1/transcricoes"
+        ? new Promise<Response>((resolver) => {
+            resolverTranscricao = resolver;
+          })
+        : Promise.resolve(json(201, { id: ID, status: "RECEBIDA", registradaEm: "2026-10-20T15:00:00Z" })),
+    );
+    render(<RegistrarOcorrenciaForm />);
+    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
+    const gravador = GravadorFalso.instancias[0] as GravadorFalso;
+    gravador.emitirDados(4);
+    await usuario.click(botaoAudio("Parar gravação"));
+    gravador.emitirParada();
+    expect(grupoAudio().textContent).toMatch(/transcrevendo/i);
+
+    await preencherFormulario(usuario);
+    expect(valoresDosCampos()).toEqual([DESCRICAO, TELEFONE, ENDERECO]);
+    expect(document.activeElement).toBe(campos().endereco);
+    await act(async () => resolverTranscricao(json(200, { texto: "Texto transcrito para revisão." })));
+
+    expect(valoresDosCampos()).toEqual([DESCRICAO, TELEFONE, ENDERECO]);
+    expect(document.activeElement).toBe(campos().endereco);
+    expect(chamadasPara("/api/v1/ocorrencias")).toBe(0);
+
+    await usuario.click(screen.getByRole("button", { name: "Registrar ocorrência" }));
+
+    expect(chamadasPara("/api/v1/ocorrencias")).toBe(1);
+    expect(chamadasPara("/api/v1/transcricoes")).toBe(1);
+    expect(screen.getByRole("status").textContent).toContain(ID);
+    expect(valoresDosCampos()).toEqual(["", "", ""]);
+  });
+
+  it("uma nova gravação não altera a descrição já aplicada pelo cidadão nem reaplica o texto anterior", async () => {
+    ambiente = prepararAmbienteDeAudio();
+    const usuario = userEvent.setup();
+    const textos = ["Primeiro texto transcrito.", "Segundo texto transcrito."];
+    fetchMock.mockImplementation(async () => json(200, { texto: textos.shift() }));
+    render(<RegistrarOcorrenciaForm />);
+    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
+    const primeiro = GravadorFalso.instancias[0] as GravadorFalso;
+    primeiro.emitirDados(4);
+    await usuario.click(botaoAudio("Parar gravação"));
+    primeiro.emitirParada();
+    await act(async () => undefined);
+    await usuario.click(botaoAudio("Usar na descrição"));
+    expect(campos().descricao.value).toBe("Primeiro texto transcrito.");
+
+    await usuario.click(botaoAudio("Gravar novamente"));
+    await ambiente.microfone.pedidos[1]?.resolver(criarStreamFalso());
+    const segundo = GravadorFalso.instancias[1] as GravadorFalso;
+    segundo.emitirDados(4);
+    await usuario.click(botaoAudio("Parar gravação"));
+    segundo.emitirParada();
+    await act(async () => undefined);
+
+    expect(campos().descricao.value).toBe("Primeiro texto transcrito.");
+    expect(chamadasPara("/api/v1/transcricoes")).toBe(2);
+    expect(chamadasPara("/api/v1/ocorrencias")).toBe(0);
+  });
+
+  it("cancelar a transcrição automática não registra a ocorrência nem altera os campos", async () => {
+    ambiente = prepararAmbienteDeAudio();
+    const usuario = userEvent.setup();
+    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
+    render(<RegistrarOcorrenciaForm />);
+    await preencherFormulario(usuario);
+    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
+    const gravador = GravadorFalso.instancias[0] as GravadorFalso;
+    gravador.emitirDados(4);
+    await usuario.click(botaoAudio("Parar gravação"));
+    gravador.emitirParada();
+
+    await usuario.click(botaoAudio("Cancelar transcrição"));
+    await act(async () => undefined);
+
+    expect(chamadasPara("/api/v1/transcricoes")).toBe(1);
+    expect(chamadasPara("/api/v1/ocorrencias")).toBe(0);
+    expect(valoresDosCampos()).toEqual([DESCRICAO, TELEFONE, ENDERECO]);
   });
 });

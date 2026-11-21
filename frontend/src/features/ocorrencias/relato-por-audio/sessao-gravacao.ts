@@ -93,6 +93,11 @@ export function iniciarSessaoGravacao({
     }
   }
 
+  function fontesDeAudioEncerradas(): boolean {
+    const faixas = stream.getAudioTracks();
+    return faixas.length > 0 && faixas.every((faixa) => faixa.readyState === "ended");
+  }
+
   function concluir(resultado: ResultadoSessao): void {
     if (encerrada) {
       return;
@@ -109,6 +114,9 @@ export function iniciarSessaoGravacao({
   function montarResultado(): ResultadoSessao {
     if (falha !== undefined) {
       return { tipo: "erro", motivo: falha };
+    }
+    if (fontesDeAudioEncerradas()) {
+      return { tipo: "erro", motivo: "gravador" };
     }
     if (bytesAcumulados === 0) {
       return { tipo: "erro", motivo: "vazio" };
@@ -129,7 +137,12 @@ export function iniciarSessaoGravacao({
     }
     iniciarParada();
     if (gravador.state === "inactive") {
-      concluir(montarResultado());
+      concluirComFalha("gravador");
+      return;
+    }
+    if (fontesDeAudioEncerradas()) {
+      interromperGravador();
+      concluirComFalha("gravador");
       return;
     }
     if (!interromperGravador()) {
@@ -176,7 +189,7 @@ export function iniciarSessaoGravacao({
     }
     blocos.push(evento.data);
   };
-  gravador.onstop = () => concluir(montarResultado());
+  gravador.onstop = () => concluir(parando ? montarResultado() : { tipo: "erro", motivo: "gravador" });
   gravador.onerror = () => {
     interromperGravador();
     concluirComFalha("gravador");

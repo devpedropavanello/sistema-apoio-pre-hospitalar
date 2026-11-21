@@ -135,8 +135,7 @@ async function gravarAudioPronto(usuario: Usuario, bytes = Uint8Array.of(1, 2, 3
   return gravacao;
 }
 
-async function transcreverAteConcluir(usuario: Usuario): Promise<void> {
-  await usuario.click(botaoAudio("Transcrever áudio"));
+async function transcreverAteConcluir(): Promise<void> {
   const pedido = transcricoes[transcricoes.length - 1] as PedidoDeTranscricao;
   await pedido.responder(json(200, { texto: TEXTO_TRANSCRITO }));
 }
@@ -205,7 +204,8 @@ describe("RegistrarOcorrenciaForm — isolamento do relato por áudio após o re
     expect(ambiente.urls.ativas.size).toBe(0);
     expectarTodasAsFaixasEncerradas(stream);
     expectarComponenteDeAudioInicial();
-    expect(chamadasPara(ROTA_TRANSCRICAO)).toBe(0);
+    expect(chamadasPara(ROTA_TRANSCRICAO)).toBe(1);
+    expect(transcricoes[0]?.signal.aborted).toBe(true);
     expect(chamadasPara(ROTA_REGISTRO)).toBe(1);
   });
 
@@ -220,10 +220,10 @@ describe("RegistrarOcorrenciaForm — isolamento do relato por áudio após o re
     await gravarAudioPronto(usuario, Uint8Array.of(4, 5));
     expect(ambiente.urls.criadas).toHaveLength(2);
     expect(ambiente.urls.ativas.size).toBe(1);
-    await usuario.click(botaoAudio("Transcrever áudio"));
 
-    expect(transcricoes).toHaveLength(1);
-    expect(Array.from(await lerBytes(transcricoes[0]?.corpo as Blob))).toEqual([4, 5]);
+    expect(transcricoes).toHaveLength(2);
+    expect(Array.from(await lerBytes(transcricoes[1]?.corpo as Blob))).toEqual([4, 5]);
+    expect(transcricoes[1]?.signal.aborted).toBe(false);
   });
 
   it("encerra uma gravação ativa: faixas interrompidas, gravador parado e eventos tardios ignorados", async () => {
@@ -288,7 +288,6 @@ describe("RegistrarOcorrenciaForm — isolamento do relato por áudio após o re
     render(<RegistrarOcorrenciaForm />);
     await preencherFormulario(usuario);
     await gravarAudioPronto(usuario);
-    await usuario.click(botaoAudio("Transcrever áudio"));
     const pedido = transcricoes[0] as PedidoDeTranscricao;
     expect(pedido.signal.aborted).toBe(false);
     expect(grupoAudio().textContent).toMatch(/transcrevendo/i);
@@ -313,7 +312,6 @@ describe("RegistrarOcorrenciaForm — isolamento do relato por áudio após o re
     render(<RegistrarOcorrenciaForm />);
     await preencherFormulario(usuario);
     await gravarAudioPronto(usuario);
-    await usuario.click(botaoAudio("Transcrever áudio"));
     const pedido = transcricoes[0] as PedidoDeTranscricao;
 
     await registrarEEsperarSucesso(usuario);
@@ -331,7 +329,7 @@ describe("RegistrarOcorrenciaForm — isolamento do relato por áudio após o re
     render(<RegistrarOcorrenciaForm />);
     await preencherFormulario(usuario);
     await gravarAudioPronto(usuario);
-    await transcreverAteConcluir(usuario);
+    await transcreverAteConcluir();
     expect(grupoAudio().textContent).toMatch(/transcrição concluída/i);
     expect(playerDoAudio()).not.toBeNull();
 
@@ -351,7 +349,6 @@ describe("RegistrarOcorrenciaForm — isolamento do relato por áudio após o re
     render(<RegistrarOcorrenciaForm />);
     await preencherFormulario(usuario);
     await gravarAudioPronto(usuario);
-    await usuario.click(botaoAudio("Transcrever áudio"));
     await (transcricoes[0] as PedidoDeTranscricao).responder(json(503, { codigo: "SERVICO_NAO_CONFIGURADO" }));
     expect(botaoAudio(/tentar transcrever novamente/i)).toBeTruthy();
     expect(playerDoAudio()).not.toBeNull();
@@ -410,7 +407,7 @@ describe("RegistrarOcorrenciaForm — isolamento do relato por áudio após o re
     render(<RegistrarOcorrenciaForm />);
     await preencherFormulario(usuario);
     await gravarAudioPronto(usuario);
-    await transcreverAteConcluir(usuario);
+    await transcreverAteConcluir();
     await registrarEEsperarSucesso(usuario);
 
     const rotas = new Set(fetchMock.mock.calls.map(([url]) => String(url)));
@@ -456,7 +453,7 @@ describe("RegistrarOcorrenciaForm — o trabalho de áudio é preservado quando 
     },
   ];
 
-  it.each(falhas)("preserva o áudio pronto após $nome", async ({ resposta, mensagem }) => {
+  it.each(falhas)("preserva o áudio e a transcrição em andamento após $nome", async ({ resposta, mensagem }) => {
     registro = resposta;
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);
@@ -469,10 +466,8 @@ describe("RegistrarOcorrenciaForm — o trabalho de áudio é preservado quando 
 
     expect(playerDoAudio()?.getAttribute("src")).toBe(urlAntes);
     expect(ambiente.urls.ativas.size).toBe(1);
-    expect(botaoAudio("Transcrever áudio")).toBeTruthy();
+    expect(botaoAudio("Cancelar transcrição")).toBeTruthy();
     expect(chamadasPara(ROTA_REGISTRO)).toBe(1);
-
-    await usuario.click(botaoAudio("Transcrever áudio"));
     expect(transcricoes).toHaveLength(1);
     expect(transcricoes[0]?.signal.aborted).toBe(false);
   });
@@ -502,7 +497,6 @@ describe("RegistrarOcorrenciaForm — o trabalho de áudio é preservado quando 
     render(<RegistrarOcorrenciaForm />);
     await preencherFormulario(usuario);
     await gravarAudioPronto(usuario);
-    await usuario.click(botaoAudio("Transcrever áudio"));
     const pedido = transcricoes[0] as PedidoDeTranscricao;
 
     await usuario.click(botaoRegistrar());
@@ -514,7 +508,7 @@ describe("RegistrarOcorrenciaForm — o trabalho de áudio é preservado quando 
     expect(playerDoAudio()).not.toBeNull();
   });
 
-  it("preserva o áudio pronto quando o tempo limite do registro se esgota", async () => {
+  it("preserva o áudio e a transcrição em andamento quando o tempo limite do registro se esgota", async () => {
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);
     await preencherFormulario(usuario);
@@ -540,7 +534,7 @@ describe("RegistrarOcorrenciaForm — o trabalho de áudio é preservado quando 
     await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/não foi possível confirmar/i));
     expect(playerDoAudio()).not.toBeNull();
     expect(ambiente.urls.ativas.size).toBe(1);
-    expect(botaoAudio("Transcrever áudio")).toBeTruthy();
+    expect(botaoAudio("Cancelar transcrição")).toBeTruthy();
   });
 
   it("não descarta o áudio quando a validação local recusa o envio", async () => {
@@ -554,13 +548,15 @@ describe("RegistrarOcorrenciaForm — o trabalho de áudio é preservado quando 
     expect(chamadasPara(ROTA_REGISTRO)).toBe(0);
     expect(playerDoAudio()).not.toBeNull();
     expect(ambiente.urls.ativas.size).toBe(1);
-    expect(botaoAudio("Transcrever áudio")).toBeTruthy();
+    expect(botaoAudio("Cancelar transcrição")).toBeTruthy();
+    expect(transcricoes[0]?.signal.aborted).toBe(false);
   });
 
   it("preserva o cancelamento explícito: descartar a gravação continua dependendo apenas do cidadão", async () => {
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);
     await gravarAudioPronto(usuario);
+    await usuario.click(botaoAudio("Cancelar transcrição"));
 
     await usuario.click(botaoAudio("Descartar gravação"));
 

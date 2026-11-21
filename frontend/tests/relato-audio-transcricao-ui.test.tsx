@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RelatoPorAudio } from "../src/features/ocorrencias/relato-por-audio/relato-por-audio";
@@ -91,11 +92,18 @@ async function chegarAoAudioPronto(
   ativo.emitirDados(bytes);
   await usuario.click(botao("Parar gravação"));
   ativo.emitirParada();
+  await usuario.click(botao("Cancelar transcrição"));
+  envios.length = 0;
+  fetchMock.mockClear();
 }
 
 async function transcreverComResposta(usuario: ReturnType<typeof userEvent.setup>, resposta: Response): Promise<void> {
-  await chegarAoAudioPronto(usuario);
-  await usuario.click(botao("Transcrever áudio"));
+  await usuario.click(botao("Gravar relato por áudio"));
+  await ambiente.microfone.pedidos.at(-1)?.resolver(criarStreamFalso());
+  const ativo = GravadorFalso.instancias.at(-1) as GravadorFalso;
+  ativo.emitirDados(Uint8Array.of(10, 20, 30));
+  await usuario.click(botao("Parar gravação"));
+  ativo.emitirParada();
   await envio().responder(resposta);
 }
 
@@ -117,15 +125,289 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("RelatoPorAudio — envio ao BFF", () => {
-  it("não envia nada ao concluir a gravação: o envio depende de ação explícita", async () => {
+async function comecarGravacao(usuario: ReturnType<typeof userEvent.setup>): Promise<GravadorFalso> {
+  await usuario.click(botao("Gravar relato por áudio"));
+  await ambiente.microfone.pedidos.at(-1)?.resolver(criarStreamFalso());
+  return GravadorFalso.instancias.at(-1) as GravadorFalso;
+}
+
+describe("RelatoPorAudio — início automático da transcrição", () => {
+  it("não envia nada ao iniciar a gravação, receber blocos ou clicar em parar; envia uma vez depois do último bloco e do stop", async () => {
     const usuario = userEvent.setup();
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    const ativo = await comecarGravacao(usuario);
+    expect(fetchMock).not.toHaveBeenCalled();
 
-    await chegarAoAudioPronto(usuario);
+    ativo.emitirDados(Uint8Array.of(1, 2));
+    ativo.emitirDados(Uint8Array.of(3));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await usuario.click(botao("Parar gravação"));
+    expect(status()).toMatch(/finalizando/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    ativo.finalizarComDados(Uint8Array.of(4, 5));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe("/api/v1/transcricoes");
+    expect(init?.headers).toEqual({ "Content-Type": WEBM });
+    expect(init?.credentials).toBe("omit");
+    expect(init?.cache).toBe("no-store");
+    expect(init?.redirect).toBe("error");
+    expect(Array.from(await lerBytes(init?.body as Blob))).toEqual([1, 2, 3, 4, 5]);
+    expect(status()).toMatch(/gravação concluída\. transcrevendo o áudio/i);
+    expect(grupo().getAttribute("aria-busy")).toBe("true");
+    expect(talvezBotao("Transcrever áudio")).toBeNull();
+    expect(document.activeElement).toBe(botao("Cancelar transcrição"));
+    expect(ambiente.urls.ativas.size).toBe(1);
+  });
+
+  it("não repete o envio com renderizações adicionais nem com eventos duplicados do gravador", async () => {
+    const usuario = userEvent.setup();
+    const { rerender } = render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    const ativo = await comecarGravacao(usuario);
+    ativo.emitirDados(5);
+    await usuario.dblClick(botao("Parar gravação"));
+    ativo.emitirParada();
+    ativo.emitirParada();
+    ativo.emitirDados(5);
+
+    rerender(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} descricaoAtual="digitado depois" />);
+    await act(async () => undefined);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(ativo.chamadasDeStop).toBe(1);
+  });
+
+  it("envia exatamente uma vez em StrictMode", async () => {
+    const usuario = userEvent.setup();
+    render(
+      <StrictMode>
+        <RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />
+      </StrictMode>,
+    );
+    const ativo = await comecarGravacao(usuario);
+    ativo.emitirDados(5);
+    await usuario.click(botao("Parar gravação"));
+    ativo.emitirParada();
+    await act(async () => undefined);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(status()).toMatch(/transcrevendo/i);
+  });
+
+  it("inicia a transcrição quando a gravação termina pelo limite de 60 s", async () => {
+    vi.useFakeTimers();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    fireEvent.click(botao("Gravar relato por áudio"));
+    await ambiente.microfone.pedidos.at(-1)?.resolver(criarStreamFalso());
+    const ativo = gravador();
+    ativo.emitirDados(Uint8Array.of(7, 7));
+
+    await act(async () => {
+      vi.advanceTimersByTime(59_900);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(ativo.chamadasDeStop).toBe(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    ativo.finalizarComDados(Uint8Array.of(8));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0] ?? [];
+    expect(Array.from(await lerBytes(init?.body as Blob))).toEqual([7, 7, 8]);
+  });
+
+  it("não envia áudio quando o gravador para sozinho, informa a interrupção e libera o microfone", async () => {
+    const usuario = userEvent.setup();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    const ativo = await comecarGravacao(usuario);
+    ativo.emitirDados(Uint8Array.of(1, 2, 3));
+
+    ativo.state = "inactive";
+    ativo.emitirParada();
+    await act(async () => undefined);
 
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(status()).toMatch(/gravação falhou e foi descartada/i);
+    expect(grupo().querySelector("audio")).toBeNull();
+    expect(ambiente.urls.criadas).toHaveLength(0);
+    expect(botao("Gravar relato por áudio")).toBeTruthy();
+    expect(ativo.stream.faixas.every((faixa) => faixa.readyState === "ended")).toBe(true);
+  });
+
+  it("não envia áudio quando o gravador já está inativo no clique em parar", async () => {
+    const usuario = userEvent.setup();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    const ativo = await comecarGravacao(usuario);
+    ativo.emitirDados(Uint8Array.of(1, 2, 3));
+    ativo.state = "inactive";
+
+    await usuario.click(botao("Parar gravação"));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(status()).toMatch(/gravação falhou e foi descartada/i);
+    expect(grupo().querySelector("audio")).toBeNull();
+  });
+
+  it("clique em parar com a faixa do microfone encerrada e o gravador ainda ativo não envia áudio", async () => {
+    const usuario = userEvent.setup();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    const ativo = await comecarGravacao(usuario);
+    ativo.emitirDados(Uint8Array.of(1, 2, 3));
+    for (const faixa of ativo.stream.faixas) faixa.readyState = "ended";
+    expect(ativo.state).toBe("recording");
+
+    await usuario.click(botao("Parar gravação"));
+    ativo.finalizarComDados(Uint8Array.of(4));
+    await act(async () => undefined);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(status()).toMatch(/gravação falhou e foi descartada/i);
+    expect(grupo().querySelector("audio")).toBeNull();
+    expect(ambiente.urls.criadas).toHaveLength(0);
+    expect(botao("Gravar relato por áudio")).toBeTruthy();
+  });
+
+  it("limite de 60 s com a faixa do microfone encerrada e o gravador ainda ativo não envia áudio", async () => {
+    vi.useFakeTimers();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    fireEvent.click(botao("Gravar relato por áudio"));
+    await ambiente.microfone.pedidos.at(-1)?.resolver(criarStreamFalso());
+    const ativo = gravador();
+    ativo.emitirDados(Uint8Array.of(7, 7));
+    for (const faixa of ativo.stream.faixas) faixa.readyState = "ended";
+
+    await act(async () => {
+      vi.advanceTimersByTime(60_300);
+    });
+    ativo.finalizarComDados(Uint8Array.of(8));
+    await act(async () => undefined);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(status()).toMatch(/gravação falhou e foi descartada/i);
+    expect(grupo().querySelector("audio")).toBeNull();
+    expect(ambiente.urls.criadas).toHaveLength(0);
+  });
+
+  it("cancelar a gravação durante a finalização não envia o áudio nem o último bloco", async () => {
+    const usuario = userEvent.setup();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    const ativo = await comecarGravacao(usuario);
+    ativo.emitirDados(5);
+    await usuario.click(botao("Parar gravação"));
+
+    await usuario.click(botao("Cancelar gravação"));
+    ativo.finalizarComDados(5);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(botao("Gravar relato por áudio")).toBeTruthy();
+  });
+
+  it("cancelar a transcrição automática não a reinicia; a retomada é somente manual", async () => {
+    const usuario = userEvent.setup();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    const ativo = await comecarGravacao(usuario);
+    ativo.emitirDados(5);
+    await usuario.click(botao("Parar gravação"));
+    ativo.emitirParada();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await usuario.click(botao("Cancelar transcrição"));
+    await act(async () => undefined);
+    await new Promise((resolver) => setTimeout(resolver, 30));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(envio().init.signal?.aborted).toBe(true);
+    expect(status()).toMatch(/cancelada neste dispositivo/i);
     expect(botao("Transcrever áudio").disabled).toBe(false);
+
+    await usuario.click(botao("Transcrever áudio"));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(envio(1).init.body).toBe(envio(0).init.body);
+  });
+
+  it("falha da transcrição automática preserva o áudio e não a repete sozinha", async () => {
+    const usuario = userEvent.setup();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    const ativo = await comecarGravacao(usuario);
+    ativo.emitirDados(5);
+    await usuario.click(botao("Parar gravação"));
+    ativo.emitirParada();
+
+    await envio().responder(json(503, { codigo: "TRANSCRICAO_INDISPONIVEL" }));
+    await new Promise((resolver) => setTimeout(resolver, 30));
+
+    expect(status()).toMatch(/indisponível ou não está habilitado/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(grupo().querySelector("audio")).not.toBeNull();
+    expect(botao("Tentar transcrever novamente")).toBeTruthy();
+  });
+
+  it.each([
+    ["sucesso tardio (HTTP 200)", () => json(200, { texto: "texto A tardio" }), /tardio/i],
+    ["erro tardio (HTTP 503)", () => json(503, { codigo: "TRANSCRICAO_INDISPONIVEL" }), /indisponível/i],
+  ])("a resposta de A com %s, recebida depois de B editada, não altera a revisão de B", async (_nome, respostaDeA, proibido) => {
+    honrarAbort = false;
+    const aoAplicar = vi.fn(PROPRIEDADES_DO_RELATO.aoAplicar);
+    const usuario = userEvent.setup();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} aoAplicar={aoAplicar} descricaoAtual="descrição do cidadão" />);
+    const gravadorA = await comecarGravacao(usuario);
+    gravadorA.emitirDados(Uint8Array.of(1));
+    await usuario.click(botao("Parar gravação"));
+    gravadorA.emitirParada();
+    await usuario.click(botao("Cancelar transcrição"));
+    expect(envio(0).init.signal?.aborted).toBe(true);
+
+    await usuario.click(botao("Gravar novamente"));
+    await ambiente.microfone.pedidos.at(-1)?.resolver(criarStreamFalso());
+    const gravadorB = gravador(1);
+    gravadorB.emitirDados(Uint8Array.of(2));
+    await usuario.click(botao("Parar gravação"));
+    gravadorB.emitirParada();
+    expect(envios).toHaveLength(2);
+    await envio(1).responder(json(200, { texto: "texto B" }));
+    const revisao = within(grupo()).getByLabelText(/texto transcrito/i) as HTMLTextAreaElement;
+    await usuario.clear(revisao);
+    await usuario.type(revisao, "texto B editado");
+    const urlDeB = grupo().querySelector("audio")?.getAttribute("src");
+    const statusAntes = status();
+
+    await envio(0).responder(respostaDeA());
+    await act(async () => undefined);
+
+    expect((within(grupo()).getByLabelText(/texto transcrito/i) as HTMLTextAreaElement).value).toBe("texto B editado");
+    expect(grupo().textContent).not.toMatch(proibido);
+    expect(grupo().querySelector("audio")?.getAttribute("src")).toBe(urlDeB);
+    expect(ambiente.urls.ativas.has(urlDeB ?? "")).toBe(true);
+    expect(status()).toBe(statusAntes);
+    expect(status()).toMatch(/transcrição concluída/i);
+    expect(status()).not.toMatch(/indisponível/i);
+    expect(aoAplicar).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("RelatoPorAudio — envio ao BFF", () => {
+  it("oferece a transcrição manual do mesmo áudio somente depois de cancelar a transcrição automática", async () => {
+    const usuario = userEvent.setup();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    const ativo = await comecarGravacao(usuario);
+    ativo.emitirDados(5);
+    await usuario.click(botao("Parar gravação"));
+    ativo.emitirParada();
+    expect(talvezBotao("Transcrever áudio")).toBeNull();
+
+    await usuario.click(botao("Cancelar transcrição"));
+
+    expect(botao("Transcrever áudio").disabled).toBe(false);
+    expect(status()).toMatch(/solicite a transcrição novamente/i);
   });
 
   it("envia os bytes originais do Blob com o Content-Type gravado e indica andamento com opção de cancelar", async () => {
@@ -181,10 +463,8 @@ describe("RelatoPorAudio — envio ao BFF", () => {
     gravador().emitirDados(5);
     act(() => result.current.parar());
     gravador().emitirParada();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
-      void result.current.transcrever();
-    });
     await envio().responder(json(200, { texto: "  linha 1\nlinha 2  " }));
 
     expect(result.current.estado).toMatchObject({ situacao: "transcrito", texto: "  linha 1\nlinha 2  " });
@@ -201,9 +481,6 @@ describe("RelatoPorAudio — envio ao BFF", () => {
     gravador().emitirDados(5);
     act(() => result.current.parar());
     gravador().emitirParada();
-    await act(async () => {
-      void result.current.transcrever();
-    });
     await envio().responder(json(200, { texto: "antigo" }));
 
     await act(async () => {
@@ -459,7 +736,10 @@ describe("RelatoPorAudio — erros do BFF", () => {
     gravador().emitirDados(5);
     act(() => result.current.parar());
     gravador().emitirParada();
+    expect(result.current.estado.situacao).toBe("transcrevendo");
+    act(() => result.current.cancelarTranscricao());
     expect(result.current.estado.situacao).toBe("audio-pronto");
+    fetchMock.mockClear();
 
     await act(async () => {
       void result.current.transcrever();

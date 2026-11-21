@@ -21,6 +21,7 @@ import { PROPRIEDADES_DO_RELATO } from "./helpers/propriedades-relato";
 const WEBM = "audio/webm;codecs=opus";
 const LIMITE_BYTES = 2_097_152;
 
+const fetchMock = vi.fn<typeof fetch>();
 let ambiente: AmbienteDeAudio;
 let erroDoConsole: ReturnType<typeof vi.spyOn>;
 
@@ -77,7 +78,14 @@ async function gravarEPararComAudio(
   return stream;
 }
 
+async function cancelarTranscricaoAutomatica(usuario: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await usuario.click(botao("Cancelar transcrição"));
+}
+
 beforeEach(() => {
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
+  vi.stubGlobal("fetch", fetchMock);
   ambiente = prepararAmbienteDeAudio(WEBM);
   erroDoConsole = vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
@@ -91,6 +99,19 @@ afterEach(() => {
 });
 
 describe("RelatoPorAudio — disponibilidade", () => {
+  it("informa antes da gravação o envio automático, o limite de 60 s, o cancelamento e a revisão obrigatória", () => {
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+
+    const aviso = grupo().querySelector("p")?.textContent ?? "";
+
+    expect(aviso).toMatch(/ao finalizar a gravação.*enviado automaticamente ao serviço de transcrição/i);
+    expect(aviso).toMatch(/limite de 60 segundos/i);
+    expect(aviso).toMatch(/cancelar a gravação descarta a captura e nada é enviado/i);
+    expect(aviso).toMatch(/preencher a descrição manualmente/i);
+    expect(aviso).toMatch(/precisa ser revisada por você/i);
+    expect(aviso).not.toMatch(/só é enviada/i);
+  });
+
   it("é opcional: apresenta apenas a ação de gravar e não pede o microfone ao renderizar", () => {
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
@@ -241,7 +262,7 @@ describe("RelatoPorAudio — gravação", () => {
     expect(regiaoDeStatus().textContent).toBe(antes);
   });
 
-  it("parar finaliza, preserva o último bloco, libera o microfone e prepara a reprodução", async () => {
+  it("parar finaliza, preserva o último bloco, libera o microfone, prepara a reprodução e inicia a transcrição", async () => {
     const usuario = userEvent.setup();
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     const stream = await comecarAGravar(usuario);
@@ -253,6 +274,7 @@ describe("RelatoPorAudio — gravação", () => {
     expect(regiaoDeStatus().textContent).toMatch(/finalizando/i);
     expect(player()).toBeNull();
     expect(ambiente.urls.criadas).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
 
     gravador().finalizarComDados(Uint8Array.of(3, 4));
 
@@ -261,8 +283,9 @@ describe("RelatoPorAudio — gravação", () => {
     const criada = ambiente.urls.criadas[0];
     expect(Array.from(await lerBytes(criada?.blob as Blob))).toEqual([1, 2, 3, 4]);
     expect(player()?.getAttribute("src")).toBe(criada?.url);
-    expect(regiaoDeStatus().textContent).toMatch(/gravação pronta/i);
-    expect(document.activeElement).toBe(botao("Transcrever áudio"));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(regiaoDeStatus().textContent).toMatch(/gravação concluída\. transcrevendo o áudio/i);
+    expect(document.activeElement).toBe(botao("Cancelar transcrição"));
   });
 
   it.each([
@@ -312,7 +335,9 @@ describe("RelatoPorAudio — gravação", () => {
     await gravarEPararComAudio(usuario, LIMITE_BYTES);
 
     expect(ambiente.urls.criadas[0]?.blob.size).toBe(LIMITE_BYTES);
-    expect(botao("Transcrever áudio")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((fetchMock.mock.calls[0]?.[1]?.body as Blob).size).toBe(LIMITE_BYTES);
+    expect(botao("Cancelar transcrição")).toBeTruthy();
   });
 
   it("interrompe e descarta áudio acima de 2 MiB, liberando o microfone", async () => {
@@ -328,6 +353,7 @@ describe("RelatoPorAudio — gravação", () => {
     expect(regiaoDeStatus().textContent).toMatch(/passou do tamanho máximo de 2 MiB/i);
     expect(faixasEncerradas(stream)).toBe(true);
     expect(ambiente.urls.criadas).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(botao("Gravar relato por áudio")).toBeTruthy();
   });
 
@@ -477,6 +503,7 @@ describe("RelatoPorAudio — reprodução e descarte", () => {
     const usuario = userEvent.setup();
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await gravarEPararComAudio(usuario);
+    await cancelarTranscricaoAutomatica(usuario);
 
     await usuario.click(botao("Descartar gravação"));
 
@@ -490,6 +517,7 @@ describe("RelatoPorAudio — reprodução e descarte", () => {
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     const primeiro = await gravarEPararComAudio(usuario, Uint8Array.of(1));
     const urlAnterior = ambiente.urls.criadas[0]?.url;
+    await cancelarTranscricaoAutomatica(usuario);
 
     await usuario.click(botao("Gravar novamente"));
     expect(ambiente.urls.ativas.has(urlAnterior as string)).toBe(false);
@@ -537,7 +565,8 @@ describe("RelatoPorAudio — StrictMode", () => {
     );
 
     const stream = await gravarEPararComAudio(usuario);
-    expect(botao("Transcrever áudio")).toBeTruthy();
+    expect(botao("Cancelar transcrição")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(ambiente.urls.ativas.size).toBe(1);
 
     unmount();

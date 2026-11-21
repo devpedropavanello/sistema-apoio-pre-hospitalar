@@ -30,11 +30,11 @@ function textoDeStatus(estado: EstadoRelato): string {
     case "finalizando":
       return "Finalizando a gravação…";
     case "audio-pronto": {
-      const base = `Gravação pronta (cerca de ${estado.audio.duracaoSegundos} s). Ouça se quiser e solicite a transcrição.`;
+      const base = `Gravação pronta (cerca de ${estado.audio.duracaoSegundos} s). Ouça se quiser e solicite a transcrição novamente.`;
       return estado.aviso === undefined ? base : `${estado.aviso} ${base}`;
     }
     case "transcrevendo":
-      return "Transcrevendo o áudio… Isso pode levar até cerca de 30 segundos.";
+      return "Gravação concluída. Transcrevendo o áudio… Isso pode levar até cerca de 30 segundos.";
     case "transcrito":
       return "Transcrição concluída. Revise e corrija o texto abaixo. Nada foi alterado na descrição até que você escolha usar o texto.";
     case "erro":
@@ -89,9 +89,11 @@ export function RelatoPorAudio({ descricaoAtual, aoAplicar, aplicacaoBloqueada }
       <legend>Relato por áudio (opcional)</legend>
       <p className={estilos.dica}>
         Grave um relato de até {SEGUNDOS_LIMITE} segundos para obter um texto de apoio. O navegador pedirá acesso ao
-        microfone somente depois que você acionar o botão. A gravação não é guardada no navegador e só é enviada ao
-        serviço de transcrição quando você solicitar. A descrição não é alterada automaticamente, a transcrição pode
-        conter erros e não é diagnóstico. Em caso de urgência, ligue 192.
+        microfone somente depois que você acionar o botão. Ao finalizar a gravação, inclusive quando ela terminar sozinha
+        no limite de {SEGUNDOS_LIMITE} segundos, o áudio é enviado automaticamente ao serviço de transcrição. Cancelar a
+        gravação descarta a captura e nada é enviado. A gravação não é guardada no navegador. Você pode preencher a
+        descrição manualmente a qualquer momento. A descrição não é alterada automaticamente, a transcrição pode conter
+        erros, precisa ser revisada por você e não é diagnóstico. Em caso de urgência, ligue 192.
       </p>
 
       {gravando ? (
