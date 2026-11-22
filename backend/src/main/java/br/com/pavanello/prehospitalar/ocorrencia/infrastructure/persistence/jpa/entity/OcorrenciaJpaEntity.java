@@ -1,5 +1,7 @@
 package br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.entity;
 
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemCoordenadas;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemEndereco;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.StatusOcorrencia;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -85,6 +87,23 @@ public class OcorrenciaJpaEntity implements Persistable<UUID> {
     @Column(name = "avaliador_papel", updatable = false, columnDefinition = "TEXT")
     private String avaliadorPapel;
 
+    @Column(name = "precisao_metros", updatable = false)
+    private Double precisaoMetros;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "origem_coordenadas", updatable = false, length = 16)
+    private OrigemCoordenadas origemCoordenadas;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "origem_endereco", updatable = false, length = 24)
+    private OrigemEndereco origemEndereco;
+
+    @Column(name = "endereco_confirmado", updatable = false)
+    private Boolean enderecoConfirmado;
+
+    @Column(name = "dispositivo_no_local", updatable = false)
+    private Boolean dispositivoNoLocal;
+
     @Transient
     private boolean novo = true;
 
@@ -132,6 +151,35 @@ public class OcorrenciaJpaEntity implements Persistable<UUID> {
         this.avaliadorIssuer = avaliadorIssuer;
         this.avaliadorSubject = avaliadorSubject;
         this.avaliadorPapel = avaliadorPapel;
+    }
+
+    public OcorrenciaJpaEntity(
+            UUID id,
+            String descricao,
+            String telefoneContato,
+            Double latitude,
+            Double longitude,
+            String enderecoInformado,
+            StatusOcorrencia status,
+            Instant registradaEm,
+            String avaliacaoObservacoes,
+            Instant avaliadaEm,
+            String avaliadorIssuer,
+            String avaliadorSubject,
+            String avaliadorPapel,
+            Double precisaoMetros,
+            OrigemCoordenadas origemCoordenadas,
+            OrigemEndereco origemEndereco,
+            Boolean enderecoConfirmado,
+            Boolean dispositivoNoLocal
+    ) {
+        this(id, descricao, telefoneContato, latitude, longitude, enderecoInformado, status, registradaEm,
+                avaliacaoObservacoes, avaliadaEm, avaliadorIssuer, avaliadorSubject, avaliadorPapel);
+        this.precisaoMetros = precisaoMetros;
+        this.origemCoordenadas = origemCoordenadas;
+        this.origemEndereco = origemEndereco;
+        this.enderecoConfirmado = enderecoConfirmado;
+        this.dispositivoNoLocal = dispositivoNoLocal;
     }
 
     @PostPersist
@@ -196,5 +244,25 @@ public class OcorrenciaJpaEntity implements Persistable<UUID> {
 
     public String getAvaliadorPapel() {
         return avaliadorPapel;
+    }
+
+    public Double getPrecisaoMetros() {
+        return precisaoMetros;
+    }
+
+    public OrigemCoordenadas getOrigemCoordenadas() {
+        return origemCoordenadas;
+    }
+
+    public OrigemEndereco getOrigemEndereco() {
+        return origemEndereco;
+    }
+
+    public Boolean getEnderecoConfirmado() {
+        return enderecoConfirmado;
+    }
+
+    public Boolean getDispositivoNoLocal() {
+        return dispositivoNoLocal;
     }
 }

@@ -152,14 +152,14 @@ class OcorrenciaMigrationV2IntegrationTest {
 
             assertEquals(1, resultadoV1.migrationsExecuted);
             assertEquals("1", somenteV1.info().current().getVersion().getVersion());
-            assertPendentes(flywayComAlvo(container, "latest"), List.of("2"));
+            assertPendentes(flywayComAlvo(container, "2"), List.of("2"));
 
             EstadoDoBanco antes = capturarEstado(container);
             assertEquals(COLUNAS_V1, antes.colunas());
             assertEquals(List.of(), antes.dados());
             assertEquals(1, antes.historico().size());
 
-            Flyway completo = flywayComAlvo(container, "latest");
+            Flyway completo = flywayComAlvo(container, "2");
             MigrateResult resultadoV2 = completo.migrate();
 
             assertEquals(1, resultadoV2.migrationsExecuted);
@@ -189,7 +189,7 @@ class OcorrenciaMigrationV2IntegrationTest {
                     antes.dados().stream().map(linha -> linha.subList(0, 3)).toList()
             );
 
-            Flyway completo = flywayComAlvo(container, "latest");
+            Flyway completo = flywayComAlvo(container, "2");
             assertEquals(1, completo.migrate().migrationsExecuted);
 
             EstadoDoBanco depois = capturarEstado(container);
@@ -295,7 +295,7 @@ class OcorrenciaMigrationV2IntegrationTest {
 
     private static void assertReaplicacaoSemAlteracoes(PostgreSQLContainer container, EstadoDoBanco esperado)
             throws SQLException {
-        Flyway novamente = flywayComAlvo(container, "latest");
+        Flyway novamente = flywayComAlvo(container, "2");
         MigrateResult resultado = novamente.migrate();
 
         assertEquals(0, resultado.migrationsExecuted);

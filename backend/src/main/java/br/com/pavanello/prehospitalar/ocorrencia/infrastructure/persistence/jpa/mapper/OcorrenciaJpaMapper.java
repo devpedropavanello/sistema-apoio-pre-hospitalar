@@ -108,7 +108,17 @@ public final class OcorrenciaJpaMapper {
                 localizacao.longitude().orElse(null),
                 localizacao.enderecoInformado().orElse(null),
                 ocorrenciaValidada.status(),
-                ocorrenciaValidada.registradaEm()
+                ocorrenciaValidada.registradaEm(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                localizacao.precisaoMetros().orElse(null),
+                localizacao.origemCoordenadas().orElse(null),
+                localizacao.origemEndereco().orElse(null),
+                localizacao.enderecoConfirmado().orElse(null),
+                localizacao.dispositivoNoLocal().orElse(null)
         );
     }
 
@@ -118,7 +128,12 @@ public final class OcorrenciaJpaMapper {
             localizacao = Localizacao.create(
                     entity.getLatitude(),
                     entity.getLongitude(),
-                    entity.getEnderecoInformado()
+                    entity.getEnderecoInformado(),
+                    entity.getPrecisaoMetros(),
+                    entity.getOrigemCoordenadas(),
+                    entity.getOrigemEndereco(),
+                    entity.getEnderecoConfirmado(),
+                    entity.getDispositivoNoLocal()
             );
         } catch (OcorrenciaInvalidaException erro) {
             throw new DadosPersistidosInconsistentesException(entity.getId(), erro);

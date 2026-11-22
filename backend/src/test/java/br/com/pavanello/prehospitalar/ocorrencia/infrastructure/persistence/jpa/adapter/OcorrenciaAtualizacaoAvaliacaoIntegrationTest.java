@@ -7,6 +7,8 @@ import br.com.pavanello.prehospitalar.ocorrencia.domain.model.AvaliacaoOcorrenci
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Localizacao;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Ocorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaId;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemCoordenadas;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemEndereco;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.StatusOcorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.entity.OcorrenciaJpaEntity;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.repository.SpringDataOcorrenciaRepository;
@@ -171,6 +173,28 @@ class OcorrenciaAtualizacaoAvaliacaoIntegrationTest {
         assertEquals(antes.dadosOriginais(), depois.dadosOriginais());
         assertEquals(recebida.descricao(), depois.descricao());
         assertEquals(recebida.registradaEm(), depois.registradaEm());
+    }
+
+    @Test
+    void avaliarOcorrenciaPreservaLocalizacaoEMetadadosPersistidos() throws Exception {
+        Localizacao comMetadados = Localizacao.create(0.0, 0.0, ENDERECO, 0.0, OrigemCoordenadas.DISPOSITIVO,
+                OrigemEndereco.SUGESTAO_CORRIGIDA, false, true);
+        Ocorrencia recebida = Ocorrencia.reconstituir(OcorrenciaId.generate(), DESCRICAO, TELEFONE, comMetadados,
+                StatusOcorrencia.RECEBIDA, REGISTRADA_EM, null);
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> adapter.save(recebida));
+        idsCriados.add(recebida.id().value());
+        Ocorrencia antes = emTransacao(() -> adapter.buscarPorId(recebida.id()).orElseThrow());
+        assertEquals(comMetadados, antes.localizacao());
+
+        Boolean atualizou = emTransacao(() -> adapter.atualizarAvaliacaoSeRecebida(
+                avaliar(recebida, OBSERVACOES, ISSUER, SUBJECT, AVALIADA_EM)));
+
+        assertEquals(Boolean.TRUE, atualizou);
+        Ocorrencia depois = emTransacao(() -> adapter.buscarPorId(recebida.id()).orElseThrow());
+        assertEquals(StatusOcorrencia.AVALIADA, depois.status());
+        assertEquals(comMetadados, depois.localizacao());
+        assertEquals(Boolean.FALSE, depois.localizacao().enderecoConfirmado().orElseThrow());
+        assertEquals(0.0, depois.localizacao().precisaoMetros().orElseThrow());
     }
 
     @Test

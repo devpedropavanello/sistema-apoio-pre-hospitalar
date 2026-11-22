@@ -145,7 +145,7 @@ class OcorrenciaAvaliacaoSchemaIntegrationTest {
     void comprovarBancoDescartavelNaVersaoAtual() {
         TestcontainersConfiguration.verificarContainerDescartavel(container);
         TestcontainersConfiguration.verificarDataSource(container, dataSource);
-        assertEquals("2", flyway.info().current().getVersion().getVersion());
+        assertEquals("3", flyway.info().current().getVersion().getVersion());
     }
 
     @Test

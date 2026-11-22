@@ -8,6 +8,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemCoordenadas;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemEndereco;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.dto.AvaliarOcorrenciaRequest;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.dto.RegistrarOcorrenciaRequest;
 import tools.jackson.core.JsonParser;
@@ -42,8 +44,10 @@ public class OcorrenciaHttpConfiguration {
     }
 
     private static JsonMapper leitorEstritoDe(JsonMapper base) {
-        SimpleModule numerosEstritos = new SimpleModule()
-                .addDeserializer(Double.class, new DoubleSomenteComoNumeroJson());
+        SimpleModule tiposEstritos = new SimpleModule()
+                .addDeserializer(Double.class, new DoubleSomenteComoNumeroJson())
+                .addDeserializer(OrigemCoordenadas.class, new EnumSomenteComoLiteralExato<>(OrigemCoordenadas.class))
+                .addDeserializer(OrigemEndereco.class, new EnumSomenteComoLiteralExato<>(OrigemEndereco.class));
 
         return base.rebuild()
                 .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
@@ -51,7 +55,12 @@ public class OcorrenciaHttpConfiguration {
                         .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
                         .setCoercion(CoercionInputShape.Float, CoercionAction.Fail)
                         .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail))
-                .addModule(numerosEstritos)
+                .withCoercionConfig(LogicalType.Boolean, configuracao -> configuracao
+                        .setCoercion(CoercionInputShape.String, CoercionAction.Fail)
+                        .setCoercion(CoercionInputShape.EmptyString, CoercionAction.Fail)
+                        .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
+                        .setCoercion(CoercionInputShape.Float, CoercionAction.Fail))
+                .addModule(tiposEstritos)
                 .build();
     }
 
@@ -67,6 +76,30 @@ public class OcorrenciaHttpConfiguration {
                 return parser.getDoubleValue();
             }
             return (Double) contexto.handleUnexpectedToken(Double.class, parser);
+        }
+    }
+
+    private static final class EnumSomenteComoLiteralExato<E extends Enum<E>> extends StdDeserializer<E> {
+
+        private final Class<E> tipo;
+
+        EnumSomenteComoLiteralExato(Class<E> tipo) {
+            super(tipo);
+            this.tipo = tipo;
+        }
+
+        @Override
+        public E deserialize(JsonParser parser, DeserializationContext contexto) {
+            if (!parser.hasToken(JsonToken.VALUE_STRING)) {
+                return tipo.cast(contexto.handleUnexpectedToken(tipo, parser));
+            }
+            String literal = parser.getString();
+            for (E constante : tipo.getEnumConstants()) {
+                if (constante.name().equals(literal)) {
+                    return constante;
+                }
+            }
+            return contexto.reportInputMismatch(this, "Valor fora do vocabulário aceito.");
         }
     }
 }

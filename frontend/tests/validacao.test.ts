@@ -190,6 +190,128 @@ describe("campos opcionais de localização ausentes ou nulos (contrato do backe
   });
 });
 
+describe("metadados opcionais de localização (estrutura)", () => {
+  function montar(localizacao: Record<string, unknown>) {
+    return montarPayloadRegistro({ descricao: DESCRICAO, telefoneContato: TELEFONE, localizacao });
+  }
+
+  const COMPLETA = {
+    latitude: -23.5,
+    longitude: -46.6,
+    enderecoInformado: ENDERECO,
+    precisaoMetros: 12.5,
+    origemCoordenadas: "DISPOSITIVO",
+    origemEndereco: "SUGESTAO_CORRIGIDA",
+    enderecoConfirmado: false,
+    dispositivoNoLocal: true,
+  };
+
+  it("aceita e reconstrói os cinco metadados aprovados", () => {
+    const resultado = montar(COMPLETA);
+
+    expect(resultado).toEqual({
+      ok: true,
+      payload: { descricao: DESCRICAO, telefoneContato: TELEFONE, localizacao: COMPLETA },
+    });
+  });
+
+  it("mantém o payload legado sem acrescentar metadados", () => {
+    const resultado = montar({ enderecoInformado: ENDERECO, latitude: 1, longitude: 2 });
+
+    expect(resultado).toEqual({
+      ok: true,
+      payload: {
+        descricao: DESCRICAO,
+        telefoneContato: TELEFONE,
+        localizacao: { enderecoInformado: ENDERECO, latitude: 1, longitude: 2 },
+      },
+    });
+  });
+
+  it("preserva false e zero e descarta nulos como ausentes", () => {
+    const resultado = montar({
+      latitude: 0,
+      longitude: 0,
+      precisaoMetros: 0,
+      origemCoordenadas: "DISPOSITIVO",
+      dispositivoNoLocal: true,
+      enderecoConfirmado: false,
+      origemEndereco: null,
+    });
+
+    expect(resultado.ok && resultado.payload.localizacao).toEqual({
+      latitude: 0,
+      longitude: 0,
+      precisaoMetros: 0,
+      origemCoordenadas: "DISPOSITIVO",
+      dispositivoNoLocal: true,
+      enderecoConfirmado: false,
+    });
+  });
+
+  it("aceita nulos explícitos em todos os metadados e os trata como ausentes", () => {
+    const resultado = montar({
+      enderecoInformado: ENDERECO,
+      precisaoMetros: null,
+      origemCoordenadas: null,
+      origemEndereco: null,
+      enderecoConfirmado: null,
+      dispositivoNoLocal: null,
+    });
+
+    expect(resultado.ok && resultado.payload.localizacao).toEqual({ enderecoInformado: ENDERECO });
+  });
+
+  it("não aplica regras de dependência entre metadados, delegadas ao backend", () => {
+    const resultado = montar({ latitude: 1, longitude: 2, precisaoMetros: 5, dispositivoNoLocal: false });
+
+    expect(resultado.ok && resultado.payload.localizacao).toEqual({
+      latitude: 1,
+      longitude: 2,
+      precisaoMetros: 5,
+      dispositivoNoLocal: false,
+    });
+  });
+
+  it.each([
+    ["precisão como string", { enderecoInformado: ENDERECO, precisaoMetros: "5" }, "localizacao.precisaoMetros"],
+    ["precisão NaN", { enderecoInformado: ENDERECO, precisaoMetros: Number.NaN }, "localizacao.precisaoMetros"],
+    [
+      "precisão infinita",
+      { enderecoInformado: ENDERECO, precisaoMetros: Number.POSITIVE_INFINITY },
+      "localizacao.precisaoMetros",
+    ],
+    ["precisão booleana", { enderecoInformado: ENDERECO, precisaoMetros: true }, "localizacao.precisaoMetros"],
+    ["origemCoordenadas desconhecida", { enderecoInformado: ENDERECO, origemCoordenadas: "GPS" }, "localizacao.origemCoordenadas"],
+    [
+      "origemCoordenadas em minúsculas",
+      { enderecoInformado: ENDERECO, origemCoordenadas: "dispositivo" },
+      "localizacao.origemCoordenadas",
+    ],
+    ["origemCoordenadas ordinal", { enderecoInformado: ENDERECO, origemCoordenadas: 0 }, "localizacao.origemCoordenadas"],
+    ["origemCoordenadas vazia", { enderecoInformado: ENDERECO, origemCoordenadas: "" }, "localizacao.origemCoordenadas"],
+    ["origemEndereco desconhecida", { enderecoInformado: ENDERECO, origemEndereco: "AUTOMATICO" }, "localizacao.origemEndereco"],
+    ["origemEndereco ordinal", { enderecoInformado: ENDERECO, origemEndereco: 1 }, "localizacao.origemEndereco"],
+    ["origemEndereco vazia", { enderecoInformado: ENDERECO, origemEndereco: "" }, "localizacao.origemEndereco"],
+    [
+      "enderecoConfirmado textual",
+      { enderecoInformado: ENDERECO, enderecoConfirmado: "true" },
+      "localizacao.enderecoConfirmado",
+    ],
+    ["enderecoConfirmado numérico", { enderecoInformado: ENDERECO, enderecoConfirmado: 1 }, "localizacao.enderecoConfirmado"],
+    [
+      "dispositivoNoLocal textual",
+      { enderecoInformado: ENDERECO, dispositivoNoLocal: "false" },
+      "localizacao.dispositivoNoLocal",
+    ],
+    ["dispositivoNoLocal numérico", { enderecoInformado: ENDERECO, dispositivoNoLocal: 0 }, "localizacao.dispositivoNoLocal"],
+    ["metadado desconhecido", { enderecoInformado: ENDERECO, precisaoKm: 1 }, "localizacao.precisaoKm"],
+    ["metadado com caixa incorreta", { enderecoInformado: ENDERECO, PrecisaoMetros: 1 }, "localizacao.PrecisaoMetros"],
+  ])("rejeita estruturalmente: %s", (_nome, localizacao, campo) => {
+    expect(montar(localizacao)).toEqual({ ok: false, campo });
+  });
+});
+
 describe("removerEspacosComoJava e contarPontosDeCodigo", () => {
   it("remove espaços na definição de Character.isWhitespace do Java", () => {
     expect(removerEspacosComoJava(" \t\n\u000B\f\r\u001C\u001F  　x ")).toBe("x");

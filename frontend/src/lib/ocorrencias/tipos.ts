@@ -1,7 +1,18 @@
+export const ORIGENS_COORDENADAS = ["DISPOSITIVO"] as const;
+export const ORIGENS_ENDERECO = ["MANUAL", "SUGESTAO", "SUGESTAO_CORRIGIDA"] as const;
+
+export type OrigemCoordenadas = (typeof ORIGENS_COORDENADAS)[number];
+export type OrigemEndereco = (typeof ORIGENS_ENDERECO)[number];
+
 export type LocalizacaoRegistro = {
   enderecoInformado?: string;
   latitude?: number;
   longitude?: number;
+  precisaoMetros?: number;
+  origemCoordenadas?: OrigemCoordenadas;
+  origemEndereco?: OrigemEndereco;
+  enderecoConfirmado?: boolean;
+  dispositivoNoLocal?: boolean;
 };
 
 export type RegistroOcorrenciaPayload = {
@@ -22,7 +33,8 @@ export type CodigoErroValidacao =
   | "FORMATO_INVALIDO"
   | "FORA_DO_INTERVALO"
   | "COORDENADAS_INCOMPLETAS"
-  | "LOCALIZACAO_INSUFICIENTE";
+  | "LOCALIZACAO_INSUFICIENTE"
+  | "METADADOS_INCOMPATIVEIS";
 
 export type ErroValidacao = {
   campo: string;

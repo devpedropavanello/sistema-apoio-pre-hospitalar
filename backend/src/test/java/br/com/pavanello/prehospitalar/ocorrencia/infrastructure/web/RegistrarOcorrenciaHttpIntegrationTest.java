@@ -108,7 +108,7 @@ class RegistrarOcorrenciaHttpIntegrationTest {
         TestcontainersConfiguration.verificarContainerDescartavel(container);
         TestcontainersConfiguration.verificarDataSource(container, dataSource);
         TestcontainersConfiguration.verificarDataSource(container, flyway.getConfiguration().getDataSource());
-        assertEquals("2", flyway.info().current().getVersion().getVersion());
+        assertEquals("3", flyway.info().current().getVersion().getVersion());
         assertTrue(flyway.validateWithResult().validationSuccessful);
 
         assertEquals(InetAddress.getByName(LOOPBACK), serverProperties.getAddress());
@@ -235,6 +235,111 @@ class RegistrarOcorrenciaHttpIntegrationTest {
                         10.5, -20.5, ENDERECO),
                 Arguments.of("coordenadas iguais a zero",
                         "{\"latitude\":0,\"longitude\":0.0}", 0.0, 0.0, null)
+        );
+    }
+
+    @Test
+    void registraComMetadadosDeLocalizacaoPreservandoFalsoEZeroNoPostgresql() throws Exception {
+        HttpResponse<String> resposta = postar(corpo("\"" + DESCRICAO + "\"", "\"" + TELEFONE + "\"",
+                "{\"latitude\":0,\"longitude\":0,\"precisaoMetros\":0,\"origemCoordenadas\":\"DISPOSITIVO\","
+                        + "\"dispositivoNoLocal\":true,\"enderecoInformado\":\"" + ENDERECO + "\","
+                        + "\"origemEndereco\":\"SUGESTAO_CORRIGIDA\",\"enderecoConfirmado\":false}"));
+
+        assertEquals(201, resposta.statusCode());
+        assertEquals(3, JsonPath.<Map<String, Object>>read(resposta.body(), "$").size());
+        UUID id = UUID.fromString(JsonPath.read(resposta.body(), "$.id"));
+        assertEquals(List.of("0|DISPOSITIVO|SUGESTAO_CORRIGIDA|false|true|0|0"), lerMetadados(id));
+    }
+
+    @Test
+    void registraOutroLocalSemPersistirPosicaoDoDispositivo() throws Exception {
+        HttpResponse<String> resposta = postar(corpo("\"" + DESCRICAO + "\"", "\"" + TELEFONE + "\"",
+                "{\"enderecoInformado\":\"" + ENDERECO + "\",\"origemEndereco\":\"MANUAL\","
+                        + "\"dispositivoNoLocal\":false}"));
+
+        assertEquals(201, resposta.statusCode());
+        UUID id = UUID.fromString(JsonPath.read(resposta.body(), "$.id"));
+        assertEquals(List.of("null|null|MANUAL|null|false|null|null"), lerMetadados(id));
+    }
+
+    @Test
+    void registroLegadoNaoGravaMetadadosNemInfereConfirmacao() throws Exception {
+        HttpResponse<String> resposta = postar(corpo("\"" + DESCRICAO + "\"", "\"" + TELEFONE + "\"",
+                "{\"latitude\":-23.55052,\"longitude\":-46.633308,\"enderecoInformado\":\"" + ENDERECO + "\"}"));
+
+        assertEquals(201, resposta.statusCode());
+        UUID id = UUID.fromString(JsonPath.read(resposta.body(), "$.id"));
+        assertEquals(List.of("null|null|null|null|null|-23.55052|-46.633308"), lerMetadados(id));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("metadadosIncompativeis")
+    void rejeitaMetadadosIncompativeisCom422SemGravar(
+            String nome, String localizacaoJson, String campo, String codigo) throws Exception {
+        long totalAntes = contarTodas();
+
+        HttpResponse<String> resposta = postar(corpo(
+                "\"" + DESCRICAO + "\"", "\"" + TELEFONE + "\"", localizacaoJson));
+
+        assertProblema(resposta, 422, campo, codigo);
+        assertEquals(totalAntes, contarTodas());
+    }
+
+    static Stream<Arguments> metadadosIncompativeis() {
+        return Stream.of(
+                Arguments.of("precisão negativa",
+                        "{\"latitude\":1,\"longitude\":2,\"precisaoMetros\":-1,"
+                                + "\"origemCoordenadas\":\"DISPOSITIVO\",\"dispositivoNoLocal\":true}",
+                        "precisaoMetros", "FORA_DO_INTERVALO"),
+                Arguments.of("precisão sem origem",
+                        "{\"latitude\":1,\"longitude\":2,\"precisaoMetros\":5}",
+                        "precisaoMetros", "METADADOS_INCOMPATIVEIS"),
+                Arguments.of("origem das coordenadas sem coordenadas",
+                        "{\"enderecoInformado\":\"" + ENDERECO + "\",\"origemCoordenadas\":\"DISPOSITIVO\","
+                                + "\"dispositivoNoLocal\":true}",
+                        "origemCoordenadas", "METADADOS_INCOMPATIVEIS"),
+                Arguments.of("dispositivo em outro local com coordenadas",
+                        "{\"latitude\":1,\"longitude\":2,\"enderecoInformado\":\"" + ENDERECO + "\","
+                                + "\"dispositivoNoLocal\":false}",
+                        "dispositivoNoLocal", "METADADOS_INCOMPATIVEIS"),
+                Arguments.of("confirmação sem endereço",
+                        "{\"latitude\":1,\"longitude\":2,\"enderecoConfirmado\":false}",
+                        "enderecoConfirmado", "METADADOS_INCOMPATIVEIS"),
+                Arguments.of("origem do endereço sem endereço",
+                        "{\"latitude\":1,\"longitude\":2,\"origemEndereco\":\"MANUAL\"}",
+                        "origemEndereco", "METADADOS_INCOMPATIVEIS")
+        );
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("metadadosMalformados")
+    void rejeitaMetadadosMalformadosCom400SemGravar(String nome, String localizacaoJson) throws Exception {
+        long totalAntes = contarTodas();
+
+        HttpResponse<String> resposta = postar(corpo(
+                "\"" + DESCRICAO + "\"", "\"" + TELEFONE + "\"", localizacaoJson));
+
+        assertEquals(400, resposta.statusCode());
+        assertEquals("CORPO_INVALIDO", JsonPath.<String>read(resposta.body(), "$.codigo"));
+        assertEquals(totalAntes, contarTodas());
+    }
+
+    static Stream<Arguments> metadadosMalformados() {
+        String base = "\"enderecoInformado\":\"" + ENDERECO + "\"";
+        return Stream.of(
+                Arguments.of("enum desconhecido", "{" + base + ",\"origemEndereco\":\"AUTOMATICO\"}"),
+                Arguments.of("ordinal de enum", "{" + base + ",\"origemEndereco\":0}"),
+                Arguments.of("booleano textual", "{" + base + ",\"enderecoConfirmado\":\"true\"}"),
+                Arguments.of("número em booleano", "{" + base + ",\"dispositivoNoLocal\":1}"),
+                Arguments.of("precisão textual", "{\"latitude\":1,\"longitude\":2,\"precisaoMetros\":\"5\"}"),
+                Arguments.of("campo de metadado desconhecido", "{" + base + ",\"precisaoKm\":1}"),
+                Arguments.of("ordinal textual em origemEndereco", "{" + base + ",\"origemEndereco\":\"1\"}"),
+                Arguments.of("origemEndereco com espaços nas bordas", "{" + base + ",\"origemEndereco\":\" MANUAL \"}"),
+                Arguments.of("ordinal textual em origemCoordenadas",
+                        "{\"latitude\":1,\"longitude\":2,\"dispositivoNoLocal\":true,\"origemCoordenadas\":\"0\"}"),
+                Arguments.of("origemCoordenadas com espaços nas bordas",
+                        "{\"latitude\":1,\"longitude\":2,\"dispositivoNoLocal\":true,"
+                                + "\"origemCoordenadas\":\" DISPOSITIVO \"}")
         );
     }
 
@@ -460,6 +565,27 @@ class RegistrarOcorrenciaHttpIntegrationTest {
     private static Double decimalOuNulo(ResultSet resultado, String coluna) throws SQLException {
         double valor = resultado.getDouble(coluna);
         return resultado.wasNull() ? null : valor;
+    }
+
+    private List<String> lerMetadados(UUID id) throws SQLException {
+        try (Connection connection = abrirConexaoIndependente();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT COALESCE(precisao_metros::text, 'null') || '|' || COALESCE(origem_coordenadas, 'null')
+                            || '|' || COALESCE(origem_endereco, 'null') || '|'
+                            || COALESCE(endereco_confirmado::text, 'null') || '|'
+                            || COALESCE(dispositivo_no_local::text, 'null') || '|'
+                            || COALESCE(latitude::text, 'null') || '|' || COALESCE(longitude::text, 'null')
+                     FROM ocorrencias WHERE id = ?
+                     """)) {
+            statement.setObject(1, id);
+            List<String> linhas = new ArrayList<>();
+            try (ResultSet resultado = statement.executeQuery()) {
+                while (resultado.next()) {
+                    linhas.add(resultado.getString(1));
+                }
+            }
+            return linhas;
+        }
     }
 
     private long contarTodas() throws SQLException {

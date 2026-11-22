@@ -11,6 +11,8 @@ import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.result.Ocor
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.result.PaginaOcorrenciasResult;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Localizacao;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaId;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemCoordenadas;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemEndereco;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.StatusOcorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.mapper.DadosPersistidosInconsistentesException;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.configuration.OcorrenciaHttpConfiguration;
@@ -385,6 +387,28 @@ class OcorrenciaConsultaControllerTest {
         assertNull(localizacao.get("enderecoInformado"));
         assertEquals(-10.5, localizacao.get("latitude"));
         assertEquals(20.25, localizacao.get("longitude"));
+    }
+
+    @Test
+    void detalheComMetadadosDeLocalizacaoNaoExpoeCamposNovosNoContratoV1() throws Exception {
+        when(consultarUseCase.consultar(any())).thenReturn(detalhe(Localizacao.create(-23.5, -46.6, ENDERECO, 12.5,
+                OrigemCoordenadas.DISPOSITIVO, OrigemEndereco.SUGESTAO_CORRIGIDA, false, true)));
+
+        MvcResult resultado = mockMvc.perform(get(ROTA + "/" + ID)).andExpect(status().isOk()).andReturn();
+
+        String json = corpo(resultado);
+        Map<String, Object> raiz = JsonPath.read(json, "$");
+        Map<String, Object> localizacao = JsonPath.read(json, "$.localizacao");
+        assertEquals(java.util.Set.of("id", "status", "registradaEm", "descricao", "telefoneContato", "localizacao"),
+                raiz.keySet());
+        assertEquals(java.util.Set.of("latitude", "longitude", "enderecoInformado"), localizacao.keySet());
+        assertEquals(-23.5, localizacao.get("latitude"));
+        assertEquals(-46.6, localizacao.get("longitude"));
+        assertEquals(ENDERECO, localizacao.get("enderecoInformado"));
+        assertFalse(json.contains("precisao"));
+        assertFalse(json.contains("origem"));
+        assertFalse(json.contains("Confirmado"));
+        assertFalse(json.contains("dispositivo"));
     }
 
     @Test

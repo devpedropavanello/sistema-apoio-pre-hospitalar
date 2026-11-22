@@ -11,6 +11,8 @@ import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Localizacao;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Ocorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaId;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaInvalidaException;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemCoordenadas;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemEndereco;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.StatusOcorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.configuration.OcorrenciaHttpConfiguration;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web.dto.RegistrarOcorrenciaRequest;
@@ -243,7 +245,53 @@ class OcorrenciaControllerTest {
                         new LocalizacaoInput(null, null, null)),
                 Arguments.of("coordenada isolada segue para validação do domínio",
                         "{\"latitude\":1.0}",
-                        new LocalizacaoInput(1.0, null, null))
+                        new LocalizacaoInput(1.0, null, null)),
+                Arguments.of("metadados completos do dispositivo",
+                        "{\"latitude\":-23.5,\"longitude\":-46.6,\"precisaoMetros\":12.5,"
+                                + "\"origemCoordenadas\":\"DISPOSITIVO\",\"dispositivoNoLocal\":true,"
+                                + "\"enderecoInformado\":\"" + ENDERECO + "\",\"origemEndereco\":\"SUGESTAO_CORRIGIDA\","
+                                + "\"enderecoConfirmado\":false}",
+                        new LocalizacaoInput(-23.5, -46.6, ENDERECO, 12.5, OrigemCoordenadas.DISPOSITIVO,
+                                OrigemEndereco.SUGESTAO_CORRIGIDA, false, true)),
+                Arguments.of("precisão zero inteira",
+                        "{\"latitude\":0,\"longitude\":0,\"precisaoMetros\":0,"
+                                + "\"origemCoordenadas\":\"DISPOSITIVO\",\"dispositivoNoLocal\":true}",
+                        new LocalizacaoInput(0.0, 0.0, null, 0.0, OrigemCoordenadas.DISPOSITIVO, null, null, true)),
+                Arguments.of("endereço manual com confirmação falsa",
+                        "{\"enderecoInformado\":\"" + ENDERECO + "\",\"origemEndereco\":\"MANUAL\","
+                                + "\"enderecoConfirmado\":false}",
+                        new LocalizacaoInput(null, null, ENDERECO, null, null, OrigemEndereco.MANUAL, false, null)),
+                Arguments.of("dispositivo em outro local falso",
+                        "{\"enderecoInformado\":\"" + ENDERECO + "\",\"dispositivoNoLocal\":false}",
+                        new LocalizacaoInput(null, null, ENDERECO, null, null, null, null, false)),
+                Arguments.of("metadados nulos explícitos",
+                        "{\"enderecoInformado\":\"" + ENDERECO + "\",\"precisaoMetros\":null,"
+                                + "\"origemCoordenadas\":null,\"origemEndereco\":null,"
+                                + "\"enderecoConfirmado\":null,\"dispositivoNoLocal\":null}",
+                        new LocalizacaoInput(null, null, ENDERECO)),
+                Arguments.of("origemEndereco MANUAL exato",
+                        "{\"enderecoInformado\":\"" + ENDERECO + "\",\"origemEndereco\":\"MANUAL\"}",
+                        new LocalizacaoInput(null, null, ENDERECO, null, null, OrigemEndereco.MANUAL, null, null)),
+                Arguments.of("origemEndereco SUGESTAO exato",
+                        "{\"enderecoInformado\":\"" + ENDERECO + "\",\"origemEndereco\":\"SUGESTAO\"}",
+                        new LocalizacaoInput(null, null, ENDERECO, null, null, OrigemEndereco.SUGESTAO, null, null)),
+                Arguments.of("origemEndereco SUGESTAO_CORRIGIDA exato",
+                        "{\"enderecoInformado\":\"" + ENDERECO + "\",\"origemEndereco\":\"SUGESTAO_CORRIGIDA\"}",
+                        new LocalizacaoInput(null, null, ENDERECO, null, null, OrigemEndereco.SUGESTAO_CORRIGIDA,
+                                null, null)),
+                Arguments.of("origemEndereco null isolado",
+                        "{\"enderecoInformado\":\"" + ENDERECO + "\",\"origemEndereco\":null}",
+                        new LocalizacaoInput(null, null, ENDERECO)),
+                Arguments.of("origemCoordenadas DISPOSITIVO exato",
+                        "{\"latitude\":1.5,\"longitude\":2.5,\"origemCoordenadas\":\"DISPOSITIVO\","
+                                + "\"dispositivoNoLocal\":true}",
+                        new LocalizacaoInput(1.5, 2.5, null, null, OrigemCoordenadas.DISPOSITIVO, null, null, true)),
+                Arguments.of("origemCoordenadas null isolado",
+                        "{\"latitude\":1.5,\"longitude\":2.5,\"origemCoordenadas\":null}",
+                        new LocalizacaoInput(1.5, 2.5, null)),
+                Arguments.of("origemCoordenadas ausente com dispositivo no local",
+                        "{\"latitude\":1.5,\"longitude\":2.5,\"dispositivoNoLocal\":true}",
+                        new LocalizacaoInput(1.5, 2.5, null, null, null, null, null, true))
         );
     }
 
@@ -421,7 +469,103 @@ class OcorrenciaControllerTest {
                         post(corpo(desc, tel, "{\"enderecoInformado\":\"" + ENDERECO + "\",\"" + SENTINELA
                                 + "\":\"x\"}"))),
                 Arguments.of("campo desconhecido com nome em maiúsculas",
-                        post(corpo(desc, tel, "{\"Latitude\":1.5,\"longitude\":2.5}")))
+                        post(corpo(desc, tel, "{\"Latitude\":1.5,\"longitude\":2.5}"))),
+                Arguments.of("string em precisaoMetros",
+                        post(corpo(desc, tel, "{\"latitude\":1.5,\"longitude\":2.5,\"precisaoMetros\":\"5\"}"))),
+                Arguments.of("string NaN em precisaoMetros",
+                        post(corpo(desc, tel, "{\"latitude\":1.5,\"longitude\":2.5,\"precisaoMetros\":\"NaN\"}"))),
+                Arguments.of("token NaN sem aspas em precisaoMetros",
+                        post(corpo(desc, tel, "{\"latitude\":1.5,\"longitude\":2.5,\"precisaoMetros\":NaN}"))),
+                Arguments.of("booleano em precisaoMetros",
+                        post(corpo(desc, tel, "{\"latitude\":1.5,\"longitude\":2.5,\"precisaoMetros\":true}"))),
+                Arguments.of("array em precisaoMetros",
+                        post(corpo(desc, tel, "{\"latitude\":1.5,\"longitude\":2.5,\"precisaoMetros\":[5]}"))),
+                Arguments.of("enum desconhecido em origemCoordenadas",
+                        post(corpo(desc, tel, "{\"latitude\":1.5,\"longitude\":2.5,\"origemCoordenadas\":\"GPS\"}"))),
+                Arguments.of("enum em minúsculas em origemCoordenadas",
+                        post(corpo(desc, tel, "{\"latitude\":1.5,\"longitude\":2.5,\"origemCoordenadas\":\"dispositivo\"}"))),
+                Arguments.of("ordinal em origemCoordenadas",
+                        post(corpo(desc, tel, "{\"latitude\":1.5,\"longitude\":2.5,\"origemCoordenadas\":0}"))),
+                Arguments.of("string vazia em origemCoordenadas",
+                        post(corpo(desc, tel, "{\"latitude\":1.5,\"longitude\":2.5,\"origemCoordenadas\":\"\"}"))),
+                Arguments.of("booleano em origemCoordenadas",
+                        post(corpo(desc, tel, "{\"latitude\":1.5,\"longitude\":2.5,\"origemCoordenadas\":true}"))),
+                Arguments.of("enum desconhecido em origemEndereco",
+                        post(corpo(desc, tel, "{\"enderecoInformado\":\"" + ENDERECO + "\",\"origemEndereco\":\"AUTOMATICO\"}"))),
+                Arguments.of("ordinal em origemEndereco",
+                        post(corpo(desc, tel, "{\"enderecoInformado\":\"" + ENDERECO + "\",\"origemEndereco\":1}"))),
+                Arguments.of("string vazia em origemEndereco",
+                        post(corpo(desc, tel, "{\"enderecoInformado\":\"" + ENDERECO + "\",\"origemEndereco\":\"\"}"))),
+                Arguments.of("booleano textual em enderecoConfirmado",
+                        post(corpo(desc, tel, "{\"enderecoInformado\":\"" + ENDERECO + "\",\"enderecoConfirmado\":\"true\"}"))),
+                Arguments.of("número em enderecoConfirmado",
+                        post(corpo(desc, tel, "{\"enderecoInformado\":\"" + ENDERECO + "\",\"enderecoConfirmado\":1}"))),
+                Arguments.of("string vazia em enderecoConfirmado",
+                        post(corpo(desc, tel, "{\"enderecoInformado\":\"" + ENDERECO + "\",\"enderecoConfirmado\":\"\"}"))),
+                Arguments.of("booleano textual em dispositivoNoLocal",
+                        post(corpo(desc, tel, "{\"enderecoInformado\":\"" + ENDERECO + "\",\"dispositivoNoLocal\":\"false\"}"))),
+                Arguments.of("número em dispositivoNoLocal",
+                        post(corpo(desc, tel, "{\"enderecoInformado\":\"" + ENDERECO + "\",\"dispositivoNoLocal\":0}"))),
+                Arguments.of("nome de metadado com caixa incorreta",
+                        post(corpo(desc, tel, "{\"enderecoInformado\":\"" + ENDERECO + "\",\"PrecisaoMetros\":1}")))
+        );
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("representacoesInvalidasDasOrigens")
+    void rejeitaRepresentacaoNaoLiteralDasOrigensCom400SemChamarOCasoDeUso(String nome, String localizacaoJson)
+            throws Exception {
+        MvcResult resultado = mockMvc.perform(post(corpo("\"" + DESCRICAO + "\"", "\"" + TELEFONE + "\"",
+                        localizacaoJson)))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(PROBLEM_JSON))
+                .andExpect(jsonPath("$.codigo").value("CORPO_INVALIDO"))
+                .andReturn();
+
+        assertInstanceOf(HttpMessageNotReadableException.class, resultado.getResolvedException());
+        assertSomentePropriedadesDoProblema(resultado, Set.of("title", "status", "detail", "instance", "codigo"));
+        String corpo = resultado.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertFalse(corpo.contains("jackson"));
+        assertFalse(corpo.contains("OrigemEndereco"));
+        assertFalse(corpo.contains("OrigemCoordenadas"));
+        assertFalse(corpo.contains("br.com.pavanello"));
+        assertFalse(corpo.contains(ENDERECO));
+        verifyNoInteractions(useCase);
+    }
+
+    static Stream<Arguments> representacoesInvalidasDasOrigens() {
+        String endereco = "{\"enderecoInformado\":\"" + ENDERECO + "\",\"origemEndereco\":";
+        String coordenadas = "{\"latitude\":1.5,\"longitude\":2.5,\"dispositivoNoLocal\":true,\"origemCoordenadas\":";
+        return Stream.of(
+                Arguments.of("origemEndereco ordinal textual 0", endereco + "\"0\"}"),
+                Arguments.of("origemEndereco ordinal textual 1", endereco + "\"1\"}"),
+                Arguments.of("origemEndereco ordinal textual 2", endereco + "\"2\"}"),
+                Arguments.of("origemEndereco com espaços nas duas bordas", endereco + "\" MANUAL \"}"),
+                Arguments.of("origemEndereco com espaço à direita", endereco + "\"MANUAL \"}"),
+                Arguments.of("origemEndereco com espaço à esquerda", endereco + "\" MANUAL\"}"),
+                Arguments.of("origemEndereco com tabulação na borda", endereco + "\"MANUAL\\t\"}"),
+                Arguments.of("origemEndereco em minúsculas", endereco + "\"manual\"}"),
+                Arguments.of("origemEndereco com caixa mista", endereco + "\"Sugestao\"}"),
+                Arguments.of("origemEndereco string vazia", endereco + "\"\"}"),
+                Arguments.of("origemEndereco somente espaços", endereco + "\"   \"}"),
+                Arguments.of("origemEndereco número JSON 0", endereco + "0}"),
+                Arguments.of("origemEndereco número JSON 1", endereco + "1}"),
+                Arguments.of("origemEndereco número decimal", endereco + "1.0}"),
+                Arguments.of("origemEndereco booleano true", endereco + "true}"),
+                Arguments.of("origemEndereco booleano false", endereco + "false}"),
+                Arguments.of("origemEndereco objeto", endereco + "{\"nome\":\"MANUAL\"}}"),
+                Arguments.of("origemEndereco array", endereco + "[\"MANUAL\"]}"),
+                Arguments.of("origemEndereco nome desconhecido", endereco + "\"GEOCODIFICADO\"}"),
+                Arguments.of("origemCoordenadas ordinal textual 0", coordenadas + "\"0\"}"),
+                Arguments.of("origemCoordenadas com espaços nas bordas", coordenadas + "\" DISPOSITIVO \"}"),
+                Arguments.of("origemCoordenadas com espaço à direita", coordenadas + "\"DISPOSITIVO \"}"),
+                Arguments.of("origemCoordenadas em minúsculas", coordenadas + "\"dispositivo\"}"),
+                Arguments.of("origemCoordenadas string vazia", coordenadas + "\"\"}"),
+                Arguments.of("origemCoordenadas número JSON", coordenadas + "0}"),
+                Arguments.of("origemCoordenadas booleano", coordenadas + "true}"),
+                Arguments.of("origemCoordenadas objeto", coordenadas + "{}}"),
+                Arguments.of("origemCoordenadas array", coordenadas + "[\"DISPOSITIVO\"]}"),
+                Arguments.of("origemCoordenadas nome desconhecido", coordenadas + "\"GPS\"}")
         );
     }
 
@@ -472,7 +616,13 @@ class OcorrenciaControllerTest {
                 Arguments.of(Localizacao.CAMPO_LATITUDE, Localizacao.FORA_DO_INTERVALO),
                 Arguments.of(Localizacao.CAMPO_LONGITUDE, Localizacao.FORA_DO_INTERVALO),
                 Arguments.of(Localizacao.CAMPO_ENDERECO, Localizacao.TAMANHO_EXCEDIDO),
-                Arguments.of(Localizacao.CAMPO_ENDERECO, Localizacao.FORMATO_INVALIDO)
+                Arguments.of(Localizacao.CAMPO_ENDERECO, Localizacao.FORMATO_INVALIDO),
+                Arguments.of(Localizacao.CAMPO_PRECISAO_METROS, Localizacao.FORA_DO_INTERVALO),
+                Arguments.of(Localizacao.CAMPO_PRECISAO_METROS, Localizacao.METADADOS_INCOMPATIVEIS),
+                Arguments.of(Localizacao.CAMPO_ORIGEM_COORDENADAS, Localizacao.METADADOS_INCOMPATIVEIS),
+                Arguments.of(Localizacao.CAMPO_ORIGEM_ENDERECO, Localizacao.METADADOS_INCOMPATIVEIS),
+                Arguments.of(Localizacao.CAMPO_ENDERECO_CONFIRMADO, Localizacao.METADADOS_INCOMPATIVEIS),
+                Arguments.of(Localizacao.CAMPO_DISPOSITIVO_NO_LOCAL, Localizacao.METADADOS_INCOMPATIVEIS)
         );
     }
 

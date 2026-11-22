@@ -49,13 +49,16 @@ class OcorrenciaSchemaIntegrationTest {
 
     private static final List<String> COLUNAS = List.of(
             "id", "descricao", "telefone_contato", "latitude", "longitude",
-            "endereco_informado", "status", "registrada_em"
+            "endereco_informado", "status", "registrada_em", "precisao_metros", "origem_coordenadas",
+            "origem_endereco", "endereco_confirmado", "dispositivo_no_local"
     );
 
     private static final String INSERT = """
             INSERT INTO ocorrencias (id, descricao, telefone_contato, latitude, longitude,
-                                     endereco_informado, status, registrada_em)
-            VALUES (CAST(? AS uuid), ?, ?, ?, ?, ?, ?, CAST(? AS timestamptz))
+                                     endereco_informado, status, registrada_em, precisao_metros,
+                                     origem_coordenadas, origem_endereco, endereco_confirmado,
+                                     dispositivo_no_local)
+            VALUES (CAST(? AS uuid), ?, ?, ?, ?, ?, ?, CAST(? AS timestamptz), ?, ?, ?, ?, ?)
             """;
 
     private static final String DELETE_POR_ID = "DELETE FROM ocorrencias WHERE id = ?";
@@ -78,6 +81,25 @@ class OcorrenciaSchemaIntegrationTest {
             "ck_ocorrencias_avaliador_papel",
             "ck_ocorrencias_avaliada_em_finita",
             "ck_ocorrencias_avaliada_em_posterior_ao_registro"
+    );
+
+    private static final String CHECK_PRECISAO = "ck_ocorrencias_precisao_metros";
+    private static final String CHECK_ORIGEM_COORDENADAS = "ck_ocorrencias_origem_coordenadas";
+    private static final String CHECK_ORIGEM_ENDERECO = "ck_ocorrencias_origem_endereco";
+    private static final String CHECK_ORIGEM_EXIGE_COORDENADAS =
+            "ck_ocorrencias_origem_coordenadas_exige_coordenadas";
+    private static final String CHECK_ORIGEM_EXIGE_DISPOSITIVO =
+            "ck_ocorrencias_origem_coordenadas_exige_dispositivo_no_local";
+    private static final String CHECK_PRECISAO_EXIGE_ORIGEM = "ck_ocorrencias_precisao_exige_origem_dispositivo";
+    private static final String CHECK_ORIGEM_ENDERECO_EXIGE_ENDERECO =
+            "ck_ocorrencias_origem_endereco_exige_endereco";
+    private static final String CHECK_CONFIRMADO_EXIGE_ENDERECO =
+            "ck_ocorrencias_endereco_confirmado_exige_endereco";
+    private static final String CHECK_DISPOSITIVO_FORA_DO_LOCAL = "ck_ocorrencias_dispositivo_fora_do_local";
+    private static final List<String> CHECKS_DE_METADADOS = List.of(
+            CHECK_PRECISAO, CHECK_ORIGEM_COORDENADAS, CHECK_ORIGEM_ENDERECO, CHECK_ORIGEM_EXIGE_COORDENADAS,
+            CHECK_ORIGEM_EXIGE_DISPOSITIVO, CHECK_PRECISAO_EXIGE_ORIGEM, CHECK_ORIGEM_ENDERECO_EXIGE_ENDERECO,
+            CHECK_CONFIRMADO_EXIGE_ENDERECO, CHECK_DISPOSITIVO_FORA_DO_LOCAL
     );
 
     private static final String NOT_NULL = "23502";
@@ -169,10 +191,10 @@ class OcorrenciaSchemaIntegrationTest {
     }
 
     @Test
-    void migrationsV1EV2ForamAplicadasERegistradasNoFlyway() throws Exception {
-        assertEquals(2, flyway.info().applied().length);
+    void migrationsV1AV3ForamAplicadasERegistradasNoFlyway() throws Exception {
+        assertEquals(3, flyway.info().applied().length);
         assertEquals(0, flyway.info().pending().length);
-        assertEquals("2", flyway.info().current().getVersion().getVersion());
+        assertEquals("3", flyway.info().current().getVersion().getVersion());
         assertTrue(flyway.validateWithResult().validationSuccessful);
 
         List<String> historico = consultarLinhas(
@@ -181,7 +203,8 @@ class OcorrenciaSchemaIntegrationTest {
         );
         assertEquals(List.of(
                 "1|create ocorrencias|SQL|true",
-                "2|add avaliacao ocorrencias|SQL|true"
+                "2|add avaliacao ocorrencias|SQL|true",
+                "3|add metadados localizacao ocorrencias|SQL|true"
         ), historico);
     }
 
@@ -218,7 +241,12 @@ class OcorrenciaSchemaIntegrationTest {
                 "avaliada_em|timestamp with time zone|YES|-|6",
                 "avaliador_issuer|text|YES|-|-",
                 "avaliador_subject|text|YES|-|-",
-                "avaliador_papel|text|YES|-|-"
+                "avaliador_papel|text|YES|-|-",
+                "precisao_metros|double precision|YES|-|-",
+                "origem_coordenadas|character varying|YES|16|-",
+                "origem_endereco|character varying|YES|24|-",
+                "endereco_confirmado|boolean|YES|-|-",
+                "dispositivo_no_local|boolean|YES|-|-"
         ), colunas);
     }
 
@@ -234,10 +262,12 @@ class OcorrenciaSchemaIntegrationTest {
                         """)
         );
         assertEquals(
-                Stream.concat(Stream.of(
-                        CHECK_PAR, CHECK_DESCRICAO, CHECK_ENDERECO, CHECK_LATITUDE, CHECK_LOCALIZACAO,
-                        CHECK_LONGITUDE, CHECK_REGISTRADA_EM, CHECK_STATUS, CHECK_TELEFONE
-                ), CHECKS_DE_AVALIACAO.stream()).sorted().toList(),
+                Stream.of(
+                        Stream.of(CHECK_PAR, CHECK_DESCRICAO, CHECK_ENDERECO, CHECK_LATITUDE, CHECK_LOCALIZACAO,
+                                CHECK_LONGITUDE, CHECK_REGISTRADA_EM, CHECK_STATUS, CHECK_TELEFONE),
+                        CHECKS_DE_AVALIACAO.stream(),
+                        CHECKS_DE_METADADOS.stream()
+                ).flatMap(constraints -> constraints).sorted().toList(),
                 consultarLinhas("""
                         SELECT conname FROM pg_constraint
                         WHERE conrelid = 'ocorrencias'::regclass AND contype = 'c'
@@ -282,6 +312,63 @@ class OcorrenciaSchemaIntegrationTest {
     void aceitaApenasEnderecoOuApenasCoordenadas() throws Exception {
         assertAceita(linha("latitude", null, "longitude", null, "endereco_informado", "Rua Sintética, 100"));
         assertAceita(linha("latitude", -23.5, "longitude", -46.6, "endereco_informado", null));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("linhasAceitasComMetadados")
+    void aceitaCombinacoesValidasDeMetadadosDeLocalizacao(String cenario, Object[] sobrescritas) throws Exception {
+        assertAceita(linha(sobrescritas));
+    }
+
+    static Stream<Arguments> linhasAceitasComMetadados() {
+        return Stream.of(
+                aceita("registro legado sem metadados"),
+                aceita("coordenadas e precisão zero do dispositivo",
+                        "latitude", 0.0, "longitude", 0.0, "endereco_informado", null, "precisao_metros", 0.0,
+                        "origem_coordenadas", "DISPOSITIVO", "dispositivo_no_local", true),
+                aceita("origem do dispositivo sem precisão",
+                        "latitude", 1.0, "longitude", 2.0, "origem_coordenadas", "DISPOSITIVO",
+                        "dispositivo_no_local", true),
+                aceita("metadados completos de endereço sugerido corrigido",
+                        "latitude", 1.0, "longitude", 2.0, "precisao_metros", 12.5,
+                        "origem_coordenadas", "DISPOSITIVO", "dispositivo_no_local", true,
+                        "origem_endereco", "SUGESTAO_CORRIGIDA", "endereco_confirmado", false),
+                aceita("endereço manual", "origem_endereco", "MANUAL"),
+                aceita("endereço sugerido", "origem_endereco", "SUGESTAO"),
+                aceita("endereço confirmado", "endereco_confirmado", true),
+                aceita("endereço não confirmado", "endereco_confirmado", false),
+                aceita("dispositivo no local somente com endereço", "dispositivo_no_local", true),
+                aceita("dispositivo em outro local com endereço", "dispositivo_no_local", false)
+        );
+    }
+
+    private static Arguments aceita(String cenario, Object... sobrescritas) {
+        return Arguments.of(cenario, sobrescritas);
+    }
+
+    @Test
+    void preservaFalsoEZeroDosMetadadosDeLocalizacaoAteOPostgresql() throws Exception {
+        UUID id = inserir(linha("latitude", 0.0, "longitude", 0.0, "precisao_metros", 0.0,
+                "origem_coordenadas", "DISPOSITIVO", "dispositivo_no_local", true,
+                "origem_endereco", "SUGESTAO", "endereco_confirmado", false));
+        UUID idLegado = inserir(linha());
+
+        assertEquals(
+                List.of("0|DISPOSITIVO|SUGESTAO|false|true"),
+                consultarPorId("""
+                        SELECT precisao_metros::text || '|' || origem_coordenadas || '|' || origem_endereco
+                               || '|' || endereco_confirmado::text || '|' || dispositivo_no_local::text
+                        FROM ocorrencias WHERE id = ?
+                        """, id)
+        );
+        assertEquals(
+                List.of("true"),
+                consultarPorId("""
+                        SELECT (precisao_metros IS NULL AND origem_coordenadas IS NULL AND origem_endereco IS NULL
+                                AND endereco_confirmado IS NULL AND dispositivo_no_local IS NULL)::text
+                        FROM ocorrencias WHERE id = ?
+                        """, idLegado)
+        );
     }
 
     @Test
@@ -433,6 +520,49 @@ class OcorrenciaSchemaIntegrationTest {
                 check("instante positivo infinito", CHECK_REGISTRADA_EM, "registrada_em", "infinity"),
                 check("instante negativo infinito", CHECK_REGISTRADA_EM, "registrada_em", "-infinity"),
 
+                check("precisão negativa", CHECK_PRECISAO, "latitude", 1.0, "longitude", 1.0,
+                        "precisao_metros", -0.001, "origem_coordenadas", "DISPOSITIVO", "dispositivo_no_local", true),
+                check("precisão NaN", CHECK_PRECISAO, "latitude", 1.0, "longitude", 1.0,
+                        "precisao_metros", Double.NaN, "origem_coordenadas", "DISPOSITIVO",
+                        "dispositivo_no_local", true),
+                check("precisão infinita positiva", CHECK_PRECISAO, "latitude", 1.0, "longitude", 1.0,
+                        "precisao_metros", Double.POSITIVE_INFINITY, "origem_coordenadas", "DISPOSITIVO",
+                        "dispositivo_no_local", true),
+                check("precisão infinita negativa", CHECK_PRECISAO, "latitude", 1.0, "longitude", 1.0,
+                        "precisao_metros", Double.NEGATIVE_INFINITY, "origem_coordenadas", "DISPOSITIVO",
+                        "dispositivo_no_local", true),
+                check("precisão sem origem das coordenadas", CHECK_PRECISAO_EXIGE_ORIGEM,
+                        "latitude", 1.0, "longitude", 1.0, "precisao_metros", 5.0),
+                check("precisão sem coordenadas", CHECK_PRECISAO_EXIGE_ORIGEM, "precisao_metros", 5.0),
+                check("origem das coordenadas desconhecida", CHECK_ORIGEM_COORDENADAS,
+                        "latitude", 1.0, "longitude", 1.0, "origem_coordenadas", "GPS",
+                        "dispositivo_no_local", true),
+                check("origem das coordenadas em minúsculas", CHECK_ORIGEM_COORDENADAS,
+                        "latitude", 1.0, "longitude", 1.0, "origem_coordenadas", "dispositivo",
+                        "dispositivo_no_local", true),
+                check("origem das coordenadas sem coordenadas", CHECK_ORIGEM_EXIGE_COORDENADAS,
+                        "origem_coordenadas", "DISPOSITIVO", "dispositivo_no_local", true),
+                check("origem do dispositivo sem declaração de dispositivo no local",
+                        CHECK_ORIGEM_EXIGE_DISPOSITIVO,
+                        "latitude", 1.0, "longitude", 1.0, "origem_coordenadas", "DISPOSITIVO"),
+                check("origem do endereço desconhecida", CHECK_ORIGEM_ENDERECO, "origem_endereco", "AUTOMATICO"),
+                check("origem do endereço em minúsculas", CHECK_ORIGEM_ENDERECO, "origem_endereco", "manual"),
+                check("origem do endereço sem endereço", CHECK_ORIGEM_ENDERECO_EXIGE_ENDERECO,
+                        "latitude", 1.0, "longitude", 1.0, "endereco_informado", null, "origem_endereco", "MANUAL"),
+                check("confirmação verdadeira sem endereço", CHECK_CONFIRMADO_EXIGE_ENDERECO,
+                        "latitude", 1.0, "longitude", 1.0, "endereco_informado", null, "endereco_confirmado", true),
+                check("confirmação falsa sem endereço", CHECK_CONFIRMADO_EXIGE_ENDERECO,
+                        "latitude", 1.0, "longitude", 1.0, "endereco_informado", null,
+                        "endereco_confirmado", false),
+                check("dispositivo em outro local com coordenadas", CHECK_DISPOSITIVO_FORA_DO_LOCAL,
+                        "latitude", 1.0, "longitude", 1.0, "dispositivo_no_local", false),
+                check("dispositivo em outro local com precisão", CHECK_DISPOSITIVO_FORA_DO_LOCAL,
+                        "precisao_metros", 5.0, "dispositivo_no_local", false),
+                check("dispositivo em outro local com origem das coordenadas", CHECK_DISPOSITIVO_FORA_DO_LOCAL,
+                        "origem_coordenadas", "DISPOSITIVO", "dispositivo_no_local", false),
+                check("dispositivo em outro local sem endereço", CHECK_DISPOSITIVO_FORA_DO_LOCAL,
+                        "endereco_informado", null, "dispositivo_no_local", false),
+
                 notNull("id"),
                 notNull("descricao"),
                 notNull("telefone_contato"),
@@ -460,6 +590,11 @@ class OcorrenciaSchemaIntegrationTest {
         linha.put("endereco_informado", "Rua Sintética, 100");
         linha.put("status", "RECEBIDA");
         linha.put("registrada_em", "2026-01-01T12:00:00Z");
+        linha.put("precisao_metros", null);
+        linha.put("origem_coordenadas", null);
+        linha.put("origem_endereco", null);
+        linha.put("endereco_confirmado", null);
+        linha.put("dispositivo_no_local", null);
         for (int i = 0; i < sobrescritas.length; i += 2) {
             linha.put((String) sobrescritas[i], sobrescritas[i + 1]);
         }
@@ -504,9 +639,11 @@ class OcorrenciaSchemaIntegrationTest {
             for (int i = 0; i < COLUNAS.size(); i++) {
                 String coluna = COLUNAS.get(i);
                 Object valor = linha.get(coluna);
-                boolean decimal = coluna.equals("latitude") || coluna.equals("longitude");
+                boolean decimal = coluna.equals("latitude") || coluna.equals("longitude")
+                        || coluna.equals("precisao_metros");
+                boolean booleano = coluna.equals("endereco_confirmado") || coluna.equals("dispositivo_no_local");
                 if (valor == null) {
-                    statement.setNull(i + 1, decimal ? Types.DOUBLE : Types.VARCHAR);
+                    statement.setNull(i + 1, decimal ? Types.DOUBLE : booleano ? Types.BOOLEAN : Types.VARCHAR);
                 } else {
                     statement.setObject(i + 1, valor);
                 }

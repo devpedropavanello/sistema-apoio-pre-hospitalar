@@ -39,7 +39,12 @@ public class RegistrarOcorrenciaService implements RegistrarOcorrenciaUseCase {
                 : Localizacao.create(
                         localizacaoInput.latitude(),
                         localizacaoInput.longitude(),
-                        localizacaoInput.enderecoInformado());
+                        localizacaoInput.enderecoInformado(),
+                        localizacaoInput.precisaoMetros(),
+                        localizacaoInput.origemCoordenadas(),
+                        localizacaoInput.origemEndereco(),
+                        localizacaoInput.enderecoConfirmado(),
+                        localizacaoInput.dispositivoNoLocal());
 
         OcorrenciaId id = OcorrenciaId.generate();
         Instant registradaEm = clock.instant().truncatedTo(ChronoUnit.MICROS);
