@@ -18,6 +18,8 @@ import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.Ocorrencia
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Localizacao;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Ocorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaInvalidaException;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemCoordenadas;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemEndereco;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.StatusOcorrencia;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -74,6 +76,44 @@ class RegistrarOcorrenciaServiceTest {
                 () -> assertEquals(campo, e.getCampo()),
                 () -> assertEquals(codigo, e.getCodigo()));
         verifyNoInteractions(ocorrenciaRepository);
+    }
+
+    @Test
+    void registraOcorrenciaComMetadadosDeLocalizacaoPreservandoFalsoEZero() {
+        service.registrar(comando("Queda de moto", TELEFONE, new LocalizacaoInput(0.0, 0.0, "Rua", 0.0,
+                OrigemCoordenadas.DISPOSITIVO, OrigemEndereco.SUGESTAO, false, true)));
+
+        Localizacao localizacao = salva().localizacao();
+        assertAll(
+                () -> assertEquals(0.0, localizacao.latitude().orElseThrow()),
+                () -> assertEquals(0.0, localizacao.precisaoMetros().orElseThrow()),
+                () -> assertEquals(OrigemCoordenadas.DISPOSITIVO, localizacao.origemCoordenadas().orElseThrow()),
+                () -> assertEquals(OrigemEndereco.SUGESTAO, localizacao.origemEndereco().orElseThrow()),
+                () -> assertEquals(false, localizacao.enderecoConfirmado().orElseThrow()),
+                () -> assertEquals(true, localizacao.dispositivoNoLocal().orElseThrow()));
+    }
+
+    @Test
+    void registraLocalizacaoLegadaSemMetadados() {
+        service.registrar(comando("Queda de moto", TELEFONE, new LocalizacaoInput(1.0, 2.0, "Rua")));
+
+        Localizacao localizacao = salva().localizacao();
+        assertAll(
+                () -> assertEquals(true, localizacao.precisaoMetros().isEmpty()),
+                () -> assertEquals(true, localizacao.origemCoordenadas().isEmpty()),
+                () -> assertEquals(true, localizacao.origemEndereco().isEmpty()),
+                () -> assertEquals(true, localizacao.enderecoConfirmado().isEmpty()),
+                () -> assertEquals(true, localizacao.dispositivoNoLocal().isEmpty()));
+    }
+
+    @Test
+    void naoPersisteMetadadosIncompativeis() {
+        assertInvalido("dispositivoNoLocal", "METADADOS_INCOMPATIVEIS",
+                comando("Queda de moto", TELEFONE,
+                        new LocalizacaoInput(1.0, 2.0, "Rua", null, null, null, null, false)));
+        assertInvalido("precisaoMetros", "FORA_DO_INTERVALO",
+                comando("Queda de moto", TELEFONE,
+                        new LocalizacaoInput(1.0, 2.0, null, -1.0, OrigemCoordenadas.DISPOSITIVO, null, null, true)));
     }
 
     @Test

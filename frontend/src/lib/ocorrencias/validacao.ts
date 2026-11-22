@@ -1,9 +1,11 @@
-import type {
-  CodigoErroValidacao,
-  ErroValidacao,
-  LocalizacaoRegistro,
-  RegistroOcorrenciaPayload,
-  ResultadoMontagem,
+import {
+  ORIGENS_COORDENADAS,
+  ORIGENS_ENDERECO,
+  type CodigoErroValidacao,
+  type ErroValidacao,
+  type LocalizacaoRegistro,
+  type RegistroOcorrenciaPayload,
+  type ResultadoMontagem,
 } from "./tipos";
 
 export const TAMANHO_MAXIMO_DESCRICAO = 4000;
@@ -16,7 +18,16 @@ const ESPACOS_INICIAIS = new RegExp(`^[${ESPACOS_JAVA}]+`);
 const ESPACOS_FINAIS = new RegExp(`[${ESPACOS_JAVA}]+$`);
 
 const CAMPOS_RAIZ = ["descricao", "telefoneContato", "localizacao"] as const;
-const CAMPOS_LOCALIZACAO = ["enderecoInformado", "latitude", "longitude"] as const;
+const CAMPOS_LOCALIZACAO = [
+  "enderecoInformado",
+  "latitude",
+  "longitude",
+  "precisaoMetros",
+  "origemCoordenadas",
+  "origemEndereco",
+  "enderecoConfirmado",
+  "dispositivoNoLocal",
+] as const;
 
 export function removerEspacosComoJava(texto: string): string {
   return texto.replace(ESPACOS_INICIAIS, "").replace(ESPACOS_FINAIS, "");
@@ -32,6 +43,10 @@ function ehObjetoSimples(valor: unknown): valor is Record<string, unknown> {
 
 function ehNumeroFinito(valor: unknown): valor is number {
   return typeof valor === "number" && Number.isFinite(valor);
+}
+
+function ehOpcaoDe<T extends string>(opcoes: readonly T[], valor: unknown): valor is T {
+  return typeof valor === "string" && opcoes.some((opcao) => opcao === valor);
 }
 
 function primeiraChaveDesconhecida(
@@ -67,7 +82,16 @@ export function montarPayloadRegistro(entrada: unknown): ResultadoMontagem {
     return { ok: false, campo: `localizacao.${chaveExtraLocalizacao}` };
   }
 
-  const { enderecoInformado, latitude, longitude } = localizacao;
+  const {
+    enderecoInformado,
+    latitude,
+    longitude,
+    precisaoMetros,
+    origemCoordenadas,
+    origemEndereco,
+    enderecoConfirmado,
+    dispositivoNoLocal,
+  } = localizacao;
   const montada: LocalizacaoRegistro = {};
 
   if (enderecoInformado !== undefined && enderecoInformado !== null) {
@@ -87,6 +111,36 @@ export function montarPayloadRegistro(entrada: unknown): ResultadoMontagem {
       return { ok: false, campo: "localizacao.longitude" };
     }
     montada.longitude = longitude;
+  }
+  if (precisaoMetros !== undefined && precisaoMetros !== null) {
+    if (!ehNumeroFinito(precisaoMetros)) {
+      return { ok: false, campo: "localizacao.precisaoMetros" };
+    }
+    montada.precisaoMetros = precisaoMetros;
+  }
+  if (origemCoordenadas !== undefined && origemCoordenadas !== null) {
+    if (!ehOpcaoDe(ORIGENS_COORDENADAS, origemCoordenadas)) {
+      return { ok: false, campo: "localizacao.origemCoordenadas" };
+    }
+    montada.origemCoordenadas = origemCoordenadas;
+  }
+  if (origemEndereco !== undefined && origemEndereco !== null) {
+    if (!ehOpcaoDe(ORIGENS_ENDERECO, origemEndereco)) {
+      return { ok: false, campo: "localizacao.origemEndereco" };
+    }
+    montada.origemEndereco = origemEndereco;
+  }
+  if (enderecoConfirmado !== undefined && enderecoConfirmado !== null) {
+    if (typeof enderecoConfirmado !== "boolean") {
+      return { ok: false, campo: "localizacao.enderecoConfirmado" };
+    }
+    montada.enderecoConfirmado = enderecoConfirmado;
+  }
+  if (dispositivoNoLocal !== undefined && dispositivoNoLocal !== null) {
+    if (typeof dispositivoNoLocal !== "boolean") {
+      return { ok: false, campo: "localizacao.dispositivoNoLocal" };
+    }
+    montada.dispositivoNoLocal = dispositivoNoLocal;
   }
 
   return { ok: true, payload: { descricao, telefoneContato, localizacao: montada } };

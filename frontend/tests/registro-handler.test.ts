@@ -255,6 +255,116 @@ describe("campos opcionais de localização nulos (compatibilidade com o contrat
   });
 });
 
+describe("metadados opcionais de localização", () => {
+  const COMPLETA = {
+    latitude: -23.5,
+    longitude: -46.6,
+    enderecoInformado: ENDERECO,
+    precisaoMetros: 12.5,
+    origemCoordenadas: "DISPOSITIVO",
+    origemEndereco: "SUGESTAO_CORRIGIDA",
+    enderecoConfirmado: false,
+    dispositivoNoLocal: true,
+  };
+
+  function corpoCom(localizacao: unknown): string {
+    return JSON.stringify({ descricao: DESCRICAO, telefoneContato: TELEFONE, localizacao });
+  }
+
+  it.each([
+    ["payload legado sem metadados", { enderecoInformado: ENDERECO, latitude: 1, longitude: 2 }],
+    ["payload novo completo", COMPLETA],
+    ["payload novo parcial", { enderecoInformado: ENDERECO, origemEndereco: "MANUAL" }],
+    ["booleanos falsos", { enderecoInformado: ENDERECO, enderecoConfirmado: false, dispositivoNoLocal: false }],
+    [
+      "precisão e coordenadas zero",
+      { latitude: 0, longitude: 0, precisaoMetros: 0, origemCoordenadas: "DISPOSITIVO", dispositivoNoLocal: true },
+    ],
+  ])("encaminha exatamente os campos aprovados e confirma com 201: %s", async (_nome, localizacao) => {
+    const upstream = await subir(responder201);
+
+    const resposta = await handlerPara(upstream.origem)(requisicao(corpoCom(localizacao)));
+
+    expect(resposta.status).toBe(201);
+    expect(await resposta.json()).toEqual({ id: ID, status: "RECEBIDA", registradaEm: REGISTRADA_EM });
+    expect(upstream.requisicoes).toHaveLength(1);
+    expect(JSON.parse(upstream.requisicoes[0]?.corpo ?? "")).toEqual({
+      descricao: DESCRICAO,
+      telefoneContato: TELEFONE,
+      localizacao,
+    });
+  });
+
+  it("descarta metadados nulos antes de encaminhar", async () => {
+    const upstream = await subir(responder201);
+
+    await handlerPara(upstream.origem)(
+      requisicao(
+        corpoCom({
+          enderecoInformado: ENDERECO,
+          precisaoMetros: null,
+          origemCoordenadas: null,
+          origemEndereco: null,
+          enderecoConfirmado: null,
+          dispositivoNoLocal: null,
+        }),
+      ),
+    );
+
+    expect(JSON.parse(upstream.requisicoes[0]?.corpo ?? "").localizacao).toEqual({ enderecoInformado: ENDERECO });
+  });
+
+  it.each([
+    ["campo desconhecido", { enderecoInformado: ENDERECO, precisaoKm: 1 }],
+    ["origemCoordenadas inválida", { latitude: 1, longitude: 2, origemCoordenadas: "GPS" }],
+    ["origemEndereco inválida", { enderecoInformado: ENDERECO, origemEndereco: "AUTOMATICO" }],
+    ["precisão inválida", { latitude: 1, longitude: 2, precisaoMetros: "5" }],
+    ["booleano textual", { enderecoInformado: ENDERECO, enderecoConfirmado: "true" }],
+    ["booleano numérico", { enderecoInformado: ENDERECO, dispositivoNoLocal: 1 }],
+  ])("rejeita com 400 sem consultar o backend: %s", async (_nome, localizacao) => {
+    const upstream = await subir(responder201);
+
+    const resposta = await handlerPara(upstream.origem)(requisicao(corpoCom(localizacao)));
+
+    expect(resposta.status).toBe(400);
+    expect(await resposta.json()).toMatchObject({ codigo: "CORPO_INVALIDO" });
+    expect(upstream.requisicoes).toHaveLength(0);
+  });
+
+  it("delega ao backend a dependência entre metadados e preserva somente campo e código do 422", async () => {
+    const upstream = await subir((_req, resposta) =>
+      responderJson(
+        resposta,
+        422,
+        { campo: "dispositivoNoLocal", codigo: "METADADOS_INCOMPATIVEIS", detail: "Revise o campo informado." },
+        "application/problem+json",
+      ),
+    );
+
+    const resposta = await handlerPara(upstream.origem)(
+      requisicao(corpoCom({ latitude: 1, longitude: 2, enderecoInformado: ENDERECO, dispositivoNoLocal: false })),
+    );
+
+    expect(resposta.status).toBe(422);
+    expect(await resposta.json()).toEqual({ campo: "dispositivoNoLocal", codigo: "METADADOS_INCOMPATIVEIS" });
+    expect(upstream.requisicoes).toHaveLength(1);
+  });
+
+  it("não repete a requisição após falha do backend nem vaza detalhes internos", async () => {
+    const upstream = await subir((_req, resposta) =>
+      responderJson(resposta, 500, { detail: "jdbc:postgresql://interno/precisao_metros" }, "application/problem+json"),
+    );
+
+    const resposta = await handlerPara(upstream.origem)(requisicao(corpoCom(COMPLETA)));
+
+    expect(resposta.status).toBe(502);
+    const texto = JSON.stringify(await resposta.json());
+    expect(texto).not.toContain("jdbc");
+    expect(texto).not.toContain("precisao_metros");
+    expect(upstream.requisicoes).toHaveLength(1);
+  });
+});
+
 describe("respostas do backend", () => {
   it("devolve 201 com somente id, status e registradaEm", async () => {
     const upstream = await subir((_req, resposta) =>

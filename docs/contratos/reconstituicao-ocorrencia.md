@@ -62,6 +62,17 @@ Issuer e subject permanecem opacos, preservando caixa, espaços e Unicode suplem
 Issuer não tem limite de 255; subject mantém o limite de 255 pontos de código do domínio.
 O papel persistido não comprova autorização. O domínio não depende de JPA, JWT ou Spring Security.
 
+`OcorrenciaJpaEntity` mapeia também as cinco colunas nullable da V3 (`precisao_metros`,
+`origem_coordenadas`, `origem_endereco`, `endereco_confirmado` e `dispositivo_no_local`); os
+enums `OrigemCoordenadas` e `OrigemEndereco` são persistidos por nome (`EnumType.STRING`).
+O mapper repassa os oito valores a `Localizacao.create`, que reaplica as invariantes: metadados
+persistidos incoerentes produzem `DadosPersistidosInconsistentesException` e nunca são aceitos
+em silêncio. Registros anteriores à V3 são reconstituídos sem metadados (`Optional` vazio): nada
+é inferido, inclusive `enderecoConfirmado` e `dispositivoNoLocal`, e `false` permanece distinto de
+ausente. A atualização condicional da avaliação não toca nessas colunas. `toDetalhe()` carrega a
+mesma `Localizacao`, mas a resposta HTTP v1 continua expondo somente `latitude`, `longitude` e
+`enderecoInformado`.
+
 `save()` mantém o caminho de criação: `toNewEntity()` produz uma entidade com `isNew() = true`;
 `@PostPersist` e `@PostLoad` continuam marcando a entidade como persistida. A leitura não chama
 `save()` nem altera a linha. Não há operação de atualização de avaliação nesta etapa.

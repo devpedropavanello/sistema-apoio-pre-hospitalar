@@ -7,6 +7,8 @@ import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.Ocorrencia
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Localizacao;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Ocorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaId;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemCoordenadas;
+import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OrigemEndereco;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.StatusOcorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.entity.OcorrenciaJpaEntity;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.mapper.OcorrenciaJpaMapper;
@@ -522,6 +524,43 @@ class OcorrenciaRepositoryJpaAdapterIntegrationTest {
         assertEquals(original.registradaEm(), reconstituida.registradaEm());
         assertEquals(StatusOcorrencia.RECEBIDA, reconstituida.status());
         assertTrue(reconstituida.avaliacao().isEmpty());
+    }
+
+    @Test
+    void persisteEReconstituiMetadadosDeLocalizacaoPreservandoFalsoEZero() throws Exception {
+        Localizacao localizacao = Localizacao.create(0.0, 0.0, ENDERECO, 0.0, OrigemCoordenadas.DISPOSITIVO,
+                OrigemEndereco.SUGESTAO_CORRIGIDA, false, true);
+        Ocorrencia original = ocorrencia(OcorrenciaId.generate(), DESCRICAO, localizacao, REGISTRADA_EM);
+
+        OcorrenciaJpaEntity lida = salvarComFlushClearEConfirmar(original);
+
+        assertEquals(0.0, lida.getPrecisaoMetros());
+        assertEquals(OrigemCoordenadas.DISPOSITIVO, lida.getOrigemCoordenadas());
+        assertEquals(OrigemEndereco.SUGESTAO_CORRIGIDA, lida.getOrigemEndereco());
+        assertEquals(Boolean.FALSE, lida.getEnderecoConfirmado());
+        assertEquals(Boolean.TRUE, lida.getDispositivoNoLocal());
+        Ocorrencia reconstituida = new TransactionTemplate(transactionManager).execute(
+                status -> adapter.buscarPorId(original.id()).orElseThrow());
+        assertNotNull(reconstituida);
+        assertEquals(localizacao, reconstituida.localizacao());
+    }
+
+    @Test
+    void persisteEReconstituiLocalizacaoLegadaSemMetadados() throws Exception {
+        Localizacao legada = Localizacao.create(-23.55052, -46.633308, ENDERECO);
+        Ocorrencia original = ocorrencia(OcorrenciaId.generate(), DESCRICAO, legada, REGISTRADA_EM);
+
+        OcorrenciaJpaEntity lida = salvarComFlushClearEConfirmar(original);
+
+        assertNull(lida.getPrecisaoMetros());
+        assertNull(lida.getOrigemCoordenadas());
+        assertNull(lida.getOrigemEndereco());
+        assertNull(lida.getEnderecoConfirmado());
+        assertNull(lida.getDispositivoNoLocal());
+        Ocorrencia reconstituida = new TransactionTemplate(transactionManager).execute(
+                status -> adapter.buscarPorId(original.id()).orElseThrow());
+        assertNotNull(reconstituida);
+        assertEquals(legada, reconstituida.localizacao());
     }
 
     @Test

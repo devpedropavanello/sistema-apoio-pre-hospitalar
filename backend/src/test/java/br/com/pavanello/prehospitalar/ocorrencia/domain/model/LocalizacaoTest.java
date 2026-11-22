@@ -7,6 +7,7 @@ import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -275,6 +276,224 @@ class LocalizacaoTest {
     @Test
     void naoAplicaToleranciaGeograficaNaComparacao() {
         assertNotEquals(Localizacao.create(1.0, 2.0, null), Localizacao.create(1.0000000001, 2.0, null));
+    }
+
+    private static Localizacao comMetadados(Double lat, Double lon, String endereco, Double precisao,
+            OrigemCoordenadas origemCoordenadas, OrigemEndereco origemEndereco, Boolean confirmado,
+            Boolean dispositivoNoLocal) {
+        return Localizacao.create(lat, lon, endereco, precisao, origemCoordenadas, origemEndereco, confirmado,
+                dispositivoNoLocal);
+    }
+
+    private static void assertMetadadosInvalidos(String campo, String codigo, Double lat, Double lon,
+            String endereco, Double precisao, OrigemCoordenadas origemCoordenadas, OrigemEndereco origemEndereco,
+            Boolean confirmado, Boolean dispositivoNoLocal) {
+        OcorrenciaInvalidaException e = assertThrows(OcorrenciaInvalidaException.class,
+                () -> comMetadados(lat, lon, endereco, precisao, origemCoordenadas, origemEndereco, confirmado,
+                        dispositivoNoLocal));
+        assertEquals(campo, e.getCampo());
+        assertEquals(codigo, e.getCodigo());
+    }
+
+    @Test
+    void fabricaLegadaNaoRegistraMetadados() {
+        Localizacao l = Localizacao.create(-23.55, -46.63, "Rua");
+        assertAll(
+                () -> assertEquals(Optional.empty(), l.precisaoMetros()),
+                () -> assertEquals(Optional.empty(), l.origemCoordenadas()),
+                () -> assertEquals(Optional.empty(), l.origemEndereco()),
+                () -> assertEquals(Optional.empty(), l.enderecoConfirmado()),
+                () -> assertEquals(Optional.empty(), l.dispositivoNoLocal()));
+    }
+
+    @Test
+    void fabricaLegadaEquivaleAFabricaCompletaSemMetadados() {
+        assertEquals(Localizacao.create(1.0, 2.0, "Rua"),
+                comMetadados(1.0, 2.0, "Rua", null, null, null, null, null));
+        assertEquals(Localizacao.create(1.0, 2.0, "Rua").hashCode(),
+                comMetadados(1.0, 2.0, "Rua", null, null, null, null, null).hashCode());
+    }
+
+    @Test
+    void vocabulariosDeOrigemSaoFechados() {
+        assertEquals(java.util.List.of("DISPOSITIVO"),
+                java.util.Arrays.stream(OrigemCoordenadas.values()).map(Enum::name).toList());
+        assertEquals(java.util.List.of("MANUAL", "SUGESTAO", "SUGESTAO_CORRIGIDA"),
+                java.util.Arrays.stream(OrigemEndereco.values()).map(Enum::name).toList());
+    }
+
+    @Test
+    void aceitaCoordenadasDoDispositivoComPrecisao() {
+        Localizacao l = comMetadados(-23.55, -46.63, null, 12.5, OrigemCoordenadas.DISPOSITIVO, null, null, true);
+        assertAll(
+                () -> assertEquals(Optional.of(12.5), l.precisaoMetros()),
+                () -> assertEquals(Optional.of(OrigemCoordenadas.DISPOSITIVO), l.origemCoordenadas()),
+                () -> assertEquals(Optional.of(true), l.dispositivoNoLocal()),
+                () -> assertEquals(Optional.empty(), l.enderecoConfirmado()),
+                () -> assertEquals(Optional.empty(), l.origemEndereco()));
+    }
+
+    @Test
+    void preservaPrecisaoZeroECoordenadasZero() {
+        Localizacao l = comMetadados(0.0, 0.0, null, 0.0, OrigemCoordenadas.DISPOSITIVO, null, null, true);
+        assertAll(
+                () -> assertEquals(Optional.of(0.0), l.precisaoMetros()),
+                () -> assertEquals(Optional.of(0.0), l.latitude()),
+                () -> assertEquals(Optional.of(0.0), l.longitude()));
+    }
+
+    @Test
+    void aceitaOrigemDoDispositivoSemPrecisao() {
+        Localizacao l = comMetadados(1.0, 2.0, null, null, OrigemCoordenadas.DISPOSITIVO, null, null, true);
+        assertEquals(Optional.empty(), l.precisaoMetros());
+        assertEquals(Optional.of(OrigemCoordenadas.DISPOSITIVO), l.origemCoordenadas());
+    }
+
+    @ParameterizedTest
+    @ValueSource(doubles = { -0.0001, -1.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY })
+    void rejeitaPrecisaoNegativaOuNaoFinita(double precisao) {
+        assertMetadadosInvalidos("precisaoMetros", "FORA_DO_INTERVALO", 1.0, 2.0, null, precisao,
+                OrigemCoordenadas.DISPOSITIVO, null, null, true);
+    }
+
+    @Test
+    void rejeitaPrecisaoSemCoordenadas() {
+        assertMetadadosInvalidos("precisaoMetros", "METADADOS_INCOMPATIVEIS", null, null, "Rua", 5.0, null, null,
+                null, null);
+    }
+
+    @Test
+    void rejeitaPrecisaoSemOrigemDoDispositivo() {
+        assertMetadadosInvalidos("precisaoMetros", "METADADOS_INCOMPATIVEIS", 1.0, 2.0, null, 5.0, null, null,
+                null, null);
+    }
+
+    @Test
+    void rejeitaOrigemDasCoordenadasSemCoordenadas() {
+        assertMetadadosInvalidos("origemCoordenadas", "METADADOS_INCOMPATIVEIS", null, null, "Rua", null,
+                OrigemCoordenadas.DISPOSITIVO, null, null, true);
+    }
+
+    @Test
+    void rejeitaOrigemDoDispositivoSemDeclaracaoDeDispositivoNoLocal() {
+        assertMetadadosInvalidos("origemCoordenadas", "METADADOS_INCOMPATIVEIS", 1.0, 2.0, null, null,
+                OrigemCoordenadas.DISPOSITIVO, null, null, null);
+    }
+
+    @Test
+    void rejeitaDispositivoForaDoLocalComCoordenadas() {
+        assertMetadadosInvalidos("dispositivoNoLocal", "METADADOS_INCOMPATIVEIS", 1.0, 2.0, "Rua", null, null,
+                null, null, false);
+    }
+
+    @Test
+    void rejeitaDispositivoForaDoLocalComOrigemEPrecisao() {
+        assertMetadadosInvalidos("dispositivoNoLocal", "METADADOS_INCOMPATIVEIS", 1.0, 2.0, "Rua", 5.0,
+                OrigemCoordenadas.DISPOSITIVO, null, null, false);
+    }
+
+    @Test
+    void rejeitaDispositivoForaDoLocalSemEndereco() {
+        assertInvalida("localizacao", "LOCALIZACAO_INSUFICIENTE", null, null, null);
+        assertMetadadosInvalidos("localizacao", "LOCALIZACAO_INSUFICIENTE", null, null, "   ", null, null, null,
+                null, false);
+    }
+
+    @Test
+    void aceitaDispositivoForaDoLocalComEnderecoSemCoordenadas() {
+        Localizacao l = comMetadados(null, null, "Rua", null, null, OrigemEndereco.MANUAL, null, false);
+        assertEquals(Optional.of(false), l.dispositivoNoLocal());
+        assertEquals(Optional.empty(), l.latitude());
+    }
+
+    @Test
+    void dispositivoNoLocalVerdadeiroNaoConfirmaEndereco() {
+        Localizacao l = comMetadados(null, null, "Rua", null, null, null, null, true);
+        assertEquals(Optional.of(true), l.dispositivoNoLocal());
+        assertEquals(Optional.empty(), l.enderecoConfirmado());
+    }
+
+    @ParameterizedTest
+    @EnumSource(OrigemEndereco.class)
+    void aceitaQualquerOrigemDeEnderecoComEndereco(OrigemEndereco origem) {
+        assertEquals(Optional.of(origem),
+                comMetadados(null, null, "Rua", null, null, origem, null, null).origemEndereco());
+    }
+
+    @Test
+    void procedenciaDoEnderecoNaoImplicaConfirmacao() {
+        Localizacao l = comMetadados(null, null, "Rua", null, null, OrigemEndereco.SUGESTAO, null, null);
+        assertEquals(Optional.of(OrigemEndereco.SUGESTAO), l.origemEndereco());
+        assertEquals(Optional.empty(), l.enderecoConfirmado());
+    }
+
+    @Test
+    void procedenciaEConfirmacaoSaoIndependentes() {
+        assertAll(
+                () -> assertEquals(Optional.of(false), comMetadados(null, null, "Rua", null, null,
+                        OrigemEndereco.SUGESTAO, false, null).enderecoConfirmado()),
+                () -> assertEquals(Optional.of(true), comMetadados(null, null, "Rua", null, null,
+                        OrigemEndereco.MANUAL, true, null).enderecoConfirmado()));
+    }
+
+    @Test
+    void preservaConfirmacaoFalsaDistintaDeAusente() {
+        Localizacao falso = comMetadados(null, null, "Rua", null, null, null, false, null);
+        Localizacao ausente = Localizacao.create(null, null, "Rua");
+        assertEquals(Optional.of(false), falso.enderecoConfirmado());
+        assertNotEquals(falso, ausente);
+    }
+
+    @Test
+    void rejeitaOrigemDoEnderecoSemEndereco() {
+        assertMetadadosInvalidos("origemEndereco", "METADADOS_INCOMPATIVEIS", 1.0, 2.0, null, null, null,
+                OrigemEndereco.MANUAL, null, null);
+        assertMetadadosInvalidos("origemEndereco", "METADADOS_INCOMPATIVEIS", 1.0, 2.0, "   ", null, null,
+                OrigemEndereco.SUGESTAO, null, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void rejeitaConfirmacaoDoEnderecoSemEndereco(boolean confirmado) {
+        assertMetadadosInvalidos("enderecoConfirmado", "METADADOS_INCOMPATIVEIS", 1.0, 2.0, null, null, null,
+                null, confirmado, null);
+    }
+
+    @Test
+    void preservaRegrasAntigasComMetadados() {
+        assertMetadadosInvalidos("localizacao", "COORDENADAS_INCOMPLETAS", 1.0, null, "Rua", null, null, null,
+                null, null);
+        assertMetadadosInvalidos("latitude", "FORA_DO_INTERVALO", 91.0, 2.0, null, 5.0,
+                OrigemCoordenadas.DISPOSITIVO, null, null, true);
+        assertMetadadosInvalidos("enderecoInformado", "TAMANHO_EXCEDIDO", null, null, "a".repeat(501), null, null,
+                OrigemEndereco.MANUAL, null, null);
+    }
+
+    @Test
+    void igualdadeEHashCodeConsideramMetadados() {
+        Localizacao base = comMetadados(1.0, 2.0, "Rua", 5.0, OrigemCoordenadas.DISPOSITIVO,
+                OrigemEndereco.SUGESTAO, true, true);
+        Localizacao igual = comMetadados(1.0, 2.0, " Rua ", 5.0, OrigemCoordenadas.DISPOSITIVO,
+                OrigemEndereco.SUGESTAO, true, true);
+        assertEquals(base, igual);
+        assertEquals(base.hashCode(), igual.hashCode());
+        assertAll(
+                () -> assertNotEquals(base, comMetadados(1.0, 2.0, "Rua", 6.0, OrigemCoordenadas.DISPOSITIVO,
+                        OrigemEndereco.SUGESTAO, true, true)),
+                () -> assertNotEquals(base, comMetadados(1.0, 2.0, "Rua", null, OrigemCoordenadas.DISPOSITIVO,
+                        OrigemEndereco.SUGESTAO, true, true)),
+                () -> assertNotEquals(base, comMetadados(1.0, 2.0, "Rua", 5.0, OrigemCoordenadas.DISPOSITIVO,
+                        OrigemEndereco.MANUAL, true, true)),
+                () -> assertNotEquals(base, comMetadados(1.0, 2.0, "Rua", 5.0, OrigemCoordenadas.DISPOSITIVO,
+                        OrigemEndereco.SUGESTAO, false, true)),
+                () -> assertNotEquals(base, comMetadados(1.0, 2.0, "Rua", null, null,
+                        OrigemEndereco.SUGESTAO, true, true)),
+                () -> assertNotEquals(
+                        comMetadados(null, null, "Rua", null, null, null, null, true),
+                        comMetadados(null, null, "Rua", null, null, null, null, false)),
+                () -> assertNotEquals(
+                        comMetadados(null, null, "Rua", null, null, null, null, true),
+                        comMetadados(null, null, "Rua", null, null, null, null, null)));
     }
 
     @Test

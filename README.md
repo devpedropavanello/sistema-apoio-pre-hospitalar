@@ -121,10 +121,11 @@ Em produção, `OcorrenciaController` é o único chamador de `RegistrarOcorrenc
 | --- | --- |
 | `Ocorrencia` | Agregado. Valida e normaliza descrição (que não pode conter `U+0000`) e telefone, exige localização e define o status inicial `RECEBIDA`. |
 | `OcorrenciaId` | Identificador tipado, que encapsula um `UUID`. `generate()` cria um novo valor. |
-| `Localizacao` | Objeto de valor. Aceita coordenadas, endereço informado (que não pode conter `U+0000`) ou ambos; coordenadas devem vir em par e dentro dos intervalos válidos. |
+| `Localizacao` | Objeto de valor. Aceita coordenadas, endereço informado (que não pode conter `U+0000`) ou ambos; coordenadas devem vir em par e dentro dos intervalos válidos. Aceita também cinco metadados opcionais (`precisaoMetros`, `origemCoordenadas`, `origemEndereco`, `enderecoConfirmado` e `dispositivoNoLocal`), cujas invariantes pertencem ao domínio (veja [Metadados opcionais de localização](#metadados-opcionais-de-localização)). `Localizacao.create(latitude, longitude, endereco)` permanece e não registra metadados. |
+| `OrigemCoordenadas` e `OrigemEndereco` | Enumerações do vocabulário de procedência. `OrigemCoordenadas` tem somente `DISPOSITIVO`; `OrigemEndereco` tem `MANUAL`, `SUGESTAO` e `SUGESTAO_CORRIGIDA`. |
 | `StatusOcorrencia` | Enumeração do estado da ocorrência. Existem `RECEBIDA` e `AVALIADA`; `AVALIADA` indica avaliação manual registrada, sem classificação clínica, despacho nem encaminhamento automático. |
 | `RegistrarOcorrenciaCommand` | Contrato interno de entrada do caso de uso: descrição, telefone de contato e localização. |
-| `LocalizacaoInput` | Contrato interno com latitude, longitude e endereço informado, usado pelo comando. |
+| `LocalizacaoInput` | Contrato interno com latitude, longitude, endereço informado e os cinco metadados opcionais, usado pelo comando. O construtor de três argumentos continua disponível e deixa os metadados ausentes. |
 | `RegistrarOcorrenciaResult` | Contrato interno de saída: identificador, status e instante de registro. |
 | `RegistrarOcorrenciaService` | Implementa o caso de uso: monta a localização, gera o identificador, obtém e trunca o instante, cria o agregado, chama a porta de saída e devolve o resultado. |
 | `OcorrenciaRepository` | Porta de saída. Declara `save(Ocorrencia)` (criação), `buscarPorId(OcorrenciaId)` (leitura, devolvendo `Optional<Ocorrencia>`) e `atualizarAvaliacaoSeRecebida(Ocorrencia)` (atualização condicional da avaliação, que devolve `true` somente quando a ocorrência estava `RECEBIDA` e foi atualizada). |
@@ -161,7 +162,7 @@ Sobre `U+0000`:
 | `OcorrenciaUseCaseConfiguration` | Registra `RegistrarOcorrenciaUseCase`, construindo `RegistrarOcorrenciaService` com o repositório e o `Clock` reais, e os casos de uso de consulta `ConsultarOcorrenciaUseCase` e `ListarOcorrenciasUseCase`. |
 | `OcorrenciaPersistenceConfiguration` | Registra o mapper (`OcorrenciaJpaMapper`) e as portas de saída: `OcorrenciaRepository` (escrita, `OcorrenciaRepositoryJpaAdapter`) e `OcorrenciaConsultaRepository` (leitura, `OcorrenciaConsultaRepositoryJpaAdapter`). |
 | `SpringDataOcorrenciaRepository` | Interface Spring Data JPA, implementada pelo Spring, que dá acesso à tabela `ocorrencias`. |
-| `OcorrenciaHttpConfiguration` | Configura a leitura estrita de JSON exclusivamente para `RegistrarOcorrenciaRequest`, sem alterar o `JsonMapper` global. |
+| `OcorrenciaHttpConfiguration` | Configura a leitura estrita de JSON exclusivamente para `RegistrarOcorrenciaRequest` (incluindo a `LocalizacaoRequest` aninhada) e `AvaliarOcorrenciaRequest`, sem alterar o `JsonMapper` global. |
 
 As configurações ficam em `infrastructure/configuration/`, `infrastructure/persistence/jpa/` e `infrastructure/web/configuration/`.
 
@@ -194,8 +195,31 @@ Requisição (dados sintéticos):
 | `localizacao` | Objeto. Obrigatório. |
 | `localizacao.latitude` e `localizacao.longitude` | Números JSON (inteiros ou decimais, inclusive zero). Devem ser informados em par. |
 | `localizacao.enderecoInformado` | Texto. Opcional. |
+| `localizacao.precisaoMetros` | Número JSON finito, maior ou igual a zero (zero é válido). Opcional. |
+| `localizacao.origemCoordenadas` | Texto. Opcional. Somente `DISPOSITIVO`. |
+| `localizacao.origemEndereco` | Texto. Opcional. `MANUAL`, `SUGESTAO` ou `SUGESTAO_CORRIGIDA`. |
+| `localizacao.enderecoConfirmado` | Booleano JSON. Opcional. |
+| `localizacao.dispositivoNoLocal` | Booleano JSON. Opcional. |
 
 A localização aceita endereço, coordenadas completas ou ambos. A coordenada isolada não é aceita. Essa suficiência, os formatos, os tamanhos e o `U+0000` continuam sendo verificados **somente pelo domínio**; a camada HTTP não duplica essas regras e não normaliza textos (por exemplo, não remove espaços das bordas).
+
+#### Metadados opcionais de localização
+
+Os cinco campos novos de `localizacao` são opcionais e retrocompatíveis: um cliente que não os envia (somente endereço, somente coordenadas ou ambos) continua sendo aceito, com a mesma resposta `201`. Ausente e `null` equivalem a "não informado". `false` e `0` são valores informados e são preservados até o PostgreSQL. Registros anteriores **não** recebem valores inferidos: ficam sem procedência, sem precisão e sem confirmação.
+
+| Campo | Significado | Invariantes verificadas pelo domínio |
+| --- | --- | --- |
+| `precisaoMetros` | Precisão declarada das coordenadas. | Finita e `>= 0` (`FORA_DO_INTERVALO`); exige coordenadas e `origemCoordenadas = DISPOSITIVO` (`METADADOS_INCOMPATIVEIS`). Não há valor padrão. |
+| `origemCoordenadas` | Procedência das coordenadas. | Exige o par de coordenadas e `dispositivoNoLocal = true` (`METADADOS_INCOMPATIVEIS`). Nunca é inferida. |
+| `origemEndereco` | Como o texto do endereço foi formado. | Exige endereço informado (`METADADOS_INCOMPATIVEIS`). |
+| `enderecoConfirmado` | `true`: o cidadão declarou confirmar o texto; `false`: estado conhecido, sem confirmação; ausente: desconhecido. | Qualquer valor exige endereço informado (`METADADOS_INCOMPATIVEIS`). |
+| `dispositivoNoLocal` | `true`: declaração de que o dispositivo está no local; `false`: declaração de que não está; ausente: nenhuma declaração. | `false` exige endereço e não pode coexistir com latitude, longitude, precisão nem origem das coordenadas (`METADADOS_INCOMPATIVEIS`). |
+
+Esses campos descrevem **declarações** do cliente. A procedência do endereço descreve a formação do texto; ela não comprova a veracidade do endereço, a existência de consulta a um geocodificador nem confirmação humana, que é um conceito separado (`enderecoConfirmado`). `dispositivoNoLocal = true` não confirma o endereço. Uma declaração de outro local (`false`) impede que a posição do dispositivo seja gravada como posição da ocorrência. Nenhum geocodificador, rota de sugestão ou interface de localização foi implementado nesta etapa.
+
+Em caso de violação, o `422` informa o campo e o código do primeiro erro, na ordem: precisão fora do intervalo, `dispositivoNoLocal = false`, `origemCoordenadas`, `precisaoMetros`, `origemEndereco` e `enderecoConfirmado`. O código `METADADOS_INCOMPATIVEIS` indica combinação incompatível entre campos válidos isoladamente.
+
+O `GET /api/v1/ocorrencias/{id}` (contrato v1) **não** expõe os novos campos: a localização continua com somente `latitude`, `longitude` e `enderecoInformado`.
 
 Resposta de sucesso, `HTTP 201 Created`:
 
@@ -214,16 +238,18 @@ Resposta de sucesso, `HTTP 201 Created`:
 
 ### Leitura estrita do JSON
 
-A requisição é lida de forma estrita **somente** para `RegistrarOcorrenciaRequest`, por meio de um mapper dedicado registrado no conversor JSON do Spring MVC para esse tipo (tipos de mídia `application/json` e `application/*+json`). O `JsonMapper` global e a leitura de outros tipos não são alterados. Resultam em `400`:
+A leitura estrita vale **somente** para os corpos `RegistrarOcorrenciaRequest` (incluindo a `LocalizacaoRequest` aninhada) e `AvaliarOcorrenciaRequest`, por meio de um mapper dedicado registrado no conversor JSON do Spring MVC para esses dois tipos (tipos de mídia `application/json` e `application/*+json`). O `JsonMapper` global e a leitura de outros tipos não são alterados. No registro, resultam em `400`:
 
 - corpo ausente, vazio, `null` ou malformado, e raiz que não seja um objeto;
 - propriedades desconhecidas na raiz ou em `localizacao` (inclusive `id`, `status` e `registradaEm` enviados pelo cliente);
 - número ou booleano em campo textual;
-- string, booleano, array ou objeto em `latitude` ou `longitude`, inclusive `"NaN"` e `"Infinity"` entre aspas;
+- string, booleano, array ou objeto em `latitude`, `longitude` ou `precisaoMetros`, inclusive `"NaN"` e `"Infinity"` entre aspas;
+- em `origemCoordenadas` e `origemEndereco`, qualquer representação diferente do literal textual exato (`DISPOSITIVO`; `MANUAL`, `SUGESTAO` ou `SUGESTAO_CORRIGIDA`): valor desconhecido, caixa diferente (`"manual"`), ordinal numérico ou textual (`1`, `"1"`), texto com espaços nas bordas (`" MANUAL "`), texto vazio, booleano, array ou objeto. Nenhum `trim` ou conversão de caixa é aplicado;
+- texto (inclusive `"true"` e `"false"`), número ou texto vazio em `enderecoConfirmado` e `dispositivoNoLocal`;
 - `NaN` ou `Infinity` sem aspas;
 - caractere de controle `U+0000` cru dentro do JSON.
 
-`null` e campos ausentes são preservados e entregues ao domínio, que responde `422`. Zero é preservado.
+`null` e campos ausentes não são erros de leitura: são preservados e entregues ao domínio. Os cinco metadados de localização são opcionais, e ausente ou `null` significa "não informado", sem erro. Os campos obrigatórios existentes (`descricao`, `telefoneContato` e `localizacao` com endereço ou par de coordenadas) continuam sujeitos às validações do domínio. O `422` ocorre somente quando uma regra semântica ou uma obrigatoriedade efetiva é violada; uma combinação incompatível de metadados resulta no erro público correspondente (`METADADOS_INCOMPATIVEIS`, ou `FORA_DO_INTERVALO` para a precisão). Zero e `false` são preservados.
 
 Sobre `U+0000` nas requisições:
 
@@ -313,7 +339,7 @@ Regras de acesso:
 
 O Flyway é responsável pelas alterações versionadas do schema. O Hibernate está configurado com `ddl-auto: validate`: ele apenas valida o mapeamento contra o schema existente e **não cria nem atualiza tabelas**.
 
-A migration atual é `backend/src/main/resources/db/migration/V1__create_ocorrencias.sql`, que cria a tabela `ocorrencias`. O Flyway guarda o histórico na tabela `flyway_schema_history`: cada migration é aplicada uma única vez por banco, e as já aplicadas são validadas a cada inicialização. O Flyway está habilitado na aplicação, portanto a V1 é aplicada ao banco quando a API inicia sobre um banco que ainda não a tem.
+As migrations são `V1__create_ocorrencias.sql` (cria a tabela `ocorrencias`), `V2__add_avaliacao_ocorrencias.sql` (avaliação manual) e `V3__add_metadados_localizacao_ocorrencias.sql` (metadados opcionais de localização), todas em `backend/src/main/resources/db/migration/`. A V1 e a V2 permanecem inalteradas. O Flyway guarda o histórico na tabela `flyway_schema_history`: cada migration é aplicada uma única vez por banco, e as já aplicadas são validadas a cada inicialização. O Flyway está habilitado na aplicação, portanto a V1 é aplicada ao banco quando a API inicia sobre um banco que ainda não a tem.
 
 ### Tabela `ocorrencias`
 
@@ -344,6 +370,34 @@ Constraints definidas na V1:
 | `ck_ocorrencias_registrada_em_finita` | `registrada_em` deve ser um instante finito. |
 
 A migration não cria índices além do que decorre da chave primária.
+
+#### V3 — metadados opcionais de localização
+
+A V3 é exclusivamente aditiva: não remove nem altera colunas, tabelas ou constraints existentes, não define valores padrão e não faz backfill. As linhas anteriores ficam com `NULL` nas novas colunas. Ela não foi aplicada a nenhum banco persistente do laboratório; foi exercitada somente em PostgreSQL descartável.
+
+| Coluna | Tipo SQL | Nulo |
+| --- | --- | --- |
+| `precisao_metros` | `DOUBLE PRECISION` | Sim |
+| `origem_coordenadas` | `VARCHAR(16)` | Sim |
+| `origem_endereco` | `VARCHAR(24)` | Sim |
+| `endereco_confirmado` | `BOOLEAN` | Sim |
+| `dispositivo_no_local` | `BOOLEAN` | Sim |
+
+| Constraint | Regra |
+| --- | --- |
+| `ck_ocorrencias_precisao_metros` | Nula ou finita e `>= 0` (rejeita `NaN` e infinitos). |
+| `ck_ocorrencias_origem_coordenadas` | Nula ou `DISPOSITIVO`. |
+| `ck_ocorrencias_origem_endereco` | Nula ou `MANUAL`, `SUGESTAO` ou `SUGESTAO_CORRIGIDA`. |
+| `ck_ocorrencias_origem_coordenadas_exige_coordenadas` | A origem das coordenadas exige latitude e longitude. |
+| `ck_ocorrencias_origem_coordenadas_exige_dispositivo_no_local` | A origem das coordenadas exige `dispositivo_no_local` verdadeiro. |
+| `ck_ocorrencias_precisao_exige_origem_dispositivo` | A precisão exige coordenadas e origem `DISPOSITIVO` (avaliada com `IS TRUE`, para que `NULL` não satisfaça o `CHECK`). |
+| `ck_ocorrencias_origem_endereco_exige_endereco` | A origem do endereço exige endereço informado com conteúdo. |
+| `ck_ocorrencias_endereco_confirmado_exige_endereco` | A confirmação (inclusive `false`) exige endereço informado com conteúdo. |
+| `ck_ocorrencias_dispositivo_fora_do_local` | `dispositivo_no_local = false` exige endereço com conteúdo e proíbe latitude, longitude, precisão e origem das coordenadas. |
+
+"Com conteúdo" segue a normalização do domínio (`String.strip()`): o texto não pode ser composto somente pelos caracteres que `Character.isWhitespace` reconhece (por exemplo, tabulação, quebras de linha, `U+2028` e `U+3000`). A verificação usa `BTRIM` com o mesmo repertório explícito da V2 e só se aplica quando o metadado correspondente está presente: linhas sem os novos metadados continuam regidas apenas pelas constraints da V1.
+
+A entidade JPA persiste os enums por nome (`EnumType.STRING`). A avaliação manual atualiza somente as colunas de avaliação e não altera os metadados da localização.
 
 ### Comportamento da persistência
 
