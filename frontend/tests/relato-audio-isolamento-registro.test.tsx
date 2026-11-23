@@ -113,6 +113,7 @@ async function preencherFormulario(usuario: Usuario): Promise<void> {
     await usuario.click(campo);
     await usuario.paste(valor);
   }
+  await usuario.click(screen.getByRole("button", { name: "Confirmar este endereço" }));
 }
 
 function ultimoGravador(): GravadorFalso {

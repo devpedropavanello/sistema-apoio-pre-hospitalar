@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { precisaoValida } from "./localizacao-registro";
+
 export type Coordenadas = {
   readonly latitude: number;
   readonly longitude: number;
@@ -9,6 +11,7 @@ export type Coordenadas = {
 
 export type MotivoDaFalha =
   | "indisponivel"
+  | "contexto-inseguro"
   | "permissao-negada"
   | "posicao-indisponivel"
   | "tempo-esgotado"
@@ -17,7 +20,12 @@ export type MotivoDaFalha =
 export type EstadoLocalizacao =
   | { readonly situacao: "inativa" }
   | { readonly situacao: "capturando" }
-  | { readonly situacao: "obtida"; readonly coordenadas: Coordenadas }
+  | {
+      readonly situacao: "obtida";
+      readonly captura: number;
+      readonly coordenadas: Coordenadas;
+      readonly precisaoMetros?: number;
+    }
   | { readonly situacao: "falha"; readonly motivo: MotivoDaFalha };
 
 const OPCOES_DE_CAPTURA: PositionOptions = {
@@ -43,14 +51,25 @@ function coordenadaValida(valor: unknown, limite: number): valor is number {
   return typeof valor === "number" && Number.isFinite(valor) && valor >= -limite && valor <= limite;
 }
 
-function extrairCoordenadas(posicao: unknown): Coordenadas | undefined {
-  const coords = (posicao as { coords?: { latitude?: unknown; longitude?: unknown } } | null | undefined)?.coords;
+type Leitura = { readonly coordenadas: Coordenadas; readonly precisaoMetros?: number };
+
+function extrairLeitura(posicao: unknown): Leitura | undefined {
+  const coords = (
+    posicao as { coords?: { latitude?: unknown; longitude?: unknown; accuracy?: unknown } } | null | undefined
+  )?.coords;
   const latitude = coords?.latitude;
   const longitude = coords?.longitude;
-  if (coordenadaValida(latitude, LIMITE_LATITUDE) && coordenadaValida(longitude, LIMITE_LONGITUDE)) {
-    return { latitude, longitude };
+  if (!coordenadaValida(latitude, LIMITE_LATITUDE) || !coordenadaValida(longitude, LIMITE_LONGITUDE)) {
+    return undefined;
   }
-  return undefined;
+  const precisao = coords?.accuracy;
+  return precisaoValida(precisao)
+    ? { coordenadas: { latitude, longitude }, precisaoMetros: precisao }
+    : { coordenadas: { latitude, longitude } };
+}
+
+function contextoInseguro(): boolean {
+  return typeof window !== "undefined" && window.isSecureContext === false;
 }
 
 function motivoDoErro(erro: unknown): MotivoDaFalha {
@@ -95,6 +114,10 @@ export function useLocalizacaoAtual(): LocalizacaoAtual {
     if (capturaPendente.current) {
       return;
     }
+    if (contextoInseguro()) {
+      setEstado(falha("contexto-inseguro"));
+      return;
+    }
     const geolocalizacao = typeof navigator === "undefined" ? undefined : navigator.geolocation;
     if (!geolocalizacao) {
       setEstado(falha("indisponivel"));
@@ -117,11 +140,11 @@ export function useLocalizacaoAtual(): LocalizacaoAtual {
     try {
       geolocalizacao.getCurrentPosition(
         (posicao) => {
-          const coordenadas = extrairCoordenadas(posicao);
+          const leitura = extrairLeitura(posicao);
           concluir(
-            coordenadas === undefined
+            leitura === undefined
               ? falha("coordenadas-invalidas")
-              : { situacao: "obtida", coordenadas },
+              : { situacao: "obtida", captura: solicitacao, ...leitura },
           );
         },
         (erro) => concluir(falha(motivoDoErro(erro))),

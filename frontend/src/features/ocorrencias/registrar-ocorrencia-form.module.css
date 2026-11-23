@@ -306,3 +306,17 @@
 .opcao p {
   grid-column: 2;
 }
+
+.sugestao {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px dashed var(--cor-borda);
+  border-radius: 0.5rem;
+}
+
+.sugestao p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

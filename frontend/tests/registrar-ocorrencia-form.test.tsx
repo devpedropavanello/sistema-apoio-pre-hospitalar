@@ -55,6 +55,7 @@ async function preencher(
   await usuario.type(campoDescricao(), descricao);
   await usuario.type(campoTelefone(), telefone);
   await usuario.type(campoEndereco(), endereco);
+  await usuario.click(screen.getByRole("button", { name: "Confirmar este endereço" }));
 }
 
 async function colar(usuario: ReturnType<typeof userEvent.setup>, campo: HTMLElement, texto: string) {
@@ -225,7 +226,7 @@ describe("RegistrarOcorrenciaForm — envio", () => {
     expect(corpoEnviado()).toEqual({
       descricao: DESCRICAO,
       telefoneContato: TELEFONE,
-      localizacao: { enderecoInformado: ENDERECO },
+      localizacao: { enderecoInformado: ENDERECO, origemEndereco: "MANUAL", enderecoConfirmado: true },
     });
     const cabecalhos = new Headers(init?.headers);
     expect([...cabecalhos.keys()].sort()).toEqual(["accept", "content-type"]);
@@ -362,6 +363,42 @@ describe("RegistrarOcorrenciaForm — erros do BFF/backend", () => {
     await usuario.click(botaoEnviar());
 
     await waitFor(() => expect(obterControle().getAttribute("aria-invalid")).toBe("true"));
+  });
+
+  it.each([
+    ["origemEndereco", "METADADOS_INCOMPATIVEIS"],
+    ["enderecoConfirmado", "METADADOS_INCOMPATIVEIS"],
+  ])("mapeia o 422 de %s para o endereço, com mensagem específica e foco no campo", async (campo, codigo) => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValue(resposta(422, { campo, codigo }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(campoEndereco().getAttribute("aria-invalid")).toBe("true"));
+    expect(textoDoErro(campoEndereco())).toMatch(/informações sobre o endereço não foram aceitas/i);
+    expect(document.activeElement).toBe(campoEndereco());
+    expect(campoEndereco().value).toBe(ENDERECO);
+  });
+
+  it.each([
+    ["precisaoMetros", "FORA_DO_INTERVALO"],
+    ["origemCoordenadas", "METADADOS_INCOMPATIVEIS"],
+    ["dispositivoNoLocal", "METADADOS_INCOMPATIVEIS"],
+  ])("mapeia o 422 de %s para a pergunta sobre o dispositivo e a foca", async (campo, codigo) => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValue(resposta(422, { campo, codigo }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    const grupo = screen.getByRole("radiogroup", { name: "Este dispositivo está no local da ocorrência?" });
+    await waitFor(() => expect(grupo.getAttribute("aria-invalid")).toBe("true"));
+    expect(textoDoErro(grupo)).toMatch(/localização do dispositivo não foram aceitas/i);
+    expect(document.activeElement).toBe(within(grupo).getByRole("radio", { name: "Sim" }));
+    expect(campoEndereco().getAttribute("aria-invalid")).toBe("false");
   });
 
   it("trata campo 422 desconhecido com mensagem geral, sem expor o valor retornado", async () => {

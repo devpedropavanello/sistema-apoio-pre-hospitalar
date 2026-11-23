@@ -50,6 +50,10 @@ async function preencherFormulario(usuario: ReturnType<typeof userEvent.setup>):
   await usuario.type(endereco, ENDERECO);
 }
 
+async function confirmarEndereco(usuario: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await usuario.click(screen.getByRole("button", { name: "Confirmar este endereço" }));
+}
+
 function valoresDosCampos(): string[] {
   const { descricao, telefone, endereco } = campos();
   return [descricao.value, telefone.value, endereco.value];
@@ -86,6 +90,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     expect(grupoAudio().textContent).toMatch(/não oferece gravação de áudio/i);
 
     await preencherFormulario(usuario);
+    await confirmarEndereco(usuario);
     await usuario.click(screen.getByRole("button", { name: "Registrar ocorrência" }));
 
     expect(chamadasPara("/api/v1/ocorrencias")).toBe(1);
@@ -140,10 +145,41 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     expect(grupoAudio().textContent).toMatch(/indisponível ou não está habilitado/i);
     expect(valoresDosCampos()).toEqual([DESCRICAO, TELEFONE, ENDERECO]);
 
+    await confirmarEndereco(usuario);
     await usuario.click(screen.getByRole("button", { name: "Registrar ocorrência" }));
 
     expect(chamadasPara("/api/v1/ocorrencias")).toBe(1);
     expect(screen.getByRole("status").textContent).toContain(ID);
+  });
+
+  it("transcrever e aplicar o texto não solicitam o GPS, não consultam a sugestão e não alteram a localização", async () => {
+    ambiente = prepararAmbienteDeAudio();
+    const getCurrentPosition = vi.fn();
+    Object.defineProperty(navigator, "geolocation", { value: { getCurrentPosition }, configurable: true });
+    const usuario = userEvent.setup();
+    fetchMock.mockImplementation(async () => json(200, { texto: "Texto transcrito." }));
+    try {
+      render(<RegistrarOcorrenciaForm />);
+      await usuario.type(campos().telefone, TELEFONE);
+      await usuario.type(campos().endereco, ENDERECO);
+      await confirmarEndereco(usuario);
+      await usuario.click(botaoAudio("Gravar relato por áudio"));
+      await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
+      const gravador = GravadorFalso.instancias[0] as GravadorFalso;
+      gravador.emitirDados(4);
+      await usuario.click(botaoAudio("Parar gravação"));
+      gravador.emitirParada();
+      await act(async () => undefined);
+      await usuario.click(botaoAudio("Usar na descrição"));
+
+      expect(getCurrentPosition).not.toHaveBeenCalled();
+      expect(chamadasPara("/api/v1/localizacoes/sugestao-endereco")).toBe(0);
+      expect(campos().endereco.value).toBe(ENDERECO);
+      expect(screen.getByText("Endereço confirmado por você.")).toBeTruthy();
+      expect(campos().descricao.value).toContain("Texto transcrito.");
+    } finally {
+      Reflect.deleteProperty(navigator, "geolocation");
+    }
   });
 
   it("as validações do registro continuam valendo com uma gravação em transcrição", async () => {
@@ -203,6 +239,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     expect(document.activeElement).toBe(campos().endereco);
     expect(chamadasPara("/api/v1/ocorrencias")).toBe(0);
 
+    await confirmarEndereco(usuario);
     await usuario.click(screen.getByRole("button", { name: "Registrar ocorrência" }));
 
     expect(chamadasPara("/api/v1/ocorrencias")).toBe(1);
