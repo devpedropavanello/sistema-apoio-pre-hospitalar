@@ -1,6 +1,12 @@
+import type { Viewport } from "next";
 import Image from "next/image";
 
+import { InstalarAplicativo } from "../features/ocorrencias/instalar-aplicativo";
 import { RegistrarOcorrenciaForm } from "../features/ocorrencias/registrar-ocorrencia-form";
+
+export const viewport: Viewport = {
+  themeColor: "#B91C1C",
+};
 
 export default function PaginaInicial() {
   return (
@@ -30,6 +36,7 @@ export default function PaginaInicial() {
             </p>
             <p className="publicoSubtitulo">Protótipo acadêmico</p>
           </div>
+          <InstalarAplicativo />
         </div>
       </header>
       <main className="pagina publicoPagina">

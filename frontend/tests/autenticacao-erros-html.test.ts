@@ -114,7 +114,7 @@ function expectarDocumentoHtml(texto: string): void {
   expect(texto).toContain("<main>");
   expect(texto).toContain("<h1>");
   expect(texto).toContain('<a href="/profissional">');
-  expect(texto).toContain('<link rel="icon" href="/icon.svg" type="image/svg+xml">');
+  expect(texto).toContain('<link rel="icon" href="/icon.png" type="image/png">');
   expect(texto.toLowerCase()).not.toContain("<script");
   expect(texto.toLowerCase()).not.toMatch(/\son[a-z]+=/);
 }

@@ -1,6 +1,14 @@
 import type { ReactNode } from "react";
 
-export type NomeDoIcone = "descricao" | "telefone" | "localizacao" | "microfone" | "mira" | "confirmacao" | "envio";
+export type NomeDoIcone =
+  | "descricao"
+  | "telefone"
+  | "localizacao"
+  | "microfone"
+  | "mira"
+  | "confirmacao"
+  | "envio"
+  | "ambulancia";
 
 const TRACOS: Record<NomeDoIcone, ReactNode> = {
   descricao: (
@@ -33,6 +41,14 @@ const TRACOS: Record<NomeDoIcone, ReactNode> = {
   ),
   confirmacao: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   envio: <path d="M21 3L3 10.4l7 3.1L13.6 21zM21 3L10 13.5" />,
+  ambulancia: (
+    <>
+      <path d="M5.7 18H4a1 1 0 0 1-1-1V9.5A1.5 1.5 0 0 1 4.5 8H14v10M9.3 18h5.4M14 10.5h3.4l3.6 4V17a1 1 0 0 1-1 1h-1.7" />
+      <path d="M10.5 8V7a2 2 0 0 1 4 0v1M12.5 2v1.2M8.6 3.1l.9.9M16.4 3.1l-.9.9M3 13.5h17.5" />
+      <circle cx="7.5" cy="18" r="1.8" />
+      <circle cx="16.5" cy="18" r="1.8" />
+    </>
+  ),
 };
 
 type Props = {

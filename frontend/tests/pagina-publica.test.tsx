@@ -1,7 +1,8 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
-import PaginaInicial from "../src/app/page";
+import { viewport as viewportDoLayout } from "../src/app/layout";
+import PaginaInicial, { viewport as viewportPublico } from "../src/app/page";
 
 afterEach(cleanup);
 
@@ -57,5 +58,27 @@ describe("página pública do cidadão", () => {
     expect(screen.getByRole("button", { name: "Registrar ocorrência" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Confirmar este endereço" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Usar minha localização atual" })).toBeTruthy();
+  });
+
+  it("posiciona a instalação no cabeçalho, fora do formulário de registro", () => {
+    const { container } = render(<PaginaInicial />);
+    const evento = Object.assign(new Event("beforeinstallprompt", { cancelable: true }), {
+      platforms: ["web"],
+      userChoice: new Promise(() => undefined),
+      prompt: () => new Promise(() => undefined),
+    });
+
+    act(() => {
+      window.dispatchEvent(evento);
+    });
+
+    const botao = within(screen.getByRole("banner")).getByRole("button", { name: "Instalar aplicativo" });
+    expect(container.querySelector("form")?.contains(botao)).toBe(false);
+    expect(screen.getByRole("button", { name: "Registrar ocorrência" })).toBeTruthy();
+  });
+
+  it("aplica o vermelho da identidade somente ao tema da página pública", () => {
+    expect(viewportPublico.themeColor).toBe("#B91C1C");
+    expect(viewportDoLayout.themeColor).toBe("#0b57d0");
   });
 });

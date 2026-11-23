@@ -5,8 +5,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import manifest from "../src/app/manifest";
+import { lerPng, type ImagemPng, type Pixel } from "./helpers/png";
 
 const DIRETORIO_PUBLIC = fileURLToPath(new URL("../public", import.meta.url));
+const DIRETORIO_APP = fileURLToPath(new URL("../src/app", import.meta.url));
 const ASSINATURA_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const TIPOS_DE_COR_PNG_VALIDOS = [0, 2, 3, 4, 6];
 const PROFUNDIDADES_PNG_VALIDAS = [1, 2, 4, 8, 16];
@@ -76,7 +78,7 @@ describe("manifesto da PWA", () => {
     });
 
     it("declara as cores do tema e do fundo", () => {
-      expect(definicao.theme_color).toBe("#0b57d0");
+      expect(definicao.theme_color).toBe("#B91C1C");
       expect(definicao.background_color).toBe("#ffffff");
     });
   });
@@ -161,5 +163,207 @@ describe("recursos PNG declarados no manifesto", () => {
     const declarados = (definicao.icons ?? []).map((icone) => icone.src).sort();
 
     expect(declarados).toEqual(ICONES_ESPERADOS.map(({ src }) => src).sort());
+  });
+});
+
+type IconeDeIdentidade = {
+  readonly nome: string;
+  readonly caminho: string;
+  readonly lado: number;
+  readonly opaco: boolean;
+  readonly detalhado: boolean;
+  readonly regiaoDaCarroceria: readonly [esquerda: number, topo: number, direita: number, base: number];
+};
+
+const REGIAO_DA_CARROCERIA_NO_QUADRADO = [0.259, 0.325, 0.474, 0.525] as const;
+const REGIAO_DA_CARROCERIA_NO_MASKABLE = [0.319, 0.368, 0.48, 0.519] as const;
+const RAIO_DA_ZONA_SEGURA = 0.4;
+
+const ICONES_DE_IDENTIDADE: readonly IconeDeIdentidade[] = [
+  {
+    nome: "icon-192",
+    caminho: join(DIRETORIO_PUBLIC, "icons/icon-192.png"),
+    lado: 192,
+    opaco: false,
+    detalhado: true,
+    regiaoDaCarroceria: REGIAO_DA_CARROCERIA_NO_QUADRADO,
+  },
+  {
+    nome: "icon-512",
+    caminho: join(DIRETORIO_PUBLIC, "icons/icon-512.png"),
+    lado: 512,
+    opaco: false,
+    detalhado: true,
+    regiaoDaCarroceria: REGIAO_DA_CARROCERIA_NO_QUADRADO,
+  },
+  {
+    nome: "icon-maskable-512",
+    caminho: join(DIRETORIO_PUBLIC, "icons/icon-maskable-512.png"),
+    lado: 512,
+    opaco: true,
+    detalhado: true,
+    regiaoDaCarroceria: REGIAO_DA_CARROCERIA_NO_MASKABLE,
+  },
+  {
+    nome: "apple-icon",
+    caminho: join(DIRETORIO_APP, "apple-icon.png"),
+    lado: 180,
+    opaco: true,
+    detalhado: true,
+    regiaoDaCarroceria: REGIAO_DA_CARROCERIA_NO_QUADRADO,
+  },
+  {
+    nome: "favicon icon.png",
+    caminho: join(DIRETORIO_APP, "icon.png"),
+    lado: 64,
+    opaco: false,
+    detalhado: false,
+    regiaoDaCarroceria: REGIAO_DA_CARROCERIA_NO_QUADRADO,
+  },
+];
+
+const ICONES_OPACOS = ICONES_DE_IDENTIDADE.filter((icone) => icone.opaco);
+const ICONES_TRANSPARENTES = ICONES_DE_IDENTIDADE.filter((icone) => !icone.opaco);
+const ICONES_DETALHADOS = ICONES_DE_IDENTIDADE.filter((icone) => icone.detalhado);
+
+function claro([vermelho, verde, azul, alfa]: Pixel) {
+  return alfa === 255 && vermelho > 150 && verde > 150 && azul > 150;
+}
+
+function vermelhoDaIdentidade([vermelho, verde, , alfa]: Pixel) {
+  return alfa === 255 && vermelho - verde > 100;
+}
+
+function azulado([vermelho, , azul, alfa]: Pixel) {
+  return alfa > 0 && azul > vermelho + 30;
+}
+
+function coordenadas(imagem: ImagemPng) {
+  const lista: { x: number; y: number; pixel: Pixel }[] = [];
+  for (let y = 0; y < imagem.altura; y++) {
+    for (let x = 0; x < imagem.largura; x++) {
+      lista.push({ x, y, pixel: imagem.pixel(x, y) });
+    }
+  }
+  return lista;
+}
+
+function limitesDoConteudoClaro(imagem: ImagemPng) {
+  const claros = coordenadas(imagem).filter(({ pixel }) => claro(pixel));
+  return {
+    claros,
+    esquerda: Math.min(...claros.map(({ x }) => x)),
+    direita: Math.max(...claros.map(({ x }) => x)),
+    topo: Math.min(...claros.map(({ y }) => y)),
+    base: Math.max(...claros.map(({ y }) => y)),
+  };
+}
+
+function borda(imagem: ImagemPng) {
+  return coordenadas(imagem).filter(
+    ({ x, y }) => x === 0 || y === 0 || x === imagem.largura - 1 || y === imagem.altura - 1,
+  );
+}
+
+describe("identidade visual instalável", () => {
+  it("não publica mais o monograma azul em SVG como favicon", () => {
+    expect(existsSync(join(DIRETORIO_APP, "icon.svg"))).toBe(false);
+  });
+
+  it.each(ICONES_DE_IDENTIDADE)("$nome é um PNG quadrado com as dimensões esperadas", ({ caminho, lado }) => {
+    const imagem = lerPng(caminho);
+
+    expect(imagem.largura).toBe(lado);
+    expect(imagem.altura).toBe(lado);
+  });
+
+  it.each(ICONES_DE_IDENTIDADE)("$nome não contém o azul da identidade anterior", ({ caminho }) => {
+    expect(coordenadas(lerPng(caminho)).filter(({ pixel }) => azulado(pixel))).toEqual([]);
+  });
+
+  it.each(ICONES_OPACOS)("$nome é opaco, sem canal alfa", ({ caminho }) => {
+    const imagem = lerPng(caminho);
+
+    expect(imagem.possuiAlfa).toBe(false);
+  });
+
+  it.each(ICONES_OPACOS)("$nome estende o vermelho até todas as bordas, sem moldura clara", ({ caminho }) => {
+    const pixelsForaDoVermelho = borda(lerPng(caminho)).filter(({ pixel }) => !vermelhoDaIdentidade(pixel));
+
+    expect(pixelsForaDoVermelho).toEqual([]);
+  });
+
+  it.each(ICONES_TRANSPARENTES)("$nome tem cantos transparentes e centro opaco", ({ caminho }) => {
+    const imagem = lerPng(caminho);
+    const ultimo = imagem.largura - 1;
+
+    expect(imagem.possuiAlfa).toBe(true);
+    const cantos: readonly (readonly [number, number])[] = [[0, 0], [ultimo, 0], [0, ultimo], [ultimo, ultimo]];
+    for (const [x, y] of cantos) {
+      expect(imagem.pixel(x, y)[3]).toBe(0);
+    }
+    expect(imagem.pixel(imagem.largura / 2, imagem.altura / 2)[3]).toBe(255);
+  });
+
+  it.each(ICONES_TRANSPARENTES)("$nome não forma halo claro nas bordas semitransparentes", ({ caminho }) => {
+    const halo = coordenadas(lerPng(caminho)).filter(
+      ({ pixel: [, verde, , alfa] }) => alfa > 0 && alfa < 255 && verde > 120,
+    );
+
+    expect(halo).toEqual([]);
+  });
+
+  it("o maskable mantém ambulância, sinalizador e ECG dentro da zona segura de 40%", () => {
+    const imagem = lerPng(join(DIRETORIO_PUBLIC, "icons/icon-maskable-512.png"));
+    const centro = imagem.largura / 2;
+    const { claros } = limitesDoConteudoClaro(imagem);
+    const raioMaximo = Math.max(...claros.map(({ x, y }) => Math.hypot(x + 0.5 - centro, y + 0.5 - centro)));
+
+    expect(claros.length).toBeGreaterThan(0);
+    expect(raioMaximo / imagem.largura).toBeLessThanOrEqual(RAIO_DA_ZONA_SEGURA);
+  });
+
+  it.each(ICONES_DETALHADOS)("$nome preserva o sinalizador acima da ambulância", ({ caminho }) => {
+    const imagem = lerPng(caminho);
+    const { claros, esquerda, direita, topo, base } = limitesDoConteudoClaro(imagem);
+    const faixaSuperior = claros.filter(({ y }) => y < topo + 0.1 * (base - topo));
+
+    expect((direita - esquerda) / imagem.largura).toBeGreaterThan(0.5);
+    expect(Math.min(...faixaSuperior.map(({ x }) => x)) / imagem.largura).toBeGreaterThan(0.4);
+    expect(Math.max(...faixaSuperior.map(({ x }) => x)) / imagem.largura).toBeLessThan(0.75);
+  });
+
+  it.each(ICONES_DETALHADOS)("$nome preserva a linha ECG sob a ambulância", ({ caminho }) => {
+    const imagem = lerPng(caminho);
+    const { esquerda, direita, topo, base } = limitesDoConteudoClaro(imagem);
+    let maiorSequenciaClara = 0;
+    for (let y = Math.floor(base - 0.25 * (base - topo)); y <= base; y++) {
+      let sequencia = 0;
+      for (let x = 0; x < imagem.largura; x++) {
+        sequencia = claro(imagem.pixel(x, y)) ? sequencia + 1 : 0;
+        maiorSequenciaClara = Math.max(maiorSequenciaClara, sequencia);
+      }
+    }
+
+    expect(maiorSequenciaClara / (direita - esquerda)).toBeGreaterThan(0.2);
+  });
+
+  it.each(ICONES_DETALHADOS)("$nome neutraliza a cruz vermelha da carroceria", ({ caminho, regiaoDaCarroceria }) => {
+    const imagem = lerPng(caminho);
+    const emPixels = (fracao: number) => Math.round(fracao * imagem.largura);
+    const [esquerda, topo, direita, base] = [
+      emPixels(regiaoDaCarroceria[0]),
+      emPixels(regiaoDaCarroceria[1]),
+      emPixels(regiaoDaCarroceria[2]),
+      emPixels(regiaoDaCarroceria[3]),
+    ] as const;
+    let vermelhos = 0;
+    for (let y = topo; y < base; y++) {
+      for (let x = esquerda; x < direita; x++) {
+        vermelhos += vermelhoDaIdentidade(imagem.pixel(x, y)) ? 1 : 0;
+      }
+    }
+
+    expect(vermelhos / ((direita - esquerda) * (base - topo))).toBeLessThan(0.25);
   });
 });
