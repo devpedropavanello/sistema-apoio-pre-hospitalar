@@ -32,12 +32,14 @@ body {
 }
 
 .publico {
-  --publico-primaria: #b91c1c;
+  --publico-primaria: #c00715;
   --publico-fundo: #ffffff;
   --publico-superficie: #f8fafc;
+  --publico-banner: #f4f4f6;
+  --publico-titulo: #1c232c;
   --publico-texto: #1f2937;
   --publico-texto-secundario: #475569;
-  --publico-borda-decorativa: #e2e8f0;
+  --publico-borda-decorativa: #e5e6ea;
   --publico-aviso: #92400e;
 
   min-height: 100vh;
@@ -48,51 +50,126 @@ body {
 }
 
 .publicoCabecalho {
-  border-top: 0.25rem solid var(--publico-primaria);
-  border-bottom: 1px solid var(--publico-borda-decorativa);
+  background-color: var(--publico-fundo);
 }
 
 .publicoCabecalhoConteudo {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 0.75rem;
+  align-items: center;
+  gap: 0.875rem;
   max-width: 44rem;
   margin: 0 auto;
-  padding: 0.75rem 1rem;
+  padding: 0.75rem 1rem 0.625rem;
+}
+
+.publicoSimbolo {
+  flex: none;
+  width: 2.625rem;
+  height: 2.625rem;
+  color: var(--publico-primaria);
+}
+
+.publicoIdentidade {
+  min-width: 0;
+  padding-left: 0.875rem;
+  border-left: 2px solid var(--publico-primaria);
 }
 
 .publicoMarca {
   margin: 0;
-  color: var(--publico-primaria);
-  font-size: 1.125rem;
+  color: var(--publico-titulo);
+  font-size: 0.9375rem;
   font-weight: 800;
-  line-height: 1.3;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+
+.publicoMarcaDestaque {
+  display: block;
+  color: var(--publico-primaria);
+  font-size: 1.3333em;
 }
 
 .publicoSubtitulo {
-  margin: 0;
+  margin: 0.125rem 0 0;
   color: var(--publico-texto-secundario);
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
+  line-height: 1.3;
 }
 
 .publicoPagina {
   max-width: 44rem;
-  padding: 1.5rem 1rem 3rem;
+  padding: 0 1rem 3rem;
 }
 
-.publicoPagina h1 {
-  margin: 0 0 1rem;
-  font-size: 1.75rem;
-  line-height: 1.2;
-  text-wrap: balance;
+.publicoBanner {
+  position: relative;
+  container-type: inline-size;
+  overflow: hidden;
+  margin: 0 -1rem;
+  background: linear-gradient(180deg, var(--publico-fundo) 0%, var(--publico-banner) 75%);
+}
+
+.publicoBannerTexto {
+  position: relative;
+  z-index: 1;
+  max-width: 64%;
+  max-width: 64cqi;
+  padding: 0.75rem 0 1.5rem 1rem;
+  padding-bottom: 6.5cqi;
+}
+
+.publicoBanner h1 {
+  margin: 0;
+  padding-left: 0.875rem;
+  border-left: 0.25rem solid var(--publico-primaria);
+  color: var(--publico-titulo);
+  font-size: 1.5rem;
+  font-size: clamp(1.375rem, 6.2cqi, 2.25rem);
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.publicoBannerApoio {
+  margin: 0.375rem 0 0 1.125rem;
+  color: var(--publico-texto-secundario);
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+
+.publicoBannerCena {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  aspect-ratio: 620 / 160;
+  pointer-events: none;
+}
+
+.publicoBannerArte {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.publicoAmbulancia {
+  position: absolute;
+  top: 10%;
+  left: 66.8%;
+  width: 31.5%;
+  height: auto;
 }
 
 .publicoAviso {
-  margin: 0;
+  margin: 1rem 0 0;
   border: 1px solid var(--publico-borda-decorativa);
   border-left: 0.375rem solid var(--publico-aviso);
+  border-radius: 0.75rem;
   background-color: var(--publico-superficie);
+  font-size: 0.9375rem;
 }
 
 @media (min-width: 48rem) {
@@ -101,10 +178,21 @@ body {
   }
 
   .publicoPagina {
-    padding: 2.5rem 1.5rem 4rem;
+    padding: 0.5rem 1.5rem 4rem;
   }
 
-  .publicoPagina h1 {
-    font-size: 2.25rem;
+  .publicoBanner {
+    margin: 0;
+    border: 1px solid var(--publico-borda-decorativa);
+    border-radius: 1.25rem;
+  }
+
+  .publicoBannerTexto {
+    max-width: 58cqi;
+    padding: 1.75rem 0 9cqi 2rem;
+  }
+
+  .publicoAviso {
+    margin-top: 1.5rem;
   }
 }

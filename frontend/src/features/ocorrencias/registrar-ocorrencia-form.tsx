@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type
 
 import type { ErroValidacao, RegistroOcorrenciaPayload } from "../../lib/ocorrencias/tipos";
 import { TAMANHO_MAXIMO_DESCRICAO, TAMANHO_MAXIMO_ENDERECO, validarRegistro } from "../../lib/ocorrencias/validacao";
+import { IconePublico } from "./icone-publico";
 import { LocalizacaoAtual } from "./localizacao-atual";
 import {
   ENDERECO_VAZIO,
@@ -528,7 +529,10 @@ export function RegistrarOcorrenciaForm() {
   return (
     <form className={estilos.formulario} onSubmit={aoEnviar} noValidate aria-busy={enviando}>
       <div className={estilos.secao}>
-        <h2 className={estilos.tituloSecao}>O que aconteceu</h2>
+        <h2 className={estilos.tituloSecao}>
+          <IconePublico nome="descricao" className={estilos.icone} />
+          O que aconteceu
+        </h2>
         <div className={estilos.campo}>
           <label htmlFor={`${base}-descricao`}>Descrição da ocorrência</label>
           <p id={`${base}-descricao-dica`} className={estilos.dica}>
@@ -564,7 +568,10 @@ export function RegistrarOcorrenciaForm() {
       </div>
 
       <div className={estilos.secao}>
-        <h2 className={estilos.tituloSecao}>Contato</h2>
+        <h2 className={estilos.tituloSecao}>
+          <IconePublico nome="telefone" className={estilos.icone} />
+          Contato
+        </h2>
         <div className={estilos.campo}>
           <label htmlFor={`${base}-telefone`}>Telefone de contato</label>
           <p id={`${base}-telefone-dica`} className={estilos.dica}>
@@ -596,7 +603,10 @@ export function RegistrarOcorrenciaForm() {
       </div>
 
       <div className={estilos.secao}>
-        <h2 className={estilos.tituloSecao}>Local da ocorrência</h2>
+        <h2 className={estilos.tituloSecao}>
+          <IconePublico nome="localizacao" className={estilos.icone} />
+          Local da ocorrência
+        </h2>
         <p className={estilos.dica}>
           Digite e confirme o endereço. Se você estiver no local, também pode usar a posição deste dispositivo. Uma
           sugestão de endereço nunca é confirmada automaticamente: revise-a antes de confirmar.
@@ -634,11 +644,12 @@ export function RegistrarOcorrenciaForm() {
             <button
               ref={botaoConfirmarRef}
               type="button"
-              className={estilos.botaoSecundario}
+              className={`${estilos.botaoSecundario} ${estilos.botaoDestaque}`}
               disabled={enviando}
               aria-describedby={erros.endereco !== undefined ? `${base}-endereco-erro` : undefined}
               onClick={aoConfirmarEndereco}
             >
+              <IconePublico nome="confirmacao" className={estilos.icone} />
               Confirmar este endereço
             </button>
             {endereco.proveniencia.tipo === "sugestao" ? (
@@ -683,6 +694,7 @@ export function RegistrarOcorrenciaForm() {
 
       <div className={estilos.envio}>
         <button type="submit" className={estilos.botao} ref={botaoEnviarRef} disabled={enviando}>
+          <IconePublico nome="envio" className={estilos.icone} />
           {enviando ? "Enviando…" : "Registrar ocorrência"}
         </button>
 

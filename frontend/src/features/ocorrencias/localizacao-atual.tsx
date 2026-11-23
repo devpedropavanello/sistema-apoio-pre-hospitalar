@@ -2,6 +2,7 @@
 
 import { useId, useRef, type Ref } from "react";
 
+import { IconePublico } from "./icone-publico";
 import estilos from "./registrar-ocorrencia-form.module.css";
 import type { EstadoLocalizacao, MotivoDaFalha } from "./use-localizacao-atual";
 import type { EstadoSugestao, MotivoDaFalhaDaSugestao } from "./use-sugestao-endereco";
@@ -163,6 +164,7 @@ export function LocalizacaoAtual({
           aria-disabled={capturando}
           onClick={aoCapturar}
         >
+          <IconePublico nome="mira" className={estilos.icone} />
           Usar minha localização atual
         </button>
         {capturando ? (
@@ -181,7 +183,10 @@ export function LocalizacaoAtual({
         {capturando ? <p>{TEXTO_CAPTURANDO}</p> : null}
         {estado.situacao === "obtida" ? (
           <>
-            <p>Posição estimada do dispositivo:</p>
+            <p className={estilos.posicaoObtida}>
+              <IconePublico nome="confirmacao" className={estilos.icone} />
+              Posição estimada do dispositivo:
+            </p>
             <dl className={estilos.coordenadas}>
               <div>
                 <dt>Latitude</dt>

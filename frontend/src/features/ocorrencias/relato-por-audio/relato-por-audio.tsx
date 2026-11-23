@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
+import { IconePublico } from "../icone-publico";
 import estilos from "../registrar-ocorrencia-form.module.css";
 import type { AplicadorDeTranscricao } from "./aplicacao-da-transcricao";
 import { MENSAGENS_INDISPONIVEL } from "./mensagens";
@@ -86,7 +87,10 @@ export function RelatoPorAudio({ descricaoAtual, aoAplicar, aplicacaoBloqueada }
 
   return (
     <fieldset ref={grupoRef} className={estilos.painel} aria-busy={ocupado}>
-      <legend>Relato por áudio (opcional)</legend>
+      <legend>
+        <IconePublico nome="microfone" className={estilos.icone} />
+        Relato por áudio (opcional)
+      </legend>
       <p className={estilos.avisoAudio}>
         Grave um relato de até {SEGUNDOS_LIMITE} segundos para obter um texto de apoio.{" "}
         <strong>
@@ -127,7 +131,13 @@ export function RelatoPorAudio({ descricaoAtual, aoAplicar, aplicacaoBloqueada }
 
       <div className={estilos.acoes}>
         {estado.situacao === "ocioso" || erroSemAudio ? (
-          <button type="button" className={estilos.botaoSecundario} data-foco="primario" onClick={() => void iniciar()}>
+          <button
+            type="button"
+            className={`${estilos.botaoSecundario} ${estilos.botaoDestaque}`}
+            data-foco="primario"
+            onClick={() => void iniciar()}
+          >
+            <IconePublico nome="microfone" className={estilos.icone} />
             Gravar relato por áudio
           </button>
         ) : null}
