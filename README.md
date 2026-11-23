@@ -719,6 +719,61 @@ O Route Handler `POST /api/v1/transcricoes` do Next.js repassa o áudio binário
 
 Os limites locais (2 simultâneas, 6 por minuto e 100 por dia, por processo) são voláteis e não distribuídos, e não substituem limites de proxy reverso; a rota não deve ser publicada na internet com base apenas neles.
 
+### Sugestão sintética de endereço no BFF (REG-01-B)
+
+O Route Handler público `POST /api/v1/localizacoes/sugestao-endereco` do Next.js recebe um par de coordenadas e devolve uma **sugestão demonstrativa** de endereço, consultando somente um catálogo local, fictício e imutável. Não há geocodificação real: nenhuma coordenada é enviada a serviços de mapas, geocodificadores, ao Spring Boot ou a qualquer outro serviço; a consulta não é persistida, não é registrada em log, não cria ocorrência e não depende de Spring Boot, PostgreSQL, Keycloak ou GPS do dispositivo. A sugestão **não** confirma um endereço real e destina-se apenas à revisão humana futura. A PWA ainda **não** consome esta rota; a integração ao formulário está prevista para a REG-01-C.
+
+Entrada (`Content-Type: application/json`, com `charset=utf-8` opcional; corpo de até 1.024 bytes UTF-8):
+
+```json
+{"latitude":0,"longitude":0}
+```
+
+- Exatamente as propriedades `latitude` e `longitude`, ambas números JSON finitos, sem coerção (strings numéricas, booleanos, `null`, objetos e arrays são rejeitados); latitude entre -90 e 90 e longitude entre -180 e 180, inclusive. Campos extras (inclusive `url`, `endereco` e `precisaoMetros`) são rejeitados.
+- Coordenadas na query string são ignoradas; somente o corpo JSON é considerado.
+
+Respostas `200`, com envelope fechado (sem eco das coordenadas, precisão, confiança ou identificadores):
+
+```json
+{"situacao":"DISPONIVEL","enderecoSugerido":"Rua Sintética Alfa, 10"}
+```
+
+```json
+{"situacao":"SEM_COBERTURA"}
+```
+
+Fixtures do catálogo (coordenadas demonstrativas; os endereços **não** correspondem à localização real dos pontos):
+
+| Latitude | Longitude | Endereço sugerido |
+| --- | --- | --- |
+| `0` | `0` | Rua Sintética Alfa, 10 |
+| `12.5` | `-45.25` | Avenida Sintética Beta, 20 |
+
+A correspondência é numérica e exata, sem arredondamento, tolerância ou vizinho mais próximo (`-0` equivale a `0`); qualquer outro par, como `12.5, -45.2501`, resulta em `SEM_COBERTURA`.
+
+Erros, com envelope `{"codigo":"...","mensagem":"..."}` e mensagens fixas que não repetem corpo, coordenadas, endereço, `Origin` nem configuração:
+
+| Status | Código | Situação |
+| --- | --- | --- |
+| `400` | `CORPO_INVALIDO` | Corpo ausente, vazio, malformado, UTF-8 inválido, `Content-Length` não decimal ou divergente do recebido, ou incompatível com o contrato. |
+| `403` | `ORIGEM_NAO_PERMITIDA` | `Origin` ausente, `null`, múltiplo ou diferente de uma origem configurada. |
+| `413` | `CORPO_MUITO_GRANDE` | `Content-Length` declarado ou corpo efetivamente recebido acima de 1.024 bytes. |
+| `415` | `TIPO_DE_CONTEUDO_NAO_SUPORTADO` | `Content-Type` ausente, diferente de `application/json` ou com parâmetro além de `charset=utf-8`. |
+| `429` | `CONCORRENCIA_EXCEDIDA` | Já há 4 consultas em andamento no processo. |
+| `429` | `QUOTA_EXCEDIDA` | 30 admissões nos últimos 60 s no processo; inclui `Retry-After` em segundos inteiros. |
+| `499` | `REQUISICAO_CANCELADA` | O cliente cancelou a requisição (resposta lógica; pode não ser entregue). |
+| `503` | `SERVICO_NAO_CONFIGURADO` | `BFF_LOCALIZACAO_ALLOWED_ORIGINS` ausente, vazia ou inválida. |
+| `503` | `SUGESTAO_INDISPONIVEL` | O catálogo falhou ou produziu um resultado incompatível. |
+| `504` | `TEMPO_ESGOTADO` | O processamento, incluindo a leitura do corpo, excedeu 3 s. |
+
+Todas as respostas do handler trazem `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store` e `X-Content-Type-Options: nosniff`, sem cookies nem cabeçalhos CORS. `GET` e `HEAD` recebem `405` e `OPTIONS` recebe `204` com `Allow: OPTIONS, POST`, ambos gerados pelo próprio Next.js e sem autorização CORS. Um `Content-Length` malformado é rejeitado com `400` pelo parser HTTP do Node antes de chegar ao handler.
+
+| Variável (somente servidor) | Finalidade |
+| --- | --- |
+| `BFF_LOCALIZACAO_ALLOWED_ORIGINS` | Origens do navegador aceitas (`Origin` exato), separadas por vírgula: somente `http`/`https`, com porta opcional e barra final única, sem caminho, credenciais, query, fragmento, curinga, barra invertida, caracteres de controle ou segmentos vazios. Um segmento inválido invalida toda a lista. |
+
+Limites: corpo de 1.024 bytes, resposta de até 4.096 bytes, 4 consultas simultâneas sem fila e 30 admissões por janela móvel de 60 s, ambos **por processo**, voláteis e não distribuídos, e orçamento de 3 s contado a partir da entrega da requisição ao handler (não inclui proxy nem transporte anteriores; os timers do Node são cooperativos, portanto não se trata de SLA de rede). A validação de `Origin` não é autenticação: um cliente HTTP arbitrário pode definir esse cabeçalho. Logs de proxies externos ao repositório não são controlados pelo BFF.
+
 ## Testes e build
 
 Com o JDK 25 e o Docker disponíveis, execute a partir da raiz do repositório:
