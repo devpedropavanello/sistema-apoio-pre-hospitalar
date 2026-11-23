@@ -97,7 +97,7 @@ export function LocalizacaoAtual({
   }
 
   return (
-    <fieldset className={estilos.localizacao} aria-busy={capturando}>
+    <fieldset className={estilos.painel} aria-busy={capturando}>
       <legend>Localização do dispositivo (opcional)</legend>
       <p className={estilos.dica}>
         Use apenas se estiver no local da ocorrência. O navegador pedirá autorização somente depois que você
@@ -116,29 +116,33 @@ export function LocalizacaoAtual({
           apenas com o endereço.
         </p>
         <div className={estilos.opcao}>
-          <input
-            ref={refDaDeclaracao}
-            id={`${base}-declaracao-sim`}
-            type="radio"
-            name={`${base}-declaracao`}
-            value="sim"
-            checked={dispositivoNoLocal === true}
-            disabled={desabilitado}
-            onChange={() => aoDeclarar(true)}
-          />
-          <label htmlFor={`${base}-declaracao-sim`}>Sim</label>
+          <label htmlFor={`${base}-declaracao-sim`} className={estilos.rotuloOpcao}>
+            <input
+              ref={refDaDeclaracao}
+              id={`${base}-declaracao-sim`}
+              type="radio"
+              name={`${base}-declaracao`}
+              value="sim"
+              checked={dispositivoNoLocal === true}
+              disabled={desabilitado}
+              onChange={() => aoDeclarar(true)}
+            />
+            <span>Sim</span>
+          </label>
         </div>
         <div className={estilos.opcao}>
-          <input
-            id={`${base}-declaracao-nao`}
-            type="radio"
-            name={`${base}-declaracao`}
-            value="nao"
-            checked={dispositivoNoLocal === false}
-            disabled={desabilitado}
-            onChange={() => aoDeclarar(false)}
-          />
-          <label htmlFor={`${base}-declaracao-nao`}>Não</label>
+          <label htmlFor={`${base}-declaracao-nao`} className={estilos.rotuloOpcao}>
+            <input
+              id={`${base}-declaracao-nao`}
+              type="radio"
+              name={`${base}-declaracao`}
+              value="nao"
+              checked={dispositivoNoLocal === false}
+              disabled={desabilitado}
+              onChange={() => aoDeclarar(false)}
+            />
+            <span>Não</span>
+          </label>
         </div>
         {erroDaDeclaracao !== undefined ? (
           <p id={idErroDeclaracao} className={estilos.erroCampo}>

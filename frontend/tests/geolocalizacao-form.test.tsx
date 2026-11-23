@@ -1169,6 +1169,30 @@ describe("Declaração sobre o dispositivo (REG-01-C)", () => {
     expect(getCurrentPosition).not.toHaveBeenCalled();
   });
 
+  it("inclui cada radio dentro do próprio rótulo, tornando toda a opção selecionável", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+
+    for (const nome of ["Sim", "Não"] as const) {
+      expect(opcaoDeclaracao(nome).closest("label")?.textContent).toBe(nome);
+    }
+
+    await usuario.click(opcaoDeclaracao("Não").closest("label") as HTMLLabelElement);
+
+    expect(opcaoDeclaracao("Não").checked).toBe(true);
+    expect(opcaoDeclaracao("Sim").checked).toBe(false);
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it("mantém a legenda como primeiro elemento do grupo de localização do dispositivo", () => {
+    render(<RegistrarOcorrenciaForm />);
+
+    const grupo = grupoLocalizacao();
+    expect(grupo.tagName).toBe("FIELDSET");
+    expect(grupo.firstElementChild?.tagName).toBe("LEGEND");
+    expect(grupo.firstElementChild?.textContent).toBe("Localização do dispositivo (opcional)");
+  });
+
   it("selecionar Sim não inicia a captura automaticamente", async () => {
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);

@@ -85,20 +85,28 @@ export function RelatoPorAudio({ descricaoAtual, aoAplicar, aplicacaoBloqueada }
   const erroSemAudio = estado.situacao === "erro" && estado.audio === undefined;
 
   return (
-    <fieldset ref={grupoRef} className={estilos.localizacao} aria-busy={ocupado}>
+    <fieldset ref={grupoRef} className={estilos.painel} aria-busy={ocupado}>
       <legend>Relato por áudio (opcional)</legend>
+      <p className={estilos.avisoAudio}>
+        Grave um relato de até {SEGUNDOS_LIMITE} segundos para obter um texto de apoio.{" "}
+        <strong>
+          Ao finalizar a gravação, inclusive quando ela terminar sozinha no limite de {SEGUNDOS_LIMITE} segundos, o áudio
+          é enviado automaticamente ao serviço de transcrição.
+        </strong>{" "}
+        Cancelar a gravação descarta a captura e nada é enviado. Você pode preencher a descrição manualmente a qualquer
+        momento. A descrição não é alterada automaticamente, a transcrição pode conter erros, precisa ser revisada por
+        você e não é diagnóstico.
+      </p>
       <p className={estilos.dica}>
-        Grave um relato de até {SEGUNDOS_LIMITE} segundos para obter um texto de apoio. O navegador pedirá acesso ao
-        microfone somente depois que você acionar o botão. Ao finalizar a gravação, inclusive quando ela terminar sozinha
-        no limite de {SEGUNDOS_LIMITE} segundos, o áudio é enviado automaticamente ao serviço de transcrição. Cancelar a
-        gravação descarta a captura e nada é enviado. A gravação não é guardada no navegador. Você pode preencher a
-        descrição manualmente a qualquer momento. A descrição não é alterada automaticamente, a transcrição pode conter
-        erros, precisa ser revisada por você e não é diagnóstico. Em caso de urgência, ligue 192.
+        O navegador pedirá acesso ao microfone somente depois que você acionar o botão. A gravação não é guardada no
+        navegador. Em caso de urgência, ligue 192.
       </p>
 
       {gravando ? (
         <p className={estilos.gravacaoAtiva}>
-          <span aria-hidden="true">● </span>
+          <span aria-hidden="true" className={estilos.pontoGravacao}>
+            ●{" "}
+          </span>
           <strong>Gravando</strong>{" "}
           <span role="timer" aria-label="Duração da gravação" className={estilos.relogio}>
             {formatarRelogio(estado.segundos)} de {formatarRelogio(SEGUNDOS_LIMITE)}

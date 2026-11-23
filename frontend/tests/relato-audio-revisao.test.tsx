@@ -356,6 +356,17 @@ describe("revisão da transcrição — aplicação com descrição preenchida",
     expect(desabilitado(botaoAudio("Aplicar à descrição"))).toBe(false);
   });
 
+  it("inclui cada opção dentro do próprio rótulo, sem incorporar a dica ao nome acessível", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await usuario.type(campos().descricao, DESCRICAO);
+    await transcrever(usuario);
+
+    for (const nome of ["Acrescentar à descrição", "Substituir descrição"]) {
+      expect(opcao(nome).closest("label")?.textContent).toBe(nome);
+    }
+  });
+
   it("acrescentar preserva o relato manual e separa o texto por uma linha em branco", async () => {
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);
