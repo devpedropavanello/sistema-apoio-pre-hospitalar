@@ -120,6 +120,7 @@ async function preencherContatoEEndereco(usuario: Usuario): Promise<void> {
   const { telefone, endereco } = campos();
   await usuario.type(telefone, TELEFONE);
   await usuario.type(endereco, ENDERECO);
+  await usuario.click(screen.getByRole("button", { name: "Confirmar este endereço" }));
 }
 
 async function preencherTudo(usuario: Usuario): Promise<void> {
@@ -884,7 +885,7 @@ describe("revisão da transcrição — registro confirmado e privacidade", () =
     act(() => botaoRegistrar().form?.requestSubmit());
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain(ID));
 
-    expect(document.activeElement).toBe(botaoRegistrar());
+    await waitFor(() => expect(document.activeElement).toBe(botaoRegistrar()));
   });
 
   it("não rouba o foco do registro confirmado quando ele permanece em um campo fora do grupo de áudio", async () => {

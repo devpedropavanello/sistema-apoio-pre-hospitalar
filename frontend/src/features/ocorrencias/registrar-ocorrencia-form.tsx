@@ -1,19 +1,28 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 
-import type {
-  ErroValidacao,
-  LocalizacaoRegistro,
-  RegistroOcorrenciaPayload,
-} from "../../lib/ocorrencias/tipos";
-import {
-  TAMANHO_MAXIMO_DESCRICAO,
-  TAMANHO_MAXIMO_ENDERECO,
-  removerEspacosComoJava,
-  validarRegistro,
-} from "../../lib/ocorrencias/validacao";
+import type { ErroValidacao, RegistroOcorrenciaPayload } from "../../lib/ocorrencias/tipos";
+import { TAMANHO_MAXIMO_DESCRICAO, TAMANHO_MAXIMO_ENDERECO, validarRegistro } from "../../lib/ocorrencias/validacao";
 import { LocalizacaoAtual } from "./localizacao-atual";
+import {
+  ENDERECO_VAZIO,
+  aplicarSugestao,
+  confirmarEndereco,
+  declararDispositivo,
+  editarEndereco,
+  enderecoDeCapturaAnterior,
+  enderecoPreenchido,
+  informarOutroEndereco,
+  localizacaoInformada,
+  origemDoEndereco,
+  projetarLocalizacao,
+  revisarAposNovaCaptura,
+  type CapturaDoDispositivo,
+  type EnderecoDoRascunho,
+  type PendenciaLocalizacao,
+  type RascunhoLocalizacao,
+} from "./localizacao-registro";
 import estilos from "./registrar-ocorrencia-form.module.css";
 import {
   combinarDescricao,
@@ -21,16 +30,17 @@ import {
   type ResultadoDaAplicacao,
 } from "./relato-por-audio/aplicacao-da-transcricao";
 import { RelatoPorAudio } from "./relato-por-audio/relato-por-audio";
-import { useLocalizacaoAtual, type Coordenadas } from "./use-localizacao-atual";
+import { useLocalizacaoAtual, type EstadoLocalizacao } from "./use-localizacao-atual";
+import { useSugestaoEndereco } from "./use-sugestao-endereco";
 
 const ROTA_BFF = "/api/v1/ocorrencias";
 const TEMPO_LIMITE_CLIENTE_MS = 15_000;
 
-type Campo = "descricao" | "telefone" | "endereco";
+type Campo = "descricao" | "telefone" | "endereco" | "dispositivo";
 type ErroDoCampo = { codigo: string; mensagem: string };
 type ErrosPorCampo = Partial<Record<Campo, ErroDoCampo>>;
 
-const ORDEM_DOS_CAMPOS: readonly Campo[] = ["descricao", "telefone", "endereco"];
+const ORDEM_DOS_CAMPOS: readonly Campo[] = ["descricao", "telefone", "endereco", "dispositivo"];
 
 type Mensagem =
   | { tipo: "enviando"; texto: string }
@@ -70,7 +80,19 @@ function mensagemDoCampo(campo: Campo, codigo: string): string {
         return `O endereço deve ter no máximo ${TAMANHO_MAXIMO_ENDERECO} caracteres.`;
       }
       if (codigo === "FORMATO_INVALIDO") return "O endereço contém caracteres não permitidos.";
+      if (codigo === "NAO_CONFIRMADO") {
+        return "Confirme o endereço com o botão “Confirmar este endereço” antes de enviar.";
+      }
+      if (codigo === "SEM_TEXTO") return "Digite o endereço da ocorrência antes de confirmá-lo.";
+      if (codigo === "METADADOS_INCOMPATIVEIS") {
+        return "As informações sobre o endereço não foram aceitas. Revise o endereço e confirme-o novamente.";
+      }
       return "O endereço informado é inválido.";
+    case "dispositivo":
+      if (codigo === "DECLARACAO_NECESSARIA") {
+        return "Responda se este dispositivo está no local da ocorrência para usar a localização obtida, ou remova a localização.";
+      }
+      return "As informações sobre a localização do dispositivo não foram aceitas. Remova a localização, revise a resposta sobre o dispositivo e tente novamente.";
   }
 }
 
@@ -84,7 +106,13 @@ function campoDoContrato(campo: string): Campo | undefined {
     case "enderecoInformado":
     case "latitude":
     case "longitude":
+    case "origemEndereco":
+    case "enderecoConfirmado":
       return "endereco";
+    case "precisaoMetros":
+    case "origemCoordenadas":
+    case "dispositivoNoLocal":
+      return "dispositivo";
     default:
       return undefined;
   }
@@ -98,13 +126,19 @@ const ERROS_DE_LOCALIZACAO_AUSENTE: ReadonlySet<string> = new Set(["OBRIGATORIO"
 const ERROS_DE_COORDENADAS: ReadonlySet<string> = new Set(["FORA_DO_INTERVALO", "COORDENADAS_INCOMPLETAS"]);
 
 function sincronizarErrosComLocalizacao(atuais: ErrosPorCampo, haCoordenadas: boolean): ErrosPorCampo {
-  const codigo = atuais.endereco?.codigo;
-  if (codigo === undefined) return atuais;
-  const obsoleto = ERROS_DE_COORDENADAS.has(codigo) || (haCoordenadas && ERROS_DE_LOCALIZACAO_AUSENTE.has(codigo));
-  if (!obsoleto) return atuais;
-  const restantes = { ...atuais };
-  delete restantes.endereco;
-  return restantes;
+  let resultado = atuais;
+  const codigoEndereco = atuais.endereco?.codigo;
+  if (
+    codigoEndereco !== undefined &&
+    (ERROS_DE_COORDENADAS.has(codigoEndereco) || (haCoordenadas && ERROS_DE_LOCALIZACAO_AUSENTE.has(codigoEndereco)))
+  ) {
+    resultado = semErroDoCampo(resultado, "endereco");
+  }
+  const codigoDispositivo = atuais.dispositivo?.codigo;
+  if (codigoDispositivo !== undefined && !(haCoordenadas && codigoDispositivo === "DECLARACAO_NECESSARIA")) {
+    resultado = semErroDoCampo(resultado, "dispositivo");
+  }
+  return resultado;
 }
 
 function semErroDoCampo(atuais: ErrosPorCampo, campo: Campo): ErrosPorCampo {
@@ -123,6 +157,53 @@ function errosPorCampo(erros: readonly ErroValidacao[]): ErrosPorCampo {
     }
   }
   return resultado;
+}
+
+const CONTROLE_DA_PENDENCIA: Record<PendenciaLocalizacao, { campo: Campo; codigo: string }> = {
+  DECLARACAO_NECESSARIA: { campo: "dispositivo", codigo: "DECLARACAO_NECESSARIA" },
+  ENDERECO_NAO_CONFIRMADO: { campo: "endereco", codigo: "NAO_CONFIRMADO" },
+  LOCALIZACAO_INSUFICIENTE: { campo: "endereco", codigo: "LOCALIZACAO_INSUFICIENTE" },
+};
+
+function comPendencias(erros: ErrosPorCampo, pendencias: readonly PendenciaLocalizacao[]): ErrosPorCampo {
+  const resultado = { ...erros };
+  for (const pendencia of pendencias) {
+    const { campo, codigo } = CONTROLE_DA_PENDENCIA[pendencia];
+    if (resultado[campo] === undefined) {
+      resultado[campo] = erroDoCampo(campo, codigo);
+    }
+  }
+  return resultado;
+}
+
+function capturaDoEstado(estado: EstadoLocalizacao): CapturaDoDispositivo | undefined {
+  if (estado.situacao !== "obtida") return undefined;
+  const { coordenadas, precisaoMetros } = estado;
+  return precisaoMetros === undefined ? coordenadas : { ...coordenadas, precisaoMetros };
+}
+
+const TEXTO_DA_ORIGEM: Record<string, string> = {
+  SUGESTAO: "Texto aplicado da sugestão demonstrativa.",
+  SUGESTAO_CORRIGIDA: "Texto da sugestão demonstrativa corrigido por você.",
+};
+
+const TEXTO_CAPTURA_ANTERIOR =
+  "Este endereço veio de uma sugestão de localização anterior. Confira se corresponde ao local da ocorrência antes de confirmar.";
+
+function textoDaConfirmacao(endereco: EnderecoDoRascunho): string {
+  if (!enderecoPreenchido(endereco)) return "";
+  const origem = enderecoDeCapturaAnterior(endereco)
+    ? TEXTO_CAPTURA_ANTERIOR
+    : TEXTO_DA_ORIGEM[origemDoEndereco(endereco) ?? ""];
+  const prefixo = origem === undefined ? "" : `${origem} `;
+  switch (endereco.confirmacao) {
+    case "confirmado":
+      return `${prefixo}Endereço confirmado por você.`;
+    case "invalidada":
+      return `${prefixo}A confirmação anterior foi desfeita. Revise o endereço e confirme-o novamente.`;
+    case "pendente":
+      return `${prefixo}Endereço ainda não confirmado. Revise o texto e use “Confirmar este endereço”.`;
+  }
 }
 
 function ehObjeto(valor: unknown): valor is Record<string, unknown> {
@@ -215,16 +296,6 @@ async function interpretarResposta(resposta: Response): Promise<Desfecho> {
   }
 }
 
-function montarLocalizacao(endereco: string, coordenadas: Coordenadas | undefined): LocalizacaoRegistro {
-  if (coordenadas === undefined) {
-    return { enderecoInformado: endereco };
-  }
-  const { latitude, longitude } = coordenadas;
-  return removerEspacosComoJava(endereco) === ""
-    ? { latitude, longitude }
-    : { enderecoInformado: endereco, latitude, longitude };
-}
-
 function descreverCampo(base: string, campo: Campo, temErro: boolean): string {
   return temErro ? `${base}-${campo}-dica ${base}-${campo}-erro` : `${base}-${campo}-dica`;
 }
@@ -233,12 +304,14 @@ export function RegistrarOcorrenciaForm() {
   const base = useId();
   const [descricao, setDescricao] = useState("");
   const [telefone, setTelefone] = useState("");
-  const [endereco, setEndereco] = useState("");
+  const [endereco, setEndereco] = useState<EnderecoDoRascunho>(ENDERECO_VAZIO);
+  const [dispositivoNoLocal, setDispositivoNoLocal] = useState<boolean | undefined>(undefined);
   const [erros, setErros] = useState<ErrosPorCampo>({});
   const [mensagem, setMensagem] = useState<Mensagem | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [registrosConfirmados, setRegistrosConfirmados] = useState(0);
   const localizacao = useLocalizacaoAtual();
+  const sugestao = useSugestaoEndereco();
   const coordenadas = localizacao.estado.situacao === "obtida" ? localizacao.estado.coordenadas : undefined;
   const enderecoObrigatorio = coordenadas === undefined;
 
@@ -258,7 +331,19 @@ export function RegistrarOcorrenciaForm() {
   const descricaoRef = useRef<HTMLTextAreaElement>(null);
   const telefoneRef = useRef<HTMLInputElement>(null);
   const enderecoRef = useRef<HTMLInputElement>(null);
+  const botaoConfirmarRef = useRef<HTMLButtonElement>(null);
+  const declaracaoRef = useRef<HTMLInputElement>(null);
   const botaoEnviarRef = useRef<HTMLButtonElement>(null);
+  const focoAposEnvio = useRef<ErrosPorCampo | null>(null);
+
+  const capturaElegivel =
+    dispositivoNoLocal === true && localizacao.estado.situacao === "obtida" ? localizacao.estado : undefined;
+  const consultarSugestao = sugestao.consultar;
+  useEffect(() => {
+    if (capturaElegivel !== undefined) {
+      consultarSugestao(capturaElegivel.captura, capturaElegivel.coordenadas);
+    }
+  }, [capturaElegivel, consultarSugestao]);
 
   useEffect(() => {
     const ativo = document.activeElement;
@@ -267,19 +352,87 @@ export function RegistrarOcorrenciaForm() {
     }
   }, [registrosConfirmados]);
 
-  function focarPrimeiroInvalido(invalidos: ErrosPorCampo): void {
+  const focarPrimeiroInvalido = useCallback((invalidos: ErrosPorCampo): void => {
     const primeiro = ORDEM_DOS_CAMPOS.find((campo) => invalidos[campo] !== undefined);
-    const elementos = { descricao: descricaoRef, telefone: telefoneRef, endereco: enderecoRef };
+    const confirmacaoPendente = invalidos.endereco?.codigo === "NAO_CONFIRMADO";
+    const elementos = {
+      descricao: descricaoRef,
+      telefone: telefoneRef,
+      endereco: confirmacaoPendente ? botaoConfirmarRef : enderecoRef,
+      dispositivo: declaracaoRef,
+    };
     if (primeiro !== undefined) {
       elementos[primeiro].current?.focus();
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    const invalidos = focoAposEnvio.current;
+    if (enviando || invalidos === null) return;
+    focoAposEnvio.current = null;
+    focarPrimeiroInvalido(invalidos);
+  }, [enviando, focarPrimeiroInvalido]);
 
   function aoAlterar(campo: Campo, definir: (valor: string) => void) {
     return (evento: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       definir(evento.target.value);
       setErros((atuais) => semErroDoCampo(atuais, campo));
     };
+  }
+
+  function aoEditarEndereco(texto: string): void {
+    setEndereco((atual) => editarEndereco(atual, texto));
+  }
+
+  function aoConfirmarEndereco(): void {
+    const resultado = confirmarEndereco(endereco);
+    if (!resultado.ok) {
+      setErros((atuais) => ({ ...atuais, endereco: erroDoCampo("endereco", resultado.problema) }));
+      enderecoRef.current?.focus();
+      return;
+    }
+    setEndereco(resultado.endereco);
+    setErros((atuais) => semErroDoCampo(atuais, "endereco"));
+  }
+
+  function aoAplicarSugestao(texto: string): void {
+    setEndereco(aplicarSugestao(texto));
+    sugestao.descartar();
+    setErros((atuais) => semErroDoCampo(atuais, "endereco"));
+    enderecoRef.current?.focus();
+  }
+
+  function aoInformarOutroEndereco(): void {
+    setEndereco(informarOutroEndereco());
+    setErros((atuais) => semErroDoCampo(atuais, "endereco"));
+    enderecoRef.current?.focus();
+  }
+
+  function aoDeclarar(valor: boolean): void {
+    if (valor === dispositivoNoLocal) return;
+    const proximo = declararDispositivo(
+      { dispositivoNoLocal, captura: capturaDoEstado(localizacao.estado), endereco },
+      valor,
+    );
+    setDispositivoNoLocal(proximo.dispositivoNoLocal);
+    setEndereco(proximo.endereco);
+    if (!valor) {
+      localizacao.descartar();
+      sugestao.descartar();
+    }
+    setErros((atuais) => semErroDoCampo(atuais, "dispositivo"));
+  }
+
+  function aoCapturar(): void {
+    if (localizacao.estado.situacao === "capturando" || dispositivoNoLocal !== true) return;
+    setEndereco(revisarAposNovaCaptura);
+    sugestao.descartar();
+    localizacao.capturar();
+  }
+
+  function aoDescartarLocalizacao(): void {
+    localizacao.descartar();
+    sugestao.descartar();
   }
 
   function aplicarTranscricao(texto: string, modo: ModoDeAplicacao): ResultadoDaAplicacao {
@@ -297,21 +450,31 @@ export function RegistrarOcorrenciaForm() {
       return;
     }
 
-    const payload: RegistroOcorrenciaPayload = {
-      descricao,
-      telefoneContato: telefone,
-      localizacao: montarLocalizacao(endereco, coordenadas),
+    const rascunho: RascunhoLocalizacao = {
+      dispositivoNoLocal,
+      captura: capturaDoEstado(localizacao.estado),
+      endereco,
     };
-
-    const invalidos = errosPorCampo(validarRegistro(payload));
-    if (Object.keys(invalidos).length > 0) {
+    const projecao = projetarLocalizacao(rascunho);
+    const invalidosNoCliente = errosPorCampo(
+      validarRegistro({ descricao, telefoneContato: telefone, localizacao: localizacaoInformada(rascunho) }),
+    );
+    const invalidos = projecao.ok ? invalidosNoCliente : comPendencias(invalidosNoCliente, projecao.pendencias);
+    if (!projecao.ok || Object.keys(invalidos).length > 0) {
       setErros(invalidos);
       setMensagem({ tipo: "validacao", texto: TEXTO_VALIDACAO });
       focarPrimeiroInvalido(invalidos);
       return;
     }
 
+    const payload: RegistroOcorrenciaPayload = {
+      descricao,
+      telefoneContato: telefone,
+      localizacao: projecao.localizacao,
+    };
+
     envioEmAndamento.current = true;
+    sugestao.invalidar();
     localizacao.cancelarCapturaPendente();
     setErros({});
     setEnviando(true);
@@ -334,14 +497,16 @@ export function RegistrarOcorrenciaForm() {
       if (desfecho.tipo === "confirmado") {
         setDescricao("");
         setTelefone("");
-        setEndereco("");
+        setEndereco(ENDERECO_VAZIO);
+        setDispositivoNoLocal(undefined);
         localizacao.descartar();
+        sugestao.descartar();
         setRegistrosConfirmados((total) => total + 1);
         setMensagem({ tipo: "sucesso", texto: TEXTO_SUCESSO, identificador: desfecho.identificador });
       } else if (desfecho.tipo === "campos") {
         setErros(desfecho.erros);
         setMensagem({ tipo: "validacao", texto: TEXTO_VALIDACAO });
-        focarPrimeiroInvalido(desfecho.erros);
+        focoAposEnvio.current = desfecho.erros;
       } else {
         setMensagem(desfecho.mensagem);
       }
@@ -424,7 +589,8 @@ export function RegistrarOcorrenciaForm() {
           Informe rua, número, bairro e cidade. Máximo de {TAMANHO_MAXIMO_ENDERECO} caracteres.{" "}
           {enderecoObrigatorio
             ? "Obrigatório, a menos que você use a localização atual do dispositivo."
-            : "Opcional, pois a localização do dispositivo foi selecionada."}
+            : "Opcional, pois a localização do dispositivo foi selecionada."}{" "}
+          Depois de revisar o texto, confirme o endereço.
         </p>
         <input
           id={`${base}-endereco`}
@@ -432,13 +598,13 @@ export function RegistrarOcorrenciaForm() {
           ref={enderecoRef}
           type="text"
           autoComplete="off"
-          value={endereco}
-          onChange={aoAlterar("endereco", setEndereco)}
+          value={endereco.texto}
+          onChange={aoAlterar("endereco", aoEditarEndereco)}
           readOnly={enviando}
           required={enderecoObrigatorio}
           aria-required={enderecoObrigatorio}
           aria-invalid={erros.endereco !== undefined}
-          aria-describedby={descreverCampo(base, "endereco", erros.endereco !== undefined)}
+          aria-describedby={`${descreverCampo(base, "endereco", erros.endereco !== undefined)} ${base}-endereco-confirmacao`}
         />
         {erros.endereco !== undefined ? (
           <p id={`${base}-endereco-erro`} className={estilos.erroCampo}>
@@ -446,13 +612,50 @@ export function RegistrarOcorrenciaForm() {
             {erros.endereco.mensagem}
           </p>
         ) : null}
+        <div className={estilos.acoes}>
+          <button
+            ref={botaoConfirmarRef}
+            type="button"
+            className={estilos.botaoSecundario}
+            disabled={enviando}
+            aria-describedby={erros.endereco !== undefined ? `${base}-endereco-erro` : undefined}
+            onClick={aoConfirmarEndereco}
+          >
+            Confirmar este endereço
+          </button>
+          {endereco.proveniencia.tipo === "sugestao" ? (
+            <button
+              type="button"
+              className={estilos.botaoSecundario}
+              disabled={enviando}
+              onClick={aoInformarOutroEndereco}
+            >
+              Informar outro endereço
+            </button>
+          ) : null}
+        </div>
+        <p id={`${base}-endereco-confirmacao`} className={estilos.dica} aria-live="polite">
+          {textoDaConfirmacao(endereco)}
+        </p>
       </div>
 
       <LocalizacaoAtual
         estado={localizacao.estado}
         desabilitado={enviando}
-        aoCapturar={localizacao.capturar}
-        aoDescartar={localizacao.descartar}
+        dispositivoNoLocal={dispositivoNoLocal}
+        erroDaDeclaracao={erros.dispositivo?.mensagem}
+        refDaDeclaracao={declaracaoRef}
+        sugestao={sugestao.estado}
+        substituiEnderecoDigitado={
+          sugestao.estado.situacao === "disponivel" &&
+          enderecoPreenchido(endereco) &&
+          endereco.texto !== sugestao.estado.endereco
+        }
+        aoDeclarar={aoDeclarar}
+        aoCapturar={aoCapturar}
+        aoDescartar={aoDescartarLocalizacao}
+        aoAplicarSugestao={aoAplicarSugestao}
+        aoIgnorarSugestao={sugestao.descartar}
       />
 
       <button type="submit" className={estilos.botao} ref={botaoEnviarRef} disabled={enviando}>
