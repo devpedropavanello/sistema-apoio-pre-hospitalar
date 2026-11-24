@@ -84,6 +84,7 @@ export function RelatoPorAudio({ descricaoAtual, aoAplicar, aplicacaoBloqueada }
   const gravando = estado.situacao === "gravando";
   const podeRetomar = estado.situacao === "erro" && estado.erro.podeTentarNovamente && estado.audio !== undefined;
   const erroSemAudio = estado.situacao === "erro" && estado.audio === undefined;
+  const status = textoDeStatus(estado);
 
   return (
     <fieldset ref={grupoRef} className={estilos.painel} aria-busy={ocupado}>
@@ -184,13 +185,13 @@ export function RelatoPorAudio({ descricaoAtual, aoAplicar, aplicacaoBloqueada }
       </div>
 
       <div aria-live="polite" aria-atomic="true" className={estilos.regiaoLocalizacao}>
-        {estado.situacao === "erro" || estado.situacao === "indisponivel" ? (
+        {status === "" ? null : estado.situacao === "erro" || estado.situacao === "indisponivel" ? (
           <p className={estilos.falhaLocalizacao}>
             <span aria-hidden="true">⚠ </span>
-            {textoDeStatus(estado)}
+            {status}
           </p>
         ) : (
-          <p>{textoDeStatus(estado)}</p>
+          <p>{status}</p>
         )}
       </div>
 

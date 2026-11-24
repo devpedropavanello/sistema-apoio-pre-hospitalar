@@ -121,6 +121,26 @@ describe("RelatoPorAudio — disponibilidade", () => {
     expect(player()).toBeNull();
   });
 
+  it("mantém a região de status montada e vazia no estado ocioso, reaproveitando o mesmo nó ao receber mensagens", async () => {
+    const usuario = userEvent.setup();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    const regiaoOciosa = regiaoDeStatus();
+
+    expect(regiaoOciosa.childElementCount).toBe(0);
+    expect(regiaoOciosa.textContent).toBe("");
+    expect(regiaoOciosa.matches(":empty")).toBe(true);
+
+    await usuario.click(botao("Gravar relato por áudio"));
+
+    expect(regiaoDeStatus()).toBe(regiaoOciosa);
+    expect(regiaoOciosa.textContent).toMatch(/aguardando a permissão do microfone/i);
+
+    await usuario.click(botao("Cancelar gravação"));
+
+    expect(regiaoDeStatus()).toBe(regiaoOciosa);
+    expect(regiaoOciosa.matches(":empty")).toBe(true);
+  });
+
   it("explica que a descrição não é alterada e que a gravação não é guardada", () => {
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
