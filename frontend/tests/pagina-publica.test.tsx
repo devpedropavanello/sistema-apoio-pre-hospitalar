@@ -52,7 +52,8 @@ describe("página pública do cidadão", () => {
       screen.getByRole("group", { name: "Relato por áudio (opcional)" }).querySelector("legend"),
     ];
     for (const rotulo of rotulos) {
-      expect(rotulo?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+      expect(rotulo).toBeInstanceOf(HTMLElement);
+      expect(rotulo?.querySelector('svg[aria-hidden="true"]')).toBeInstanceOf(SVGSVGElement);
     }
     expect(screen.getByRole("textbox", { name: "O que aconteceu?" })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Telefone de contato" })).toBeTruthy();
