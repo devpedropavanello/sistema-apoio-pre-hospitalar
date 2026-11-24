@@ -58,7 +58,7 @@ function faixasEncerradas(stream: StreamFalso): boolean {
 }
 
 async function comecarAGravar(usuario: ReturnType<typeof userEvent.setup>, stream = criarStreamFalso()): Promise<StreamFalso> {
-  await usuario.click(botao("Gravar relato por áudio"));
+  await usuario.click(botao("Gravar relato (até 1 min)"));
   const pedido = ambiente.microfone.pedidos.at(-1);
   if (pedido === undefined) throw new Error("getUserMedia não foi chamado");
   await pedido.resolver(stream);
@@ -102,31 +102,54 @@ describe("RelatoPorAudio — disponibilidade", () => {
   it("informa antes da gravação o envio automático, o limite de 60 s, o cancelamento e a revisão obrigatória", () => {
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
-    const aviso = grupo().querySelector("p")?.textContent ?? "";
+    const paragrafo = grupo().querySelector("p");
+    const aviso = paragrafo?.textContent ?? "";
 
-    expect(aviso).toMatch(/ao finalizar a gravação.*enviado automaticamente ao serviço de transcrição/i);
-    expect(aviso).toMatch(/limite de 60 segundos/i);
-    expect(aviso).toMatch(/cancelar a gravação descarta a captura e nada é enviado/i);
-    expect(aviso).toMatch(/preencher a descrição manualmente/i);
-    expect(aviso).toMatch(/precisa ser revisada por você/i);
+    expect(aviso).toMatch(/ao parar ou atingir 60 s, o áudio é enviado automaticamente para transcrição/i);
+    expect(aviso).toMatch(/cancele antes de finalizar para não enviar/i);
+    expect(aviso).toMatch(/também pode digitar/i);
+    expect(aviso).toMatch(/revise o texto antes de aplicá-lo/i);
     expect(aviso).not.toMatch(/só é enviada/i);
+    expect(
+      (paragrafo as Node).compareDocumentPosition(botao("Gravar relato (até 1 min)")) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("é opcional: apresenta apenas a ação de gravar e não pede o microfone ao renderizar", () => {
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
-    expect(botao("Gravar relato por áudio").disabled).toBe(false);
+    expect(botao("Gravar relato (até 1 min)").disabled).toBe(false);
     expect(ambiente.microfone.getUserMedia).not.toHaveBeenCalled();
     expect(GravadorFalso.instancias).toHaveLength(0);
     expect(player()).toBeNull();
   });
 
-  it("explica que a descrição não é alterada e que a gravação não é guardada", () => {
+  it("mantém a região de status montada e vazia no estado ocioso, reaproveitando o mesmo nó ao receber mensagens", async () => {
+    const usuario = userEvent.setup();
+    render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
+    const regiaoOciosa = regiaoDeStatus();
+
+    expect(regiaoOciosa.childElementCount).toBe(0);
+    expect(regiaoOciosa.textContent).toBe("");
+    expect(regiaoOciosa.matches(":empty")).toBe(true);
+
+    await usuario.click(botao("Gravar relato (até 1 min)"));
+
+    expect(regiaoDeStatus()).toBe(regiaoOciosa);
+    expect(regiaoOciosa.textContent).toMatch(/aguardando a permissão do microfone/i);
+
+    await usuario.click(botao("Cancelar gravação"));
+
+    expect(regiaoDeStatus()).toBe(regiaoOciosa);
+    expect(regiaoOciosa.matches(":empty")).toBe(true);
+  });
+
+  it("explica que o microfone só é pedido ao gravar, que o áudio não é guardado e que o texto depende de revisão", () => {
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
-    expect(grupo().textContent).toMatch(/somente depois que você acionar o botão/i);
-    expect(grupo().textContent).toMatch(/não é guardad[oa] no navegador/i);
-    expect(grupo().textContent).toMatch(/descrição não é alterada/i);
+    expect(grupo().textContent).toMatch(/microfone só ao gravar/i);
+    expect(grupo().textContent).toMatch(/áudio não fica salvo no navegador/i);
+    expect(grupo().textContent).toMatch(/revise o texto antes de aplicá-lo/i);
   });
 
   it.each([
@@ -158,12 +181,12 @@ describe("RelatoPorAudio — permissão do microfone", () => {
     const usuario = userEvent.setup();
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
 
-    await usuario.dblClick(botao("Gravar relato por áudio"));
+    await usuario.dblClick(botao("Gravar relato (até 1 min)"));
 
     expect(ambiente.microfone.getUserMedia).toHaveBeenCalledTimes(1);
     expect(ambiente.microfone.getUserMedia).toHaveBeenCalledWith({ audio: true });
     expect(regiaoDeStatus().textContent).toMatch(/aguardando a permissão do microfone/i);
-    expect(talvezBotao("Gravar relato por áudio")).toBeNull();
+    expect(talvezBotao("Gravar relato (até 1 min)")).toBeNull();
     expect(botao("Cancelar gravação")).toBeTruthy();
   });
 
@@ -175,20 +198,20 @@ describe("RelatoPorAudio — permissão do microfone", () => {
   ])("trata a falha %s sem iniciar gravação e mantém nova tentativa possível", async (nome, mensagem) => {
     const usuario = userEvent.setup();
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
-    await usuario.click(botao("Gravar relato por áudio"));
+    await usuario.click(botao("Gravar relato (até 1 min)"));
 
     await ambiente.microfone.pedidos[0]?.rejeitar(nome);
 
     expect(regiaoDeStatus().textContent).toMatch(mensagem);
     expect(regiaoDeStatus().textContent).not.toMatch(/recusado/);
     expect(GravadorFalso.instancias).toHaveLength(0);
-    expect(botao("Gravar relato por áudio").disabled).toBe(false);
+    expect(botao("Gravar relato (até 1 min)").disabled).toBe(false);
   });
 
   it("encerra imediatamente os tracks quando a permissão chega depois do cancelamento", async () => {
     const usuario = userEvent.setup();
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
-    await usuario.click(botao("Gravar relato por áudio"));
+    await usuario.click(botao("Gravar relato (até 1 min)"));
     await usuario.click(botao("Cancelar gravação"));
     const tardio = criarStreamFalso(3);
 
@@ -196,14 +219,14 @@ describe("RelatoPorAudio — permissão do microfone", () => {
 
     expect(faixasEncerradas(tardio)).toBe(true);
     expect(GravadorFalso.instancias).toHaveLength(0);
-    expect(botao("Gravar relato por áudio")).toBeTruthy();
+    expect(botao("Gravar relato (até 1 min)")).toBeTruthy();
     expect(talvezBotao("Parar gravação")).toBeNull();
   });
 
   it("encerra os tracks quando a permissão chega depois da desmontagem", async () => {
     const usuario = userEvent.setup();
     const { unmount } = render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
-    await usuario.click(botao("Gravar relato por áudio"));
+    await usuario.click(botao("Gravar relato (até 1 min)"));
     unmount();
     const tardio = criarStreamFalso(2);
 
@@ -216,9 +239,9 @@ describe("RelatoPorAudio — permissão do microfone", () => {
   it("não deixa uma permissão antiga iniciar gravação depois de cancelar e pedir de novo", async () => {
     const usuario = userEvent.setup();
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
-    await usuario.click(botao("Gravar relato por áudio"));
+    await usuario.click(botao("Gravar relato (até 1 min)"));
     await usuario.click(botao("Cancelar gravação"));
-    await usuario.click(botao("Gravar relato por áudio"));
+    await usuario.click(botao("Gravar relato (até 1 min)"));
     const antigo = criarStreamFalso();
     const novo = criarStreamFalso();
 
@@ -250,7 +273,7 @@ describe("RelatoPorAudio — gravação", () => {
   it("atualiza a duração exibida sem anunciá-la na região de status", async () => {
     vi.useFakeTimers();
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
-    fireEvent.click(botao("Gravar relato por áudio"));
+    fireEvent.click(botao("Gravar relato (até 1 min)"));
     await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
     const antes = regiaoDeStatus().textContent;
 
@@ -354,13 +377,13 @@ describe("RelatoPorAudio — gravação", () => {
     expect(faixasEncerradas(stream)).toBe(true);
     expect(ambiente.urls.criadas).toHaveLength(0);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(botao("Gravar relato por áudio")).toBeTruthy();
+    expect(botao("Gravar relato (até 1 min)")).toBeTruthy();
   });
 
   it("encerra aos 60 s, preservando o áudio, sem ação do cidadão", async () => {
     vi.useFakeTimers();
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
-    fireEvent.click(botao("Gravar relato por áudio"));
+    fireEvent.click(botao("Gravar relato (até 1 min)"));
     const stream = criarStreamFalso();
     await ambiente.microfone.pedidos[0]?.resolver(stream);
     gravador().emitirDados(Uint8Array.of(5));
@@ -388,7 +411,7 @@ describe("RelatoPorAudio — gravação", () => {
     expect(regiaoDeStatus().textContent).toMatch(/a gravação falhou e foi descartada/i);
     expect(faixasEncerradas(stream)).toBe(true);
     expect(ambiente.urls.criadas).toHaveLength(0);
-    expect(botao("Gravar relato por áudio")).toBeTruthy();
+    expect(botao("Gravar relato (até 1 min)")).toBeTruthy();
   });
 
   it("não inicia uma segunda gravação enquanto há uma ativa", async () => {
@@ -396,7 +419,7 @@ describe("RelatoPorAudio — gravação", () => {
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
     await comecarAGravar(usuario);
 
-    expect(talvezBotao("Gravar relato por áudio")).toBeNull();
+    expect(talvezBotao("Gravar relato (até 1 min)")).toBeNull();
     expect(ambiente.microfone.getUserMedia).toHaveBeenCalledTimes(1);
     expect(GravadorFalso.instancias).toHaveLength(1);
   });
@@ -417,7 +440,7 @@ describe("RelatoPorAudio — cancelamento e desmontagem", () => {
     expect(faixasEncerradas(stream)).toBe(true);
     expect(ambiente.urls.criadas).toHaveLength(0);
     expect(player()).toBeNull();
-    expect(document.activeElement).toBe(botao("Gravar relato por áudio"));
+    expect(document.activeElement).toBe(botao("Gravar relato (até 1 min)"));
     act(() => {
       vi.advanceTimersByTime(120_000);
     });
@@ -437,7 +460,7 @@ describe("RelatoPorAudio — cancelamento e desmontagem", () => {
 
     expect(faixasEncerradas(stream)).toBe(true);
     expect(ambiente.urls.criadas).toHaveLength(0);
-    expect(botao("Gravar relato por áudio")).toBeTruthy();
+    expect(botao("Gravar relato (até 1 min)")).toBeTruthy();
   });
 
   it("desmontar durante a gravação libera o microfone e o gravador sem atualizar o estado", async () => {
@@ -509,7 +532,7 @@ describe("RelatoPorAudio — reprodução e descarte", () => {
 
     expect(ambiente.urls.ativas.size).toBe(0);
     expect(player()).toBeNull();
-    expect(document.activeElement).toBe(botao("Gravar relato por áudio"));
+    expect(document.activeElement).toBe(botao("Gravar relato (até 1 min)"));
   });
 
   it("gravar novamente revoga a URL anterior e cria uma única nova, com microfone novo", async () => {

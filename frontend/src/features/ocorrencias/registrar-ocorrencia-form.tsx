@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type
 
 import type { ErroValidacao, RegistroOcorrenciaPayload } from "../../lib/ocorrencias/tipos";
 import { TAMANHO_MAXIMO_DESCRICAO, TAMANHO_MAXIMO_ENDERECO, validarRegistro } from "../../lib/ocorrencias/validacao";
+import { IconePublico } from "./icone-publico";
 import { LocalizacaoAtual } from "./localizacao-atual";
 import {
   ENDERECO_VAZIO,
@@ -34,6 +35,7 @@ import { useLocalizacaoAtual, type EstadoLocalizacao } from "./use-localizacao-a
 import { useSugestaoEndereco } from "./use-sugestao-endereco";
 
 const ROTA_BFF = "/api/v1/ocorrencias";
+const FORMATO_LIMITE = new Intl.NumberFormat("pt-BR");
 const TEMPO_LIMITE_CLIENTE_MS = 15_000;
 
 type Campo = "descricao" | "telefone" | "endereco" | "dispositivo";
@@ -49,13 +51,11 @@ type Mensagem =
 
 const TEXTO_ENVIANDO = "Enviando o registro…";
 const TEXTO_VALIDACAO = "Corrija os campos destacados antes de enviar.";
-const TEXTO_SUCESSO =
-  "Registro recebido pelo protótipo acadêmico. Este protótipo não é uma central operacional: o registro não aciona o SAMU nem qualquer serviço de emergência.";
+const TEXTO_SUCESSO = "Registro recebido pelo protótipo, que não aciona o SAMU.";
 const TEXTO_INCERTO =
   "Não foi possível confirmar o registro. A ocorrência pode ter sido registrada. Um novo envio pode criar um registro duplicado; seus dados continuam preenchidos.";
 
-const FORMATO_TELEFONE =
-  "Use o formato internacional (E.164): sinal de +, código do país e número, somente com dígitos, sem espaços, parênteses ou hífens. Exemplo: +5500000000000.";
+const FORMATO_TELEFONE = "Use +, código do país, DDD e número.";
 
 function mensagemDoCampo(campo: Campo, codigo: string): string {
   switch (campo) {
@@ -68,7 +68,7 @@ function mensagemDoCampo(campo: Campo, codigo: string): string {
       return "A descrição informada é inválida.";
     case "telefone":
       if (codigo === "OBRIGATORIO") return "Informe o telefone de contato no formato internacional, como +5500000000000.";
-      return "O telefone deve estar no formato internacional (E.164), como +5500000000000.";
+      return "O telefone deve estar no formato internacional (E.164): sinal de +, código do país, DDD e número, somente com dígitos, sem espaços, parênteses ou hífens. Exemplo: +5500000000000.";
     case "endereco":
       if (codigo === "OBRIGATORIO" || codigo === "LOCALIZACAO_INSUFICIENTE") {
         return "Informe o endereço da ocorrência ou use a localização atual do dispositivo.";
@@ -81,7 +81,7 @@ function mensagemDoCampo(campo: Campo, codigo: string): string {
       }
       if (codigo === "FORMATO_INVALIDO") return "O endereço contém caracteres não permitidos.";
       if (codigo === "NAO_CONFIRMADO") {
-        return "Confirme o endereço com o botão “Confirmar este endereço” antes de enviar.";
+        return "Confirme o endereço com o botão “Confirmar endereço” antes de enviar.";
       }
       if (codigo === "SEM_TEXTO") return "Digite o endereço da ocorrência antes de confirmá-lo.";
       if (codigo === "METADADOS_INCOMPATIVEIS") {
@@ -90,7 +90,7 @@ function mensagemDoCampo(campo: Campo, codigo: string): string {
       return "O endereço informado é inválido.";
     case "dispositivo":
       if (codigo === "DECLARACAO_NECESSARIA") {
-        return "Responda se este dispositivo está no local da ocorrência para usar a localização obtida, ou remova a localização.";
+        return "Responda se este aparelho está no local da ocorrência para usar a localização obtida, ou remova a localização.";
       }
       return "As informações sobre a localização do dispositivo não foram aceitas. Remova a localização, revise a resposta sobre o dispositivo e tente novamente.";
   }
@@ -190,6 +190,10 @@ const TEXTO_DA_ORIGEM: Record<string, string> = {
 const TEXTO_CAPTURA_ANTERIOR =
   "Este endereço veio de uma sugestão de localização anterior. Confira se corresponde ao local da ocorrência antes de confirmar.";
 
+function origemDaConfirmacaoVisivel(endereco: EnderecoDoRascunho): boolean {
+  return enderecoDeCapturaAnterior(endereco) || TEXTO_DA_ORIGEM[origemDoEndereco(endereco) ?? ""] !== undefined;
+}
+
 function textoDaConfirmacao(endereco: EnderecoDoRascunho): string {
   if (!enderecoPreenchido(endereco)) return "";
   const origem = enderecoDeCapturaAnterior(endereco)
@@ -200,10 +204,18 @@ function textoDaConfirmacao(endereco: EnderecoDoRascunho): string {
     case "confirmado":
       return `${prefixo}Endereço confirmado por você.`;
     case "invalidada":
-      return `${prefixo}A confirmação anterior foi desfeita. Revise o endereço e confirme-o novamente.`;
+      return `${prefixo}A confirmação anterior foi desfeita. Confirme novamente.`;
     case "pendente":
-      return `${prefixo}Endereço ainda não confirmado. Revise o texto e use “Confirmar este endereço”.`;
+      return `${prefixo}Endereço ainda não confirmado.`;
   }
+}
+
+function estiloDaConfirmacao(endereco: EnderecoDoRascunho): string | undefined {
+  if (endereco.confirmacao === "confirmado") {
+    return origemDaConfirmacaoVisivel(endereco) ? estilos.confirmacaoConfirmada : estilos.somenteLeitorDeTela;
+  }
+  if (endereco.confirmacao === "invalidada") return estilos.confirmacaoInvalidada;
+  return endereco.proveniencia.tipo === "sugestao" ? estilos.confirmacaoSugestao : estilos.confirmacaoPendente;
 }
 
 function ehObjeto(valor: unknown): valor is Record<string, unknown> {
@@ -321,10 +333,11 @@ export function RegistrarOcorrenciaForm() {
     const sincronizados = sincronizarErrosComLocalizacao(erros, coordenadas !== undefined);
     if (sincronizados !== erros) {
       setErros(sincronizados);
-      if (Object.keys(sincronizados).length === 0) {
-        setMensagem((atual) => (atual?.tipo === "validacao" ? null : atual));
-      }
     }
+  }
+
+  if (mensagem?.tipo === "validacao" && Object.keys(erros).length === 0) {
+    setMensagem(null);
   }
 
   const envioEmAndamento = useRef(false);
@@ -521,162 +534,199 @@ export function RegistrarOcorrenciaForm() {
 
   return (
     <form className={estilos.formulario} onSubmit={aoEnviar} noValidate aria-busy={enviando}>
-      <div className={estilos.campo}>
-        <label htmlFor={`${base}-descricao`}>Descrição da ocorrência</label>
-        <p id={`${base}-descricao-dica`} className={estilos.dica}>
-          Descreva o que aconteceu. Máximo de {TAMANHO_MAXIMO_DESCRICAO} caracteres.
-        </p>
-        <textarea
-          id={`${base}-descricao`}
-          name="descricao"
-          ref={descricaoRef}
-          rows={5}
-          value={descricao}
-          onChange={aoAlterar("descricao", setDescricao)}
-          readOnly={enviando}
-          required
-          aria-required="true"
-          aria-invalid={erros.descricao !== undefined}
-          aria-describedby={descreverCampo(base, "descricao", erros.descricao !== undefined)}
-        />
-        {erros.descricao !== undefined ? (
-          <p id={`${base}-descricao-erro`} className={estilos.erroCampo}>
-            <span aria-hidden="true">⚠ </span>
-            {erros.descricao.mensagem}
+      <div className={estilos.secao}>
+        <div className={estilos.campo}>
+          <label htmlFor={`${base}-descricao`} className={estilos.rotulo}>
+            <IconePublico nome="descricao" className={estilos.icone} />
+            <span>
+              O que aconteceu?<Obrigatorio />
+            </span>
+          </label>
+          <textarea
+            id={`${base}-descricao`}
+            name="descricao"
+            ref={descricaoRef}
+            rows={2}
+            placeholder="Descreva o que aconteceu..."
+            value={descricao}
+            onChange={aoAlterar("descricao", setDescricao)}
+            readOnly={enviando}
+            required
+            aria-required="true"
+            aria-invalid={erros.descricao !== undefined}
+            aria-describedby={descreverCampo(base, "descricao", erros.descricao !== undefined)}
+          />
+          <p id={`${base}-descricao-dica`} className={estilos.dica}>
+            Até {FORMATO_LIMITE.format(TAMANHO_MAXIMO_DESCRICAO)} caracteres.
           </p>
-        ) : null}
-      </div>
-
-      <RelatoPorAudio
-        key={registrosConfirmados}
-        descricaoAtual={descricao}
-        aoAplicar={aplicarTranscricao}
-        aplicacaoBloqueada={enviando}
-      />
-
-      <div className={estilos.campo}>
-        <label htmlFor={`${base}-telefone`}>Telefone de contato</label>
-        <p id={`${base}-telefone-dica`} className={estilos.dica}>
-          {FORMATO_TELEFONE}
-        </p>
-        <input
-          id={`${base}-telefone`}
-          name="telefoneContato"
-          ref={telefoneRef}
-          type="tel"
-          inputMode="tel"
-          autoComplete="tel"
-          spellCheck={false}
-          value={telefone}
-          onChange={aoAlterar("telefone", setTelefone)}
-          readOnly={enviando}
-          required
-          aria-required="true"
-          aria-invalid={erros.telefone !== undefined}
-          aria-describedby={descreverCampo(base, "telefone", erros.telefone !== undefined)}
-        />
-        {erros.telefone !== undefined ? (
-          <p id={`${base}-telefone-erro`} className={estilos.erroCampo}>
-            <span aria-hidden="true">⚠ </span>
-            {erros.telefone.mensagem}
-          </p>
-        ) : null}
-      </div>
-
-      <div className={estilos.campo}>
-        <label htmlFor={`${base}-endereco`}>Endereço da ocorrência</label>
-        <p id={`${base}-endereco-dica`} className={estilos.dica}>
-          Informe rua, número, bairro e cidade. Máximo de {TAMANHO_MAXIMO_ENDERECO} caracteres.{" "}
-          {enderecoObrigatorio
-            ? "Obrigatório, a menos que você use a localização atual do dispositivo."
-            : "Opcional, pois a localização do dispositivo foi selecionada."}{" "}
-          Depois de revisar o texto, confirme o endereço.
-        </p>
-        <input
-          id={`${base}-endereco`}
-          name="enderecoInformado"
-          ref={enderecoRef}
-          type="text"
-          autoComplete="off"
-          value={endereco.texto}
-          onChange={aoAlterar("endereco", aoEditarEndereco)}
-          readOnly={enviando}
-          required={enderecoObrigatorio}
-          aria-required={enderecoObrigatorio}
-          aria-invalid={erros.endereco !== undefined}
-          aria-describedby={`${descreverCampo(base, "endereco", erros.endereco !== undefined)} ${base}-endereco-confirmacao`}
-        />
-        {erros.endereco !== undefined ? (
-          <p id={`${base}-endereco-erro`} className={estilos.erroCampo}>
-            <span aria-hidden="true">⚠ </span>
-            {erros.endereco.mensagem}
-          </p>
-        ) : null}
-        <div className={estilos.acoes}>
-          <button
-            ref={botaoConfirmarRef}
-            type="button"
-            className={estilos.botaoSecundario}
-            disabled={enviando}
-            aria-describedby={erros.endereco !== undefined ? `${base}-endereco-erro` : undefined}
-            onClick={aoConfirmarEndereco}
-          >
-            Confirmar este endereço
-          </button>
-          {endereco.proveniencia.tipo === "sugestao" ? (
-            <button
-              type="button"
-              className={estilos.botaoSecundario}
-              disabled={enviando}
-              onClick={aoInformarOutroEndereco}
-            >
-              Informar outro endereço
-            </button>
+          {erros.descricao !== undefined ? (
+            <p id={`${base}-descricao-erro`} className={estilos.erroCampo}>
+              <span aria-hidden="true">⚠ </span>
+              {erros.descricao.mensagem}
+            </p>
           ) : null}
         </div>
-        <p id={`${base}-endereco-confirmacao`} className={estilos.dica} aria-live="polite">
-          {textoDaConfirmacao(endereco)}
-        </p>
+
+        <RelatoPorAudio
+          key={registrosConfirmados}
+          descricaoAtual={descricao}
+          aoAplicar={aplicarTranscricao}
+          aplicacaoBloqueada={enviando}
+        />
       </div>
 
-      <LocalizacaoAtual
-        estado={localizacao.estado}
-        desabilitado={enviando}
-        dispositivoNoLocal={dispositivoNoLocal}
-        erroDaDeclaracao={erros.dispositivo?.mensagem}
-        refDaDeclaracao={declaracaoRef}
-        sugestao={sugestao.estado}
-        substituiEnderecoDigitado={
-          sugestao.estado.situacao === "disponivel" &&
-          enderecoPreenchido(endereco) &&
-          endereco.texto !== sugestao.estado.endereco
-        }
-        aoDeclarar={aoDeclarar}
-        aoCapturar={aoCapturar}
-        aoDescartar={aoDescartarLocalizacao}
-        aoAplicarSugestao={aoAplicarSugestao}
-        aoIgnorarSugestao={sugestao.descartar}
-      />
-
-      <button type="submit" className={estilos.botao} ref={botaoEnviarRef} disabled={enviando}>
-        {enviando ? "Enviando…" : "Registrar ocorrência"}
-      </button>
-
-      <div role="status" aria-live="polite" aria-atomic="true" className={estilos.regiaoStatus}>
-        {mensagem !== null ? (
-          <div className={`${estilos.mensagem} ${estilos[mensagem.tipo]}`}>
-            <p>
-              <strong>{ROTULOS[mensagem.tipo]}</strong> {mensagem.texto}
+      <div className={estilos.secao}>
+        <div className={estilos.campo}>
+          <label htmlFor={`${base}-telefone`} className={estilos.rotulo}>
+            <IconePublico nome="telefone" className={estilos.icone} />
+            <span>
+              Telefone de contato<Obrigatorio />
+            </span>
+          </label>
+          <input
+            id={`${base}-telefone`}
+            name="telefoneContato"
+            ref={telefoneRef}
+            type="tel"
+            inputMode="tel"
+            autoComplete="tel"
+            spellCheck={false}
+            placeholder="+5500000000000"
+            value={telefone}
+            onChange={aoAlterar("telefone", setTelefone)}
+            readOnly={enviando}
+            required
+            aria-required="true"
+            aria-invalid={erros.telefone !== undefined}
+            aria-describedby={descreverCampo(base, "telefone", erros.telefone !== undefined)}
+          />
+          <p id={`${base}-telefone-dica`} className={estilos.dica}>
+            {FORMATO_TELEFONE}
+          </p>
+          {erros.telefone !== undefined ? (
+            <p id={`${base}-telefone-erro`} className={estilos.erroCampo}>
+              <span aria-hidden="true">⚠ </span>
+              {erros.telefone.mensagem}
             </p>
-            {mensagem.tipo === "sucesso" ? (
-              <p>
-                Identificador do registro: <code translate="no">{mensagem.identificador}</code>
-              </p>
+          ) : null}
+        </div>
+      </div>
+
+      <div className={estilos.secao}>
+        <h2 className={estilos.tituloSecao}>
+          <IconePublico nome="localizacao" className={estilos.icone} />
+          Local da ocorrência
+        </h2>
+        <div className={estilos.campo}>
+          <label htmlFor={`${base}-endereco`}>
+            Endereço{enderecoObrigatorio ? <Obrigatorio /> : null}
+          </label>
+          <input
+            id={`${base}-endereco`}
+            name="enderecoInformado"
+            ref={enderecoRef}
+            type="text"
+            autoComplete="off"
+            placeholder="Rua, número, bairro e cidade."
+            value={endereco.texto}
+            onChange={aoAlterar("endereco", aoEditarEndereco)}
+            readOnly={enviando}
+            required={enderecoObrigatorio}
+            aria-required={enderecoObrigatorio}
+            aria-invalid={erros.endereco !== undefined}
+            aria-describedby={`${descreverCampo(base, "endereco", erros.endereco !== undefined)} ${base}-endereco-confirmacao`}
+          />
+          <p id={`${base}-endereco-dica`} className={estilos.dica}>
+            {enderecoObrigatorio ? "Obrigatório sem GPS." : "Opcional com GPS."}
+          </p>
+          {erros.endereco !== undefined ? (
+            <p id={`${base}-endereco-erro`} className={estilos.erroCampo}>
+              <span aria-hidden="true">⚠ </span>
+              {erros.endereco.mensagem}
+            </p>
+          ) : null}
+          <div className={estilos.acoes}>
+            <button
+              ref={botaoConfirmarRef}
+              type="button"
+              className={`${estilos.botaoSecundario} ${estilos.botaoDestaque} ${estilos.botaoLargo}`}
+              disabled={enviando}
+              aria-describedby={erros.endereco !== undefined ? `${base}-endereco-erro` : undefined}
+              onClick={aoConfirmarEndereco}
+            >
+              <IconePublico nome="confirmacao" className={estilos.icone} />
+              {endereco.confirmacao === "confirmado" ? "Endereço confirmado" : "Confirmar endereço"}
+            </button>
+            {endereco.proveniencia.tipo === "sugestao" ? (
+              <button
+                type="button"
+                className={estilos.botaoSecundario}
+                disabled={enviando}
+                onClick={aoInformarOutroEndereco}
+              >
+                Informar outro endereço
+              </button>
             ) : null}
           </div>
-        ) : null}
+          <p
+            id={`${base}-endereco-confirmacao`}
+            className={`${estilos.confirmacao} ${estiloDaConfirmacao(endereco)}`}
+            aria-live="polite"
+          >
+            {textoDaConfirmacao(endereco)}
+          </p>
+        </div>
+
+        <LocalizacaoAtual
+          estado={localizacao.estado}
+          desabilitado={enviando}
+          dispositivoNoLocal={dispositivoNoLocal}
+          erroDaDeclaracao={erros.dispositivo?.mensagem}
+          refDaDeclaracao={declaracaoRef}
+          sugestao={sugestao.estado}
+          substituiEnderecoDigitado={
+            sugestao.estado.situacao === "disponivel" &&
+            enderecoPreenchido(endereco) &&
+            endereco.texto !== sugestao.estado.endereco
+          }
+          aoDeclarar={aoDeclarar}
+          aoCapturar={aoCapturar}
+          aoDescartar={aoDescartarLocalizacao}
+          aoAplicarSugestao={aoAplicarSugestao}
+          aoIgnorarSugestao={sugestao.descartar}
+        />
+      </div>
+
+      <div className={estilos.envio}>
+        <button type="submit" className={estilos.botao} ref={botaoEnviarRef} disabled={enviando}>
+          <IconePublico nome="envio" className={estilos.icone} />
+          {enviando ? "Enviando…" : "Enviar ocorrência"}
+        </button>
+
+        <div role="status" aria-live="polite" aria-atomic="true" className={estilos.regiaoStatus}>
+          {mensagem !== null ? (
+            <div className={`${estilos.mensagem} ${estilos[mensagem.tipo]}`}>
+              <p>
+                <strong>{ROTULOS[mensagem.tipo]}</strong> {mensagem.texto}
+              </p>
+              {mensagem.tipo === "sucesso" ? (
+                <p>
+                  Identificador do registro: <code translate="no">{mensagem.identificador}</code>
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       </div>
     </form>
+  );
+}
+
+function Obrigatorio() {
+  return (
+    <span aria-hidden="true" className={estilos.obrigatorio}>
+      {" *"}
+    </span>
   );
 }
 

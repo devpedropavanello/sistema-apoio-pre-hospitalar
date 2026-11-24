@@ -116,31 +116,35 @@ export function RevisaoDaTranscricao({ textoInicial, descricaoAtual, aoAplicar, 
         <fieldset className={estilos.opcoes}>
           <legend>A descrição já tem conteúdo. Como usar este texto?</legend>
           <div className={estilos.opcao}>
-            <input
-              type="radio"
-              id={`${base}-acrescentar`}
-              name={nomeDasOpcoes}
-              checked={modo === "acrescentar"}
-              onChange={() => setModo("acrescentar")}
-              onKeyDown={impedirEnvioPorEnter}
-              aria-describedby={`${base}-acrescentar-dica`}
-            />
-            <label htmlFor={`${base}-acrescentar`}>Acrescentar à descrição</label>
+            <label htmlFor={`${base}-acrescentar`} className={estilos.rotuloOpcao}>
+              <input
+                type="radio"
+                id={`${base}-acrescentar`}
+                name={nomeDasOpcoes}
+                checked={modo === "acrescentar"}
+                onChange={() => setModo("acrescentar")}
+                onKeyDown={impedirEnvioPorEnter}
+                aria-describedby={`${base}-acrescentar-dica`}
+              />
+              <span>Acrescentar à descrição</span>
+            </label>
             <p id={`${base}-acrescentar-dica`} className={estilos.dica}>
               Mantém o que você escreveu e coloca o texto abaixo dele.
             </p>
           </div>
           <div className={estilos.opcao}>
-            <input
-              type="radio"
-              id={`${base}-substituir`}
-              name={nomeDasOpcoes}
-              checked={modo === "substituir"}
-              onChange={() => setModo("substituir")}
-              onKeyDown={impedirEnvioPorEnter}
-              aria-describedby={`${base}-substituir-dica`}
-            />
-            <label htmlFor={`${base}-substituir`}>Substituir descrição</label>
+            <label htmlFor={`${base}-substituir`} className={estilos.rotuloOpcao}>
+              <input
+                type="radio"
+                id={`${base}-substituir`}
+                name={nomeDasOpcoes}
+                checked={modo === "substituir"}
+                onChange={() => setModo("substituir")}
+                onKeyDown={impedirEnvioPorEnter}
+                aria-describedby={`${base}-substituir-dica`}
+              />
+              <span>Substituir descrição</span>
+            </label>
             <p id={`${base}-substituir-dica`} className={estilos.dica}>
               O conteúdo atual da descrição será removido e trocado por este texto.
             </p>

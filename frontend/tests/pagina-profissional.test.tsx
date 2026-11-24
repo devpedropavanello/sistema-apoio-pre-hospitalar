@@ -51,8 +51,8 @@ describe("página pública preservada", () => {
   it("mantém o formulário do cidadão sem conteúdo nem requisições profissionais", () => {
     render(<PaginaInicial />);
 
-    expect(screen.getByRole("heading", { level: 1, name: "Registro de ocorrências" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Registrar ocorrência" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Registrar ocorrência" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Enviar ocorrência" })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/área profissional/i);
     expect(fetchMock).not.toHaveBeenCalled();
   });

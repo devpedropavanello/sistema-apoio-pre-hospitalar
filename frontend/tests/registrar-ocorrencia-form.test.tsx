@@ -28,20 +28,20 @@ function confirmada(): Response {
 }
 
 function campoDescricao(): HTMLTextAreaElement {
-  return screen.getByLabelText(/descrição/i) as HTMLTextAreaElement;
+  return screen.getByLabelText(/o que aconteceu/i) as HTMLTextAreaElement;
 }
 function campoTelefone(): HTMLInputElement {
   return screen.getByLabelText(/telefone/i) as HTMLInputElement;
 }
 function campoEndereco(): HTMLInputElement {
-  return screen.getByLabelText(/endereço/i) as HTMLInputElement;
+  return screen.getByLabelText(/^endereço/i) as HTMLInputElement;
 }
 function textoDoErro(campo: HTMLElement): string {
   const idErro = campo.getAttribute("aria-describedby")?.split(" ").find((id) => id.endsWith("-erro"));
   return document.getElementById(idErro ?? "")?.textContent ?? "";
 }
 function botaoEnviar(): HTMLButtonElement {
-  return screen.getByRole("button", { name: /registrar ocorrência|enviando/i }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: /enviar ocorrência|enviando/i }) as HTMLButtonElement;
 }
 function regiaoStatus(): HTMLElement {
   return screen.getByRole("status");
@@ -55,7 +55,7 @@ async function preencher(
   await usuario.type(campoDescricao(), descricao);
   await usuario.type(campoTelefone(), telefone);
   await usuario.type(campoEndereco(), endereco);
-  await usuario.click(screen.getByRole("button", { name: "Confirmar este endereço" }));
+  await usuario.click(screen.getByRole("button", { name: "Confirmar endereço" }));
 }
 
 async function colar(usuario: ReturnType<typeof userEvent.setup>, campo: HTMLElement, texto: string) {
@@ -207,6 +207,183 @@ describe("RegistrarOcorrenciaForm — validação antes do envio", () => {
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(campoDescricao().getAttribute("aria-invalid")).not.toBe("true");
+  });
+});
+
+const AVISO_GERAL = "Corrija os campos destacados antes de enviar.";
+
+function botaoConfirmarEndereco(): HTMLButtonElement {
+  return screen.getByRole("button", { name: /confirmar endereço|endereço confirmado/i }) as HTMLButtonElement;
+}
+
+function camposSinalizados(): string[] {
+  return [campoDescricao(), campoTelefone(), campoEndereco()]
+    .filter((campo) => campo.getAttribute("aria-invalid") === "true")
+    .map((campo) => campo.name);
+}
+
+describe("RegistrarOcorrenciaForm — aviso geral sincronizado com os erros sinalizados", () => {
+  it("mantém o aviso geral enquanto ainda existe erro sinalizado", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+
+    await usuario.click(botaoEnviar());
+    expect(regiaoStatus().textContent).toContain(AVISO_GERAL);
+
+    await usuario.type(campoDescricao(), DESCRICAO);
+    await usuario.type(campoTelefone(), TELEFONE);
+
+    expect(camposSinalizados()).toEqual(["enderecoInformado"]);
+    expect(regiaoStatus().textContent).toContain(AVISO_GERAL);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("remove o aviso geral quando o último erro sinalizado é resolvido, antes de novo envio", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+
+    await usuario.click(botaoEnviar());
+    expect(camposSinalizados()).toEqual(["descricao", "telefoneContato", "enderecoInformado"]);
+    expect(regiaoStatus().textContent).toContain(AVISO_GERAL);
+
+    await preencher(usuario);
+
+    expect(camposSinalizados()).toEqual([]);
+    expect(regiaoStatus().textContent).not.toContain(AVISO_GERAL);
+    expect(regiaoStatus().textContent).toBe("");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("remove o aviso geral independentemente da ordem de correção dos campos", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+
+    await usuario.click(botaoEnviar());
+
+    await usuario.type(campoEndereco(), ENDERECO);
+    await usuario.click(botaoConfirmarEndereco());
+    expect(regiaoStatus().textContent).toContain(AVISO_GERAL);
+
+    await usuario.type(campoTelefone(), TELEFONE);
+    expect(camposSinalizados()).toEqual(["descricao"]);
+    expect(regiaoStatus().textContent).toContain(AVISO_GERAL);
+
+    await usuario.type(campoDescricao(), DESCRICAO);
+
+    expect(camposSinalizados()).toEqual([]);
+    expect(regiaoStatus().textContent).toBe("");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("remove o aviso geral quando a confirmação do endereço resolve o último erro sinalizado", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+
+    await usuario.type(campoDescricao(), DESCRICAO);
+    await usuario.type(campoTelefone(), TELEFONE);
+    await usuario.type(campoEndereco(), ENDERECO);
+    await usuario.click(botaoEnviar());
+    expect(textoDoErro(campoEndereco())).toMatch(/confirme o endereço/i);
+    expect(regiaoStatus().textContent).toContain(AVISO_GERAL);
+
+    await usuario.click(botaoConfirmarEndereco());
+
+    expect(camposSinalizados()).toEqual([]);
+    expect(regiaoStatus().textContent).toBe("");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("volta a apresentar o aviso geral em nova tentativa inválida após a resolução dos erros anteriores", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+
+    await usuario.click(botaoEnviar());
+    await preencher(usuario);
+    expect(regiaoStatus().textContent).toBe("");
+
+    await usuario.clear(campoTelefone());
+    await usuario.type(campoTelefone(), "123");
+    expect(regiaoStatus().textContent).toBe("");
+
+    await usuario.click(botaoEnviar());
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(camposSinalizados()).toEqual(["telefoneContato"]);
+    expect(regiaoStatus().textContent).toContain(AVISO_GERAL);
+    expect(document.activeElement).toBe(campoTelefone());
+  });
+
+  it("mantém o aviso geral e o erro de um 422 do serviço enquanto o campo rejeitado não é corrigido", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValue(resposta(422, { campo: "telefoneContato", codigo: "FORMATO_INVALIDO" }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(regiaoStatus().textContent).toContain(AVISO_GERAL));
+
+    await usuario.type(campoDescricao(), " Complemento.");
+
+    expect(camposSinalizados()).toEqual(["telefoneContato"]);
+    expect(regiaoStatus().textContent).toContain(AVISO_GERAL);
+  });
+
+  it("preserva o erro geral do serviço ao editar os campos", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValue(resposta(400, { codigo: "CORPO_INVALIDO", mensagem: "x" }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/revise os dados/i));
+
+    await usuario.type(campoDescricao(), " Complemento.");
+
+    expect(regiaoStatus().textContent).toMatch(/revise os dados/i);
+  });
+
+  it("preserva o resultado incerto ao editar os campos", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/resultado incerto/i));
+
+    await usuario.type(campoDescricao(), " Complemento.");
+
+    expect(regiaoStatus().textContent).toMatch(/resultado incerto/i);
+    expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserva a confirmação de sucesso ao iniciar um novo preenchimento", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValue(confirmada());
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(regiaoStatus().textContent).toContain(ID));
+
+    await usuario.type(campoDescricao(), "Nova");
+
+    expect(regiaoStatus().textContent).toMatch(/sucesso/i);
+    expect(regiaoStatus().textContent).toContain(ID);
+  });
+
+  it("mantém o anúncio de envio enquanto a requisição está em andamento", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
+    render(<RegistrarOcorrenciaForm />);
+
+    await usuario.click(botaoEnviar());
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    expect(regiaoStatus().textContent).toMatch(/enviando/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -394,7 +571,7 @@ describe("RegistrarOcorrenciaForm — erros do BFF/backend", () => {
     await preencher(usuario);
     await usuario.click(botaoEnviar());
 
-    const grupo = screen.getByRole("radiogroup", { name: "Este dispositivo está no local da ocorrência?" });
+    const grupo = screen.getByRole("radiogroup", { name: "Este aparelho está no local da ocorrência?" });
     await waitFor(() => expect(grupo.getAttribute("aria-invalid")).toBe("true"));
     expect(textoDoErro(grupo)).toMatch(/localização do dispositivo não foram aceitas/i);
     expect(document.activeElement).toBe(within(grupo).getByRole("radio", { name: "Sim" }));

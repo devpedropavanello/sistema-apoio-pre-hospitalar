@@ -77,9 +77,9 @@ function chamadasPara(rota: string): number {
 
 function campos() {
   return {
-    descricao: screen.getByLabelText(/descrição da ocorrência/i) as HTMLTextAreaElement,
+    descricao: screen.getByLabelText(/o que aconteceu/i) as HTMLTextAreaElement,
     telefone: screen.getByLabelText(/telefone de contato/i) as HTMLInputElement,
-    endereco: screen.getByLabelText(/endereço da ocorrência/i) as HTMLInputElement,
+    endereco: screen.getByLabelText(/^endereço/i) as HTMLInputElement,
   };
 }
 
@@ -96,7 +96,7 @@ function talvezBotaoAudio(nome: string | RegExp): HTMLButtonElement | null {
 }
 
 function botaoRegistrar(): HTMLButtonElement {
-  return screen.getByRole("button", { name: /registrar ocorrência|enviando/i }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: /enviar ocorrência|enviando/i }) as HTMLButtonElement;
 }
 
 function playerDoAudio(): HTMLAudioElement | null {
@@ -113,7 +113,7 @@ async function preencherFormulario(usuario: Usuario): Promise<void> {
     await usuario.click(campo);
     await usuario.paste(valor);
   }
-  await usuario.click(screen.getByRole("button", { name: "Confirmar este endereço" }));
+  await usuario.click(screen.getByRole("button", { name: "Confirmar endereço" }));
 }
 
 function ultimoGravador(): GravadorFalso {
@@ -121,7 +121,7 @@ function ultimoGravador(): GravadorFalso {
 }
 
 async function iniciarGravacao(usuario: Usuario): Promise<Gravacao> {
-  await usuario.click(botaoAudio("Gravar relato por áudio"));
+  await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
   const stream = criarStreamFalso();
   const pedido = ambiente.microfone.pedidos[ambiente.microfone.pedidos.length - 1];
   await pedido?.resolver(stream);
@@ -147,7 +147,7 @@ async function registrarEEsperarSucesso(usuario: Usuario, id = ID): Promise<void
 }
 
 function expectarComponenteDeAudioInicial(): void {
-  expect(botaoAudio("Gravar relato por áudio")).toBeTruthy();
+  expect(botaoAudio("Gravar relato (até 1 min)")).toBeTruthy();
   expect(playerDoAudio()).toBeNull();
   for (const nome of [
     /parar gravação/i,
@@ -255,7 +255,7 @@ describe("RegistrarOcorrenciaForm — isolamento do relato por áudio após o re
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);
     await preencherFormulario(usuario);
-    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
     expect(ambiente.microfone.pedidos).toHaveLength(1);
     expect(grupoAudio().textContent).toMatch(/aguardando a permissão/i);
 
@@ -274,7 +274,7 @@ describe("RegistrarOcorrenciaForm — isolamento do relato por áudio após o re
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);
     await preencherFormulario(usuario);
-    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
     await registrarEEsperarSucesso(usuario);
 
     await ambiente.microfone.pedidos[0]?.rejeitar("NotAllowedError");

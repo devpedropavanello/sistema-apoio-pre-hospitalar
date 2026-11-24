@@ -86,7 +86,7 @@ async function chegarAoAudioPronto(
   usuario: ReturnType<typeof userEvent.setup>,
   bytes: Uint8Array = Uint8Array.of(10, 20, 30),
 ): Promise<void> {
-  await usuario.click(botao("Gravar relato por áudio"));
+  await usuario.click(botao("Gravar relato (até 1 min)"));
   await ambiente.microfone.pedidos.at(-1)?.resolver(criarStreamFalso());
   const ativo = GravadorFalso.instancias.at(-1) as GravadorFalso;
   ativo.emitirDados(bytes);
@@ -98,7 +98,7 @@ async function chegarAoAudioPronto(
 }
 
 async function transcreverComResposta(usuario: ReturnType<typeof userEvent.setup>, resposta: Response): Promise<void> {
-  await usuario.click(botao("Gravar relato por áudio"));
+  await usuario.click(botao("Gravar relato (até 1 min)"));
   await ambiente.microfone.pedidos.at(-1)?.resolver(criarStreamFalso());
   const ativo = GravadorFalso.instancias.at(-1) as GravadorFalso;
   ativo.emitirDados(Uint8Array.of(10, 20, 30));
@@ -126,7 +126,7 @@ afterEach(() => {
 });
 
 async function comecarGravacao(usuario: ReturnType<typeof userEvent.setup>): Promise<GravadorFalso> {
-  await usuario.click(botao("Gravar relato por áudio"));
+  await usuario.click(botao("Gravar relato (até 1 min)"));
   await ambiente.microfone.pedidos.at(-1)?.resolver(criarStreamFalso());
   return GravadorFalso.instancias.at(-1) as GravadorFalso;
 }
@@ -200,7 +200,7 @@ describe("RelatoPorAudio — início automático da transcrição", () => {
   it("inicia a transcrição quando a gravação termina pelo limite de 60 s", async () => {
     vi.useFakeTimers();
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
-    fireEvent.click(botao("Gravar relato por áudio"));
+    fireEvent.click(botao("Gravar relato (até 1 min)"));
     await ambiente.microfone.pedidos.at(-1)?.resolver(criarStreamFalso());
     const ativo = gravador();
     ativo.emitirDados(Uint8Array.of(7, 7));
@@ -237,7 +237,7 @@ describe("RelatoPorAudio — início automático da transcrição", () => {
     expect(status()).toMatch(/gravação falhou e foi descartada/i);
     expect(grupo().querySelector("audio")).toBeNull();
     expect(ambiente.urls.criadas).toHaveLength(0);
-    expect(botao("Gravar relato por áudio")).toBeTruthy();
+    expect(botao("Gravar relato (até 1 min)")).toBeTruthy();
     expect(ativo.stream.faixas.every((faixa) => faixa.readyState === "ended")).toBe(true);
   });
 
@@ -271,13 +271,13 @@ describe("RelatoPorAudio — início automático da transcrição", () => {
     expect(status()).toMatch(/gravação falhou e foi descartada/i);
     expect(grupo().querySelector("audio")).toBeNull();
     expect(ambiente.urls.criadas).toHaveLength(0);
-    expect(botao("Gravar relato por áudio")).toBeTruthy();
+    expect(botao("Gravar relato (até 1 min)")).toBeTruthy();
   });
 
   it("limite de 60 s com a faixa do microfone encerrada e o gravador ainda ativo não envia áudio", async () => {
     vi.useFakeTimers();
     render(<RelatoPorAudio {...PROPRIEDADES_DO_RELATO} />);
-    fireEvent.click(botao("Gravar relato por áudio"));
+    fireEvent.click(botao("Gravar relato (até 1 min)"));
     await ambiente.microfone.pedidos.at(-1)?.resolver(criarStreamFalso());
     const ativo = gravador();
     ativo.emitirDados(Uint8Array.of(7, 7));
@@ -306,7 +306,7 @@ describe("RelatoPorAudio — início automático da transcrição", () => {
     ativo.finalizarComDados(5);
 
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(botao("Gravar relato por áudio")).toBeTruthy();
+    expect(botao("Gravar relato (até 1 min)")).toBeTruthy();
   });
 
   it("cancelar a transcrição automática não a reinicia; a retomada é somente manual", async () => {
