@@ -29,9 +29,9 @@ function chamadasPara(rota: string): number {
 
 function campos() {
   return {
-    descricao: screen.getByLabelText(/descrição da ocorrência/i) as HTMLTextAreaElement,
+    descricao: screen.getByLabelText(/o que aconteceu/i) as HTMLTextAreaElement,
     telefone: screen.getByLabelText(/telefone de contato/i) as HTMLInputElement,
-    endereco: screen.getByLabelText(/endereço da ocorrência/i) as HTMLInputElement,
+    endereco: screen.getByLabelText(/^endereço/i) as HTMLInputElement,
   };
 }
 
@@ -51,7 +51,7 @@ async function preencherFormulario(usuario: ReturnType<typeof userEvent.setup>):
 }
 
 async function confirmarEndereco(usuario: ReturnType<typeof userEvent.setup>): Promise<void> {
-  await usuario.click(screen.getByRole("button", { name: "Confirmar este endereço" }));
+  await usuario.click(screen.getByRole("button", { name: "Confirmar endereço" }));
 }
 
 function valoresDosCampos(): string[] {
@@ -76,7 +76,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     render(<RegistrarOcorrenciaForm />);
 
     expect(grupoAudio().closest("form")).not.toBeNull();
-    expect(botaoAudio("Gravar relato por áudio")).toBeTruthy();
+    expect(botaoAudio("Gravar relato (até 1 min)")).toBeTruthy();
     expect(ambiente.microfone.getUserMedia).not.toHaveBeenCalled();
     const { descricao } = campos();
     expect(descricao.required).toBe(true);
@@ -91,7 +91,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
 
     await preencherFormulario(usuario);
     await confirmarEndereco(usuario);
-    await usuario.click(screen.getByRole("button", { name: "Registrar ocorrência" }));
+    await usuario.click(screen.getByRole("button", { name: "Enviar ocorrência" }));
 
     expect(chamadasPara("/api/v1/ocorrencias")).toBe(1);
     expect(chamadasPara("/api/v1/transcricoes")).toBe(0);
@@ -106,7 +106,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     await preencherFormulario(usuario);
     const antes = valoresDosCampos();
 
-    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
     await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
     expect(valoresDosCampos()).toEqual(antes);
     const gravador = GravadorFalso.instancias[0] as GravadorFalso;
@@ -120,8 +120,8 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     expect(valoresDosCampos()).toEqual(antes);
     expect(chamadasPara("/api/v1/ocorrencias")).toBe(0);
     expect(valoresDosCampos()).toEqual(antes);
-    expect(screen.getByLabelText(/descrição da ocorrência/i)).toHaveProperty("value", DESCRICAO);
-    expect((screen.getByRole("button", { name: "Registrar ocorrência" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByLabelText(/o que aconteceu/i)).toHaveProperty("value", DESCRICAO);
+    expect((screen.getByRole("button", { name: "Enviar ocorrência" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("falha de transcrição não afeta os campos nem o envio manual do registro", async () => {
@@ -134,7 +134,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     );
     render(<RegistrarOcorrenciaForm />);
     await preencherFormulario(usuario);
-    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
     await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
     const gravador = GravadorFalso.instancias[0] as GravadorFalso;
     gravador.emitirDados(4);
@@ -146,7 +146,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     expect(valoresDosCampos()).toEqual([DESCRICAO, TELEFONE, ENDERECO]);
 
     await confirmarEndereco(usuario);
-    await usuario.click(screen.getByRole("button", { name: "Registrar ocorrência" }));
+    await usuario.click(screen.getByRole("button", { name: "Enviar ocorrência" }));
 
     expect(chamadasPara("/api/v1/ocorrencias")).toBe(1);
     expect(screen.getByRole("status").textContent).toContain(ID);
@@ -163,7 +163,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
       await usuario.type(campos().telefone, TELEFONE);
       await usuario.type(campos().endereco, ENDERECO);
       await confirmarEndereco(usuario);
-      await usuario.click(botaoAudio("Gravar relato por áudio"));
+      await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
       await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
       const gravador = GravadorFalso.instancias[0] as GravadorFalso;
       gravador.emitirDados(4);
@@ -187,14 +187,14 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     const usuario = userEvent.setup();
     fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
     render(<RegistrarOcorrenciaForm />);
-    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
     await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
     const gravador = GravadorFalso.instancias[0] as GravadorFalso;
     gravador.emitirDados(4);
     await usuario.click(botaoAudio("Parar gravação"));
     gravador.emitirParada();
 
-    await usuario.click(screen.getByRole("button", { name: "Registrar ocorrência" }));
+    await usuario.click(screen.getByRole("button", { name: "Enviar ocorrência" }));
 
     expect(chamadasPara("/api/v1/ocorrencias")).toBe(0);
     expect(campos().descricao.getAttribute("aria-invalid")).toBe("true");
@@ -222,7 +222,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
         : Promise.resolve(json(201, { id: ID, status: "RECEBIDA", registradaEm: "2026-10-20T15:00:00Z" })),
     );
     render(<RegistrarOcorrenciaForm />);
-    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
     await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
     const gravador = GravadorFalso.instancias[0] as GravadorFalso;
     gravador.emitirDados(4);
@@ -240,7 +240,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     expect(chamadasPara("/api/v1/ocorrencias")).toBe(0);
 
     await confirmarEndereco(usuario);
-    await usuario.click(screen.getByRole("button", { name: "Registrar ocorrência" }));
+    await usuario.click(screen.getByRole("button", { name: "Enviar ocorrência" }));
 
     expect(chamadasPara("/api/v1/ocorrencias")).toBe(1);
     expect(chamadasPara("/api/v1/transcricoes")).toBe(1);
@@ -254,7 +254,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     const textos = ["Primeiro texto transcrito.", "Segundo texto transcrito."];
     fetchMock.mockImplementation(async () => json(200, { texto: textos.shift() }));
     render(<RegistrarOcorrenciaForm />);
-    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
     await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
     const primeiro = GravadorFalso.instancias[0] as GravadorFalso;
     primeiro.emitirDados(4);
@@ -283,7 +283,7 @@ describe("RegistrarOcorrenciaForm — relato por áudio opcional", () => {
     fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
     render(<RegistrarOcorrenciaForm />);
     await preencherFormulario(usuario);
-    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
     await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
     const gravador = GravadorFalso.instancias[0] as GravadorFalso;
     gravador.emitirDados(4);

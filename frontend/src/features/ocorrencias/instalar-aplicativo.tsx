@@ -129,7 +129,7 @@ export function InstalarAplicativo() {
       {exibirInstalacaoNativa ? (
         <button type="button" className="publicoInstalacaoBotao" onClick={solicitarInstalacao}>
           <IconePublico nome="ambulancia" className="publicoInstalacaoIcone" />
-          Instalar aplicativo
+          Instalar
         </button>
       ) : null}
       {exibirOrientacaoManual ? (

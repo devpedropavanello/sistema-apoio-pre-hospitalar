@@ -74,9 +74,9 @@ function chamadasPara(rota: string): number {
 
 function campos() {
   return {
-    descricao: screen.getByLabelText(/descrição da ocorrência/i) as HTMLTextAreaElement,
+    descricao: screen.getByLabelText(/o que aconteceu/i) as HTMLTextAreaElement,
     telefone: screen.getByLabelText(/telefone de contato/i) as HTMLInputElement,
-    endereco: screen.getByLabelText(/endereço da ocorrência/i) as HTMLInputElement,
+    endereco: screen.getByLabelText(/^endereço/i) as HTMLInputElement,
   };
 }
 
@@ -105,7 +105,7 @@ function opcao(nome: string): HTMLInputElement {
 }
 
 function botaoRegistrar(): HTMLButtonElement {
-  return screen.getByRole("button", { name: /registrar ocorrência|enviando/i }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: /enviar ocorrência|enviando/i }) as HTMLButtonElement;
 }
 
 function desabilitado(botao: HTMLButtonElement): boolean {
@@ -120,7 +120,7 @@ async function preencherContatoEEndereco(usuario: Usuario): Promise<void> {
   const { telefone, endereco } = campos();
   await usuario.type(telefone, TELEFONE);
   await usuario.type(endereco, ENDERECO);
-  await usuario.click(screen.getByRole("button", { name: "Confirmar este endereço" }));
+  await usuario.click(screen.getByRole("button", { name: "Confirmar endereço" }));
 }
 
 async function preencherTudo(usuario: Usuario): Promise<void> {
@@ -129,7 +129,7 @@ async function preencherTudo(usuario: Usuario): Promise<void> {
 }
 
 async function gravarAudioPronto(usuario: Usuario, bytes = Uint8Array.of(1, 2, 3)): Promise<StreamFalso> {
-  await usuario.click(botaoAudio("Gravar relato por áudio"));
+  await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
   const stream = criarStreamFalso();
   await ambiente.microfone.pedidos[ambiente.microfone.pedidos.length - 1]?.resolver(stream);
   ultimoGravador().emitirDados(bytes);
@@ -844,7 +844,7 @@ describe("revisão da transcrição — novas gravações, descarte e respostas 
     render(<RegistrarOcorrenciaForm />);
     await usuario.type(campos().descricao, DESCRICAO);
 
-    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
     expect(campos().descricao.value).toBe(DESCRICAO);
     await ambiente.microfone.pedidos[0]?.resolver(criarStreamFalso());
     ultimoGravador().emitirDados(Uint8Array.of(1));
@@ -877,7 +877,7 @@ describe("revisão da transcrição — registro confirmado e privacidade", () =
     expect(document.querySelector("audio")).toBeNull();
     expect(ambiente.urls.ativas.size).toBe(0);
     for (const faixa of stream.faixas) expect(faixa.readyState).toBe("ended");
-    expect(botaoAudio("Gravar relato por áudio")).toBeTruthy();
+    expect(botaoAudio("Gravar relato (até 1 min)")).toBeTruthy();
     expect(grupoAudio().textContent).not.toContain(TEXTO);
     expect(grupoAudio().textContent).not.toContain("Texto editado pelo cidadão.");
     expect(document.body.textContent).not.toContain("Texto editado pelo cidadão.");
@@ -954,7 +954,7 @@ describe("revisão da transcrição — registro confirmado e privacidade", () =
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);
     await preencherTudo(usuario);
-    await usuario.click(botaoAudio("Gravar relato por áudio"));
+    await usuario.click(botaoAudio("Gravar relato (até 1 min)"));
 
     await usuario.click(botaoRegistrar());
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain(ID));
@@ -963,7 +963,7 @@ describe("revisão da transcrição — registro confirmado e privacidade", () =
 
     for (const faixa of tardia.faixas) expect(faixa.readyState).toBe("ended");
     expect(GravadorFalso.instancias).toHaveLength(0);
-    expect(botaoAudio("Gravar relato por áudio")).toBeTruthy();
+    expect(botaoAudio("Gravar relato (até 1 min)")).toBeTruthy();
   });
 
   const falhasDoRegistro: [string, () => Promise<Response>][] = [

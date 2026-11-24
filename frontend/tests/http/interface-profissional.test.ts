@@ -135,8 +135,8 @@ describe("interface profissional na composição real do Next.js", () => {
     const html = await inicial.text();
 
     expect(inicial.status).toBe(200);
-    expect(html).toMatch(/<h1[^>]*>Registro de ocorrências<\/h1>/);
-    expect(html).toContain("Registrar ocorrência");
+    expect(html).toMatch(/<h1[^>]*>Registrar ocorrência<\/h1>/);
+    expect(html).toMatch(/<button[^>]*type="submit"[^>]*>(?:(?!<\/button>)[\s\S])*Enviar ocorrência<\/button>/);
     expect(html).not.toContain("Área profissional");
     expect(manifesto.status).toBe(200);
     expect(await manifesto.json()).toMatchObject({

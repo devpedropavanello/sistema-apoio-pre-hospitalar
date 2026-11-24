@@ -8,12 +8,10 @@ import type { EstadoLocalizacao, MotivoDaFalha } from "./use-localizacao-atual";
 import type { EstadoSugestao, MotivoDaFalhaDaSugestao } from "./use-sugestao-endereco";
 
 const TEXTO_CAPTURANDO = "Obtendo a localização do dispositivo…";
-const TEXTO_CONFERENCIA =
-  "A localização obtida é a posição atual deste dispositivo. Confira se ela corresponde ao local da ocorrência.";
+const TEXTO_CONFERENCIA = "É a posição atual deste aparelho. Confira se corresponde ao local da ocorrência.";
 const TEXTO_DECLARACAO_PENDENTE =
-  "Para usar esta posição no registro, responda Sim à pergunta sobre o dispositivo. Caso contrário, remova-a.";
-const TEXTO_FORA_DO_LOCAL =
-  "Como este dispositivo não está no local da ocorrência, a posição dele não será usada. Informe e confirme o endereço da ocorrência.";
+  "Para usar esta posição no registro, responda Sim à pergunta sobre o aparelho. Caso contrário, remova-a.";
+const TEXTO_FORA_DO_LOCAL = "A posição deste aparelho não será usada. Informe e confirme o endereço da ocorrência.";
 
 const MENSAGENS_DE_FALHA: Record<MotivoDaFalha, string> = {
   indisponivel:
@@ -86,6 +84,7 @@ export function LocalizacaoAtual({
   const idDicaDeclaracao = `${base}-declaracao-dica`;
   const idErroDeclaracao = `${base}-declaracao-erro`;
   const idSubstituicao = `${base}-sugestao-substituicao`;
+  const idInformacaoGps = `${base}-gps-informacao`;
 
   function descartar(): void {
     aoDescartar();
@@ -98,23 +97,16 @@ export function LocalizacaoAtual({
   }
 
   return (
-    <fieldset className={estilos.painel} aria-busy={capturando}>
-      <legend>Localização do dispositivo (opcional)</legend>
-      <p className={estilos.dica}>
-        Use apenas se estiver no local da ocorrência. O navegador pedirá autorização somente depois que você
-        acionar o botão, e as coordenadas não são guardadas no navegador.
-      </p>
-
+    <div role="group" aria-label="Localização do dispositivo (opcional)" className={estilos.painel} aria-busy={capturando}>
       <fieldset
-        className={estilos.opcoes}
+        className={`${estilos.opcoes} ${estilos.opcoesLadoALado}`}
         role="radiogroup"
         aria-invalid={erroDaDeclaracao !== undefined}
         aria-describedby={erroDaDeclaracao === undefined ? idDicaDeclaracao : `${idDicaDeclaracao} ${idErroDeclaracao}`}
       >
-        <legend>Este dispositivo está no local da ocorrência?</legend>
+        <legend>Este aparelho está no local da ocorrência?</legend>
         <p id={idDicaDeclaracao} className={estilos.dica}>
-          Responda Sim somente se você estiver junto da ocorrência. A resposta não é obrigatória para registrar
-          apenas com o endereço.
+          Opcional se informar o endereço.
         </p>
         <div className={estilos.opcao}>
           <label htmlFor={`${base}-declaracao-sim`} className={estilos.rotuloOpcao}>
@@ -155,17 +147,18 @@ export function LocalizacaoAtual({
 
       {dispositivoNoLocal === false ? <p className={estilos.dica}>{TEXTO_FORA_DO_LOCAL}</p> : null}
 
-      <div className={estilos.acoes}>
+      <div className={`${estilos.acoes} ${estilos.acoesLargas}`}>
         <button
           ref={botaoCapturaRef}
           type="button"
           className={estilos.botaoSecundario}
           disabled={desabilitado || dispositivoNoLocal !== true}
           aria-disabled={capturando}
+          aria-describedby={idInformacaoGps}
           onClick={aoCapturar}
         >
           <IconePublico nome="mira" className={estilos.icone} />
-          Usar minha localização atual
+          Usar minha localização
         </button>
         {capturando ? (
           <button type="button" className={estilos.botaoSecundario} disabled={desabilitado} onClick={descartar}>
@@ -178,14 +171,17 @@ export function LocalizacaoAtual({
           </button>
         ) : null}
       </div>
+      <p id={idInformacaoGps} className={estilos.dica}>
+        O GPS pede permissão ao tocar. A posição não fica salva no navegador.
+      </p>
 
       <div aria-live="polite" aria-atomic="true" className={estilos.regiaoLocalizacao}>
         {capturando ? <p>{TEXTO_CAPTURANDO}</p> : null}
         {estado.situacao === "obtida" ? (
-          <>
+          <div className={estilos.resultadoLocalizacao}>
             <p className={estilos.posicaoObtida}>
               <IconePublico nome="confirmacao" className={estilos.icone} />
-              Posição estimada do dispositivo:
+              Localização obtida
             </p>
             <dl className={estilos.coordenadas}>
               <div>
@@ -203,9 +199,9 @@ export function LocalizacaoAtual({
                 </div>
               ) : null}
             </dl>
-            <p>{TEXTO_CONFERENCIA}</p>
+            <p className={estilos.dica}>{TEXTO_CONFERENCIA}</p>
             {dispositivoNoLocal !== true ? <p>{TEXTO_DECLARACAO_PENDENTE}</p> : null}
-          </>
+          </div>
         ) : null}
         {estado.situacao === "falha" ? (
           <p className={estilos.falhaLocalizacao}>
@@ -243,6 +239,6 @@ export function LocalizacaoAtual({
         {sugestao.situacao === "sem-cobertura" ? <p>{TEXTO_SEM_COBERTURA}</p> : null}
         {sugestao.situacao === "falha" ? <p>{MENSAGENS_DE_FALHA_DA_SUGESTAO[sugestao.motivo]}</p> : null}
       </div>
-    </fieldset>
+    </div>
   );
 }

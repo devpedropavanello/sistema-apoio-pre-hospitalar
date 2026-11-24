@@ -95,7 +95,7 @@ function restaurarNavegador() {
 }
 
 function botaoInstalar() {
-  return screen.queryByRole("button", { name: "Instalar aplicativo" });
+  return screen.queryByRole("button", { name: "Instalar" });
 }
 
 beforeEach(() => {

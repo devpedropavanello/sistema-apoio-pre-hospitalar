@@ -15,7 +15,7 @@ const LATITUDE = -22.123456789;
 const LONGITUDE = -44.987654321;
 
 const NOTA_DE_CONFERENCIA =
-  "A localização obtida é a posição atual deste dispositivo. Confira se ela corresponde ao local da ocorrência.";
+  "É a posição atual deste aparelho. Confira se corresponde ao local da ocorrência.";
 
 const ROTA_SUGESTAO = "/api/v1/localizacoes/sugestao-endereco";
 const METADADOS_GPS = { precisaoMetros: 25, origemCoordenadas: "DISPOSITIVO", dispositivoNoLocal: true } as const;
@@ -91,16 +91,16 @@ function confirmada(): Response {
 type Usuario = ReturnType<typeof userEvent.setup>;
 
 function campoDescricao(): HTMLTextAreaElement {
-  return screen.getByLabelText(/descrição/i) as HTMLTextAreaElement;
+  return screen.getByLabelText(/o que aconteceu/i) as HTMLTextAreaElement;
 }
 function campoTelefone(): HTMLInputElement {
   return screen.getByLabelText(/telefone/i) as HTMLInputElement;
 }
 function campoEndereco(): HTMLInputElement {
-  return screen.getByLabelText(/endereço/i) as HTMLInputElement;
+  return screen.getByLabelText(/^endereço/i) as HTMLInputElement;
 }
 function botaoEnviar(): HTMLButtonElement {
-  return screen.getByRole("button", { name: /registrar ocorrência|enviando/i }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: /enviar ocorrência|enviando/i }) as HTMLButtonElement;
 }
 function regiaoStatus(): HTMLElement {
   return screen.getByRole("status");
@@ -109,7 +109,7 @@ function grupoLocalizacao(): HTMLElement {
   return screen.getByRole("group", { name: /localização do dispositivo/i });
 }
 function botaoUsarLocalizacao(): HTMLButtonElement {
-  return screen.getByRole("button", { name: "Usar minha localização atual" }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: "Usar minha localização" }) as HTMLButtonElement;
 }
 function botaoRemover(): HTMLButtonElement {
   return screen.getByRole("button", { name: "Remover localização" }) as HTMLButtonElement;
@@ -124,13 +124,13 @@ function textoDaLocalizacao(): string {
   return grupoLocalizacao().textContent ?? "";
 }
 function grupoDeclaracao(): HTMLElement {
-  return screen.getByRole("radiogroup", { name: "Este dispositivo está no local da ocorrência?" });
+  return screen.getByRole("radiogroup", { name: "Este aparelho está no local da ocorrência?" });
 }
 function opcaoDeclaracao(nome: "Sim" | "Não"): HTMLInputElement {
   return within(grupoDeclaracao()).getByRole("radio", { name: nome }) as HTMLInputElement;
 }
 function botaoConfirmarEndereco(): HTMLButtonElement {
-  return screen.getByRole("button", { name: "Confirmar este endereço" }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: "Confirmar endereço" }) as HTMLButtonElement;
 }
 
 async function declarar(usuario: Usuario, nome: "Sim" | "Não"): Promise<void> {
@@ -427,6 +427,27 @@ describe("Geolocalização — combinações aceitas no envio", () => {
     expect(Object.keys(corpoEnviado().localizacao)).not.toContain("enderecoInformado");
   });
 
+  it("orienta a obrigatoriedade do endereço conforme a localização obtida, sem afirmar endereço pelo GPS", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    const dica = () => document.getElementById(campoEndereco().getAttribute("aria-describedby")?.split(" ")[0] ?? "");
+    const rotulo = () => document.querySelector(`label[for="${campoEndereco().id}"]`)?.textContent;
+
+    expect(dica()?.textContent).toBe("Obrigatório sem GPS.");
+    expect(rotulo()).toBe("Endereço *");
+    expect(campoEndereco().required).toBe(true);
+
+    await capturarEntregando(usuario);
+    expect(dica()?.textContent).toBe("Opcional com GPS.");
+    expect(rotulo()).toBe("Endereço");
+    expect(campoEndereco().required).toBe(false);
+    expect(campoEndereco().value).toBe("");
+
+    await usuario.click(botaoRemover());
+    expect(dica()?.textContent).toBe("Obrigatório sem GPS.");
+    expect(campoEndereco().required).toBe(true);
+  });
+
   it("volta a exigir o endereço ao remover as coordenadas", async () => {
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);
@@ -635,7 +656,7 @@ describe("Geolocalização — falhas de captura", () => {
     expect(getCurrentPosition).toHaveBeenCalledTimes(2);
     entregarSucesso(1);
     expect(textoDaLocalizacao()).toContain("Latitude");
-    expect(textoDaLocalizacao()).not.toMatch(/permissão/i);
+    expect(textoDaLocalizacao()).not.toMatch(/permissão de localização foi negada/i);
   });
 });
 
@@ -665,7 +686,7 @@ describe("Geolocalização — callbacks antigos", () => {
     await usuario.click(botaoCancelar());
     entregarFalha(0, 1);
 
-    expect(textoDaLocalizacao()).not.toMatch(/permissão/i);
+    expect(textoDaLocalizacao()).not.toMatch(/permissão de localização foi negada/i);
   });
 
   it("ignora sucesso antigo quando há uma solicitação mais recente", async () => {
@@ -698,7 +719,7 @@ describe("Geolocalização — callbacks antigos", () => {
     entregarFalha(0, 1);
 
     expect(textoDaLocalizacao()).toContain("30,00000");
-    expect(textoDaLocalizacao()).not.toMatch(/permissão/i);
+    expect(textoDaLocalizacao()).not.toMatch(/permissão de localização foi negada/i);
   });
 
   it("entrega duplicada do mesmo pedido não sobrescreve a escolha do cidadão após remoção", async () => {
@@ -1184,13 +1205,17 @@ describe("Declaração sobre o dispositivo (REG-01-C)", () => {
     expect(getCurrentPosition).not.toHaveBeenCalled();
   });
 
-  it("mantém a legenda como primeiro elemento do grupo de localização do dispositivo", () => {
+  it("nomeia o grupo de localização do dispositivo e mantém a legenda como primeiro elemento da pergunta", () => {
     render(<RegistrarOcorrenciaForm />);
 
     const grupo = grupoLocalizacao();
-    expect(grupo.tagName).toBe("FIELDSET");
-    expect(grupo.firstElementChild?.tagName).toBe("LEGEND");
-    expect(grupo.firstElementChild?.textContent).toBe("Localização do dispositivo (opcional)");
+    expect(grupo.getAttribute("role")).toBe("group");
+    expect(grupo.getAttribute("aria-label")).toBe("Localização do dispositivo (opcional)");
+    const pergunta = grupoDeclaracao();
+    expect(grupo.contains(pergunta)).toBe(true);
+    expect(pergunta.tagName).toBe("FIELDSET");
+    expect(pergunta.firstElementChild?.tagName).toBe("LEGEND");
+    expect(pergunta.firstElementChild?.textContent).toBe("Este aparelho está no local da ocorrência?");
   });
 
   it("selecionar Sim não inicia a captura automaticamente", async () => {
@@ -1480,13 +1505,14 @@ describe("Precisão horizontal (REG-01-C)", () => {
     });
   });
 
-  it("apresenta o resultado como posição estimada do dispositivo", async () => {
+  it("apresenta o resultado como posição atual do aparelho, a ser conferida", async () => {
     const usuario = userEvent.setup();
     render(<RegistrarOcorrenciaForm />);
 
     await capturarEntregando(usuario);
 
-    expect(textoDaLocalizacao()).toMatch(/posição estimada do dispositivo/i);
+    expect(textoDaLocalizacao()).toMatch(/localização obtida/i);
+    expect(textoDaLocalizacao()).toMatch(/posição atual deste aparelho\. confira se corresponde ao local da ocorrência/i);
   });
 
   it("mantém as opções de captura existentes", async () => {
@@ -2057,8 +2083,11 @@ describe("Confirmação do endereço no formulário (REG-01-C)", () => {
 
     await preencherObrigatorios(usuario);
     expect(textoDaConfirmacao()).toBe("Endereço confirmado por você.");
+    expect(screen.getByRole("button", { name: "Endereço confirmado" })).toBeTruthy();
     await usuario.type(campoEndereco(), "X");
     expect(textoDaConfirmacao()).toMatch(/confirmação anterior foi desfeita/i);
+    expect(screen.queryByRole("button", { name: "Endereço confirmado" })).toBeNull();
+    expect(botaoConfirmarEndereco()).toBeTruthy();
     await usuario.type(campoEndereco(), "{Backspace}");
     expect(campoEndereco().value).toBe(ENDERECO);
     expect(textoDaConfirmacao()).toMatch(/confirmação anterior foi desfeita/i);
@@ -2135,7 +2164,7 @@ describe("Confirmação do endereço no formulário (REG-01-C)", () => {
     await preencherObrigatorios(usuario);
 
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(botaoConfirmarEndereco().getAttribute("type")).toBe("button");
+    expect(screen.getByRole("button", { name: "Endereço confirmado" }).getAttribute("type")).toBe("button");
     expect(regiaoStatus().textContent).toBe("");
   });
 });

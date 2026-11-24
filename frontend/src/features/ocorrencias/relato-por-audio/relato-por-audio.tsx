@@ -90,22 +90,15 @@ export function RelatoPorAudio({ descricaoAtual, aoAplicar, aplicacaoBloqueada }
     <fieldset ref={grupoRef} className={estilos.painel} aria-busy={ocupado}>
       <legend>
         <IconePublico nome="microfone" className={estilos.icone} />
-        Relato por áudio (opcional)
+        <span>
+          Relato por áudio <span className={estilos.opcional}>(opcional)</span>
+        </span>
       </legend>
-      <p className={estilos.avisoAudio}>
-        Grave um relato de até {SEGUNDOS_LIMITE} segundos para obter um texto de apoio.{" "}
-        <strong>
-          Ao finalizar a gravação, inclusive quando ela terminar sozinha no limite de {SEGUNDOS_LIMITE} segundos, o áudio
-          é enviado automaticamente ao serviço de transcrição.
-        </strong>{" "}
-        Cancelar a gravação descarta a captura e nada é enviado. Você pode preencher a descrição manualmente a qualquer
-        momento. A descrição não é alterada automaticamente, a transcrição pode conter erros, precisa ser revisada por
-        você e não é diagnóstico.
+      <p className={estilos.orientacaoAudio}>
+        Ao parar ou atingir {SEGUNDOS_LIMITE} s, o áudio é enviado automaticamente para transcrição. Cancele antes de
+        finalizar para não enviar. Você também pode digitar; revise o texto antes de aplicá-lo.
       </p>
-      <p className={estilos.dica}>
-        O navegador pedirá acesso ao microfone somente depois que você acionar o botão. A gravação não é guardada no
-        navegador. Em caso de urgência, ligue 192.
-      </p>
+      <p className={estilos.dica}>Microfone só ao gravar. O áudio não fica salvo no navegador.</p>
 
       {gravando ? (
         <p className={estilos.gravacaoAtiva}>
@@ -134,12 +127,14 @@ export function RelatoPorAudio({ descricaoAtual, aoAplicar, aplicacaoBloqueada }
         {estado.situacao === "ocioso" || erroSemAudio ? (
           <button
             type="button"
-            className={`${estilos.botaoSecundario} ${estilos.botaoDestaque}`}
+            className={`${estilos.botaoSecundario} ${estilos.botaoDestaque} ${estilos.botaoLargo}`}
             data-foco="primario"
             onClick={() => void iniciar()}
           >
             <IconePublico nome="microfone" className={estilos.icone} />
-            Gravar relato por áudio
+            <span>
+              Gravar relato <span className={estilos.complemento}>(até {SEGUNDOS_LIMITE / 60} min)</span>
+            </span>
           </button>
         ) : null}
         {gravando ? (

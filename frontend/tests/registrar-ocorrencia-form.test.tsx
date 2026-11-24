@@ -28,20 +28,20 @@ function confirmada(): Response {
 }
 
 function campoDescricao(): HTMLTextAreaElement {
-  return screen.getByLabelText(/descrição/i) as HTMLTextAreaElement;
+  return screen.getByLabelText(/o que aconteceu/i) as HTMLTextAreaElement;
 }
 function campoTelefone(): HTMLInputElement {
   return screen.getByLabelText(/telefone/i) as HTMLInputElement;
 }
 function campoEndereco(): HTMLInputElement {
-  return screen.getByLabelText(/endereço/i) as HTMLInputElement;
+  return screen.getByLabelText(/^endereço/i) as HTMLInputElement;
 }
 function textoDoErro(campo: HTMLElement): string {
   const idErro = campo.getAttribute("aria-describedby")?.split(" ").find((id) => id.endsWith("-erro"));
   return document.getElementById(idErro ?? "")?.textContent ?? "";
 }
 function botaoEnviar(): HTMLButtonElement {
-  return screen.getByRole("button", { name: /registrar ocorrência|enviando/i }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: /enviar ocorrência|enviando/i }) as HTMLButtonElement;
 }
 function regiaoStatus(): HTMLElement {
   return screen.getByRole("status");
@@ -55,7 +55,7 @@ async function preencher(
   await usuario.type(campoDescricao(), descricao);
   await usuario.type(campoTelefone(), telefone);
   await usuario.type(campoEndereco(), endereco);
-  await usuario.click(screen.getByRole("button", { name: "Confirmar este endereço" }));
+  await usuario.click(screen.getByRole("button", { name: "Confirmar endereço" }));
 }
 
 async function colar(usuario: ReturnType<typeof userEvent.setup>, campo: HTMLElement, texto: string) {
@@ -394,7 +394,7 @@ describe("RegistrarOcorrenciaForm — erros do BFF/backend", () => {
     await preencher(usuario);
     await usuario.click(botaoEnviar());
 
-    const grupo = screen.getByRole("radiogroup", { name: "Este dispositivo está no local da ocorrência?" });
+    const grupo = screen.getByRole("radiogroup", { name: "Este aparelho está no local da ocorrência?" });
     await waitFor(() => expect(grupo.getAttribute("aria-invalid")).toBe("true"));
     expect(textoDoErro(grupo)).toMatch(/localização do dispositivo não foram aceitas/i);
     expect(document.activeElement).toBe(within(grupo).getByRole("radio", { name: "Sim" }));

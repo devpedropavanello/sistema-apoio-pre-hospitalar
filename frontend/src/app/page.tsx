@@ -42,8 +42,8 @@ export default function PaginaInicial() {
       <main className="pagina publicoPagina">
         <div className="publicoBanner">
           <div className="publicoBannerTexto">
-            <h1>Registro de ocorrências</h1>
-            <p className="publicoBannerApoio">Descreva a situação, informe um telefone e o local.</p>
+            <h1>Registrar ocorrência</h1>
+            <p className="publicoBannerApoio">Informe o que aconteceu e o local.</p>
           </div>
           <div className="publicoBannerCena" aria-hidden="true">
             <svg
@@ -107,9 +107,8 @@ export default function PaginaInicial() {
             />
           </div>
         </div>
-        <p className="aviso publicoAviso" role="note">
-          Este sistema é um protótipo acadêmico e não possui integração operacional com o SAMU. Não o utilize
-          em emergências reais: em caso de urgência, ligue 192.
+        <p className="publicoNota" role="note">
+          Este protótipo não aciona o SAMU. Em emergências reais, ligue 192.
         </p>
         <RegistrarOcorrenciaForm />
       </main>
