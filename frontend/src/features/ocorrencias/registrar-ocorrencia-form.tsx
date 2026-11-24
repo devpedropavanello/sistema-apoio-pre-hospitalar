@@ -333,10 +333,11 @@ export function RegistrarOcorrenciaForm() {
     const sincronizados = sincronizarErrosComLocalizacao(erros, coordenadas !== undefined);
     if (sincronizados !== erros) {
       setErros(sincronizados);
-      if (Object.keys(sincronizados).length === 0) {
-        setMensagem((atual) => (atual?.tipo === "validacao" ? null : atual));
-      }
     }
+  }
+
+  if (mensagem?.tipo === "validacao" && Object.keys(erros).length === 0) {
+    setMensagem(null);
   }
 
   const envioEmAndamento = useRef(false);
