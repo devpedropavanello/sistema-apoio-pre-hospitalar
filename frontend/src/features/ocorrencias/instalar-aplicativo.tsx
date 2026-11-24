@@ -63,6 +63,7 @@ export function InstalarAplicativo() {
   const [mensagem, setMensagem] = useState("");
   const [orientacaoAberta, setOrientacaoAberta] = useState(false);
   const solicitacaoEmAndamento = useRef(false);
+  const instalacaoConfirmada = useRef(false);
   const idDaOrientacao = useId();
 
   const modoAplicativo = useSyncExternalStore(acompanharModoDeExibicao, emModoAplicativo, nuncaNoServidor);
@@ -79,6 +80,7 @@ export function InstalarAplicativo() {
     }
 
     function aoInstalar() {
+      instalacaoConfirmada.current = true;
       setEventoPendente(null);
       setInstalado(true);
       setMensagem(MENSAGEM_INSTALADO);
@@ -103,11 +105,13 @@ export function InstalarAplicativo() {
     try {
       await evento.prompt();
       const escolha = await evento.userChoice;
-      if (escolha.outcome === "dismissed") {
+      if (escolha.outcome === "dismissed" && !instalacaoConfirmada.current) {
         setMensagem(MENSAGEM_DISPENSA);
       }
     } catch {
-      setMensagem(MENSAGEM_FALHA);
+      if (!instalacaoConfirmada.current) {
+        setMensagem(MENSAGEM_FALHA);
+      }
     } finally {
       solicitacaoEmAndamento.current = false;
     }

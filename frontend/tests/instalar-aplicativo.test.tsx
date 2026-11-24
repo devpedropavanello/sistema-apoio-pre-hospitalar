@@ -27,6 +27,35 @@ function criarEventoDeInstalacao(resultado: Escolha | Error = ACEITA) {
   return { evento, prompt };
 }
 
+function promessaControlada<T>() {
+  let resolver: (valor: T) => void = () => undefined;
+  let rejeitar: (motivo: unknown) => void = () => undefined;
+  const promessa = new Promise<T>((aoResolver, aoRejeitar) => {
+    resolver = aoResolver;
+    rejeitar = aoRejeitar;
+  });
+  return { promessa, resolver, rejeitar };
+}
+
+function criarEventoControlado() {
+  const abertura = promessaControlada<void>();
+  const escolha = promessaControlada<Escolha>();
+  const evento = new Event("beforeinstallprompt", { cancelable: true });
+  Object.assign(evento, {
+    platforms: ["web"],
+    userChoice: escolha.promessa,
+    prompt: vi.fn(() => abertura.promessa),
+  });
+  return { evento, abertura, escolha };
+}
+
+async function concluirOperacoesPendentes(liberar: () => void) {
+  await act(async () => {
+    liberar();
+    await new Promise((resolver) => setTimeout(resolver, 0));
+  });
+}
+
 function emitir(evento: Event) {
   act(() => {
     window.dispatchEvent(evento);
@@ -188,6 +217,50 @@ describe("instalação nativa da PWA", () => {
     expect(botaoInstalar()).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("Aplicativo instalado.");
     expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it("preserva a confirmação de instalação quando a dispensa chega depois de appinstalled", async () => {
+    const usuario = userEvent.setup();
+    const { evento, abertura, escolha } = criarEventoControlado();
+    render(<InstalarAplicativo />);
+    emitir(evento);
+    await usuario.click(botaoInstalar() as HTMLElement);
+    await concluirOperacoesPendentes(() => abertura.resolver());
+
+    emitir(new Event("appinstalled"));
+    expect(screen.getByRole("status").textContent).toBe("Aplicativo instalado.");
+
+    await concluirOperacoesPendentes(() => escolha.resolver(DISPENSADA));
+
+    expect(screen.getByRole("status").textContent).toBe("Aplicativo instalado.");
+    expect(botaoInstalar()).toBeNull();
+  });
+
+  it.each([
+    ["na abertura do prompt", (controlado: ReturnType<typeof criarEventoControlado>) => controlado.abertura],
+    [
+      "na escolha do usuário",
+      (controlado: ReturnType<typeof criarEventoControlado>) => {
+        controlado.abertura.resolver();
+        return controlado.escolha;
+      },
+    ],
+  ])("preserva a confirmação de instalação quando a falha %s chega depois de appinstalled", async (_etapa, etapaQueFalha) => {
+    const usuario = userEvent.setup();
+    const controlado = criarEventoControlado();
+    render(<InstalarAplicativo />);
+    emitir(controlado.evento);
+    await usuario.click(botaoInstalar() as HTMLElement);
+    const pendente = etapaQueFalha(controlado);
+    await concluirOperacoesPendentes(() => undefined);
+
+    emitir(new Event("appinstalled"));
+    expect(screen.getByRole("status").textContent).toBe("Aplicativo instalado.");
+
+    await concluirOperacoesPendentes(() => pendente.rejeitar(new Error("falha tardia")));
+
+    expect(screen.getByRole("status").textContent).toBe("Aplicativo instalado.");
+    expect(botaoInstalar()).toBeNull();
   });
 
   it("não oferece instalação quando a página já está em modo standalone", () => {
