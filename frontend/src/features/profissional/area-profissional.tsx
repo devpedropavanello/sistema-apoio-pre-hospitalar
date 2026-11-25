@@ -1,13 +1,17 @@
 "use client";
 
-import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import estilos from "./area-profissional.module.css";
 import { consultarSessao, encerrarSessao, obterCsrf, type ResultadoSessao } from "./cliente-bff";
 import type { EstadoEnvio } from "./detalhe-ocorrencia";
 import { ListaOcorrencias } from "./lista-ocorrencias";
+import { SidebarProfissional } from "./sidebar-profissional";
 
 const ROTA_LOGIN = "/api/profissional/auth/login";
+
+const ID_CONTEUDO = "conteudo-profissional";
 
 type Sessao = "verificando" | "anonima" | "autenticada" | "indeterminada" | "encerrando";
 
@@ -92,7 +96,11 @@ const AVISOS = {
   },
 } satisfies Record<string, Aviso>;
 
-export function AreaProfissional() {
+type Props = {
+  readonly apresentacao?: ReactNode;
+};
+
+export function AreaProfissional({ apresentacao }: Props) {
   const idTitulo = useId();
   const [sessao, setSessao] = useState<Sessao>("verificando");
   const [geracao, setGeracao] = useState(0);
@@ -417,89 +425,113 @@ export function AreaProfissional() {
   const entrando = operacao === "login" || operacao === "redirecionando";
   const saindo = operacao === "logout";
 
-  return (
-    <div ref={areaRef} className={estilos.area}>
-      <div role="status" aria-live="polite" aria-atomic="true" className={estilos.regiaoAviso} data-testid="aviso-sessao">
-        {aviso !== null ? (
-          <p className={`${estilos.mensagem} ${estilos[aviso.tipo]}`}>
-            <strong>{ROTULOS[aviso.tipo]}</strong> {aviso.texto}
-          </p>
-        ) : null}
-      </div>
+  const portal = sessao === "autenticada";
 
-      {sessao === "verificando" ? (
-        <section className={estilos.secao} aria-labelledby={idTitulo} aria-busy="true">
-          <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-            Verificando a sessão
-          </h2>
-          <p>Consultando se há uma sessão profissional ativa neste navegador…</p>
-        </section>
-      ) : sessao === "anonima" ? (
-        <section className={estilos.secao} aria-labelledby={idTitulo}>
-          <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-            Entrar na área profissional
-          </h2>
-          <p>
-            A autenticação é feita pelo provedor de identidade configurado. Você será redirecionado a ele e retornará a
-            esta página.
-          </p>
-          <form ref={formularioRef} action={ROTA_LOGIN} method="post" onSubmit={aoEntrar} aria-busy={entrando}>
-            <input ref={campoCsrfRef} type="hidden" name="csrfToken" defaultValue="" />
-            <button type="submit" className={estilos.botao} aria-disabled={entrando}>
-              {operacao === "redirecionando" ? "Redirecionando…" : entrando ? "Preparando o acesso…" : "Entrar"}
-            </button>
-          </form>
-        </section>
-      ) : sessao === "indeterminada" ? (
-        <section className={estilos.secao} aria-labelledby={idTitulo}>
-          <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-            Estado da sessão indeterminado
-          </h2>
-          <p>
-            Não foi possível confirmar se há uma sessão profissional ativa. Isso não indica, por si só, que a sessão
-            tenha sido encerrada.
-          </p>
-          <button type="button" className={estilos.botao} onClick={aoVerificarNovamente}>
-            Verificar novamente
-          </button>
-        </section>
-      ) : sessao === "encerrando" ? (
-        <section className={estilos.secao} aria-labelledby={idTitulo} aria-busy="true">
-          <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-            Encerrando a sessão
-          </h2>
-          <p>Aguardando a confirmação do servidor…</p>
-        </section>
+  return (
+    <div ref={areaRef} className={portal ? estilos.portal : undefined}>
+      {portal ? (
+        <SidebarProfissional
+          ref={secaoSessaoRef}
+          idConteudo={ID_CONTEUDO}
+          idTituloSessao={idTitulo}
+          saindo={saindo}
+          aoSair={() => void aoSair()}
+        />
       ) : (
-        <>
-          <section ref={secaoSessaoRef} className={`${estilos.secao} ${estilos.sessaoAtiva}`} aria-labelledby={idTitulo}>
-            <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-              Sessão profissional ativa
-            </h2>
-            <p>O encerramento vale somente para este navegador.</p>
-            <button
-              type="button"
-              className={estilos.botaoSecundario}
-              onClick={() => void aoSair()}
-              aria-disabled={saindo}
-            >
-              {saindo ? "Saindo…" : "Sair"}
-            </button>
-          </section>
-          {geracaoSuspensa === geracao ? (
-            <p className={estilos.mensagem} role="status" aria-busy="true">
-              Confirmando a sessão antes de apresentar as ocorrências…
-            </p>
-          ) : (
-            <ListaOcorrencias
-              key={geracao}
-              geracao={geracao}
-              aoSessaoAusente={aoSessaoAusenteNaLista}
-              aoEstadoDoEnvio={aoEstadoDoEnvioNaLista}
-            />
-          )}
-        </>
+        <header className={estilos.cabecalho}>
+          <nav aria-label="Área pública">
+            <Link href="/" className={estilos.linkRetorno}>
+              Voltar ao registro público de ocorrências
+            </Link>
+          </nav>
+        </header>
       )}
+      <main id={ID_CONTEUDO} className={portal ? estilos.principal : `pagina ${estilos.pagina}`}>
+        {portal ? null : apresentacao}
+        <div className={portal ? estilos.conteudoPortal : estilos.area}>
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className={estilos.regiaoAviso}
+            data-testid="aviso-sessao"
+          >
+            {aviso !== null ? (
+              <p className={`${estilos.mensagem} ${estilos[aviso.tipo]}`}>
+                <strong>{ROTULOS[aviso.tipo]}</strong> {aviso.texto}
+              </p>
+            ) : null}
+          </div>
+
+          {sessao === "verificando" ? (
+            <section className={estilos.secao} aria-labelledby={idTitulo} aria-busy="true">
+              <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
+                Verificando a sessão
+              </h2>
+              <p>Consultando se há uma sessão profissional ativa neste navegador…</p>
+            </section>
+          ) : sessao === "anonima" ? (
+            <section className={estilos.secao} aria-labelledby={idTitulo}>
+              <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
+                Entrar na área profissional
+              </h2>
+              <p>
+                A autenticação é feita pelo provedor de identidade configurado. Você será redirecionado a ele e retornará
+                a esta página.
+              </p>
+              <form ref={formularioRef} action={ROTA_LOGIN} method="post" onSubmit={aoEntrar} aria-busy={entrando}>
+                <input ref={campoCsrfRef} type="hidden" name="csrfToken" defaultValue="" />
+                <button type="submit" className={estilos.botao} aria-disabled={entrando}>
+                  {operacao === "redirecionando" ? "Redirecionando…" : entrando ? "Preparando o acesso…" : "Entrar"}
+                </button>
+              </form>
+            </section>
+          ) : sessao === "indeterminada" ? (
+            <section className={estilos.secao} aria-labelledby={idTitulo}>
+              <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
+                Estado da sessão indeterminado
+              </h2>
+              <p>
+                Não foi possível confirmar se há uma sessão profissional ativa. Isso não indica, por si só, que a sessão
+                tenha sido encerrada.
+              </p>
+              <button type="button" className={estilos.botao} onClick={aoVerificarNovamente}>
+                Verificar novamente
+              </button>
+            </section>
+          ) : sessao === "encerrando" ? (
+            <section className={estilos.secao} aria-labelledby={idTitulo} aria-busy="true">
+              <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
+                Encerrando a sessão
+              </h2>
+              <p>Aguardando a confirmação do servidor…</p>
+            </section>
+          ) : (
+            <>
+              <div className={estilos.tituloCentral}>
+                <h1 ref={tituloRef} tabIndex={-1}>
+                  Central de Regulação
+                </h1>
+                <p className={estilos.notaAcademica}>
+                  Protótipo acadêmico · somente dados sintéticos · sem uso em atendimento real
+                </p>
+              </div>
+              {geracaoSuspensa === geracao ? (
+                <p className={`${estilos.mensagem} ${estilos.confirmandoSessao}`} role="status" aria-busy="true">
+                  Confirmando a sessão antes de apresentar as ocorrências…
+                </p>
+              ) : (
+                <ListaOcorrencias
+                  key={geracao}
+                  geracao={geracao}
+                  aoSessaoAusente={aoSessaoAusenteNaLista}
+                  aoEstadoDoEnvio={aoEstadoDoEnvioNaLista}
+                />
+              )}
+            </>
+          )}
+        </div>
+      </main>
     </div>
   );
 }

@@ -11,6 +11,7 @@ import { criarAvaliacaoOcorrenciaProfissionalHandler } from "../src/lib/ocorrenc
 import { criarConsultaOcorrenciasProfissionalHandler } from "../src/lib/ocorrencias/consulta-profissional-handler";
 import { criarDetalheOcorrenciaProfissionalHandler } from "../src/lib/ocorrencias/detalhe-profissional-handler";
 import { NOME_COOKIE_SESSAO, criarAmbiente, type AmbienteAutenticacao } from "./helpers/ambiente-autenticacao";
+import { nomeDoCartao } from "./helpers/cartao-ocorrencia";
 import { CONFIGURACAO, ORIGEM_PUBLICA } from "./helpers/provedor-oidc-falso";
 
 const ORIGEM_API = "https://api-sintetica.exemplo.test";
@@ -125,17 +126,17 @@ function statusNoDetalhe(): string | null {
 }
 
 async function aguardarListagem(): Promise<void> {
-  await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
-  await screen.findByRole("button", { name: `Ver detalhe da ocorrência ${ID}` });
+  await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
+  await screen.findByRole("button", { name: nomeDoCartao(ID) });
 }
 
 async function abrirDetalhe(): Promise<void> {
-  await userEvent.click(screen.getByRole("button", { name: `Ver detalhe da ocorrência ${ID}` }));
+  await userEvent.click(screen.getByRole("button", { name: nomeDoCartao(ID) }));
   await waitFor(() => expect(screen.getByTestId("detalhe-ocorrencia").getAttribute("aria-busy")).toBe("false"));
 }
 
 async function revisar(texto: string): Promise<void> {
-  fireEvent.change(screen.getByLabelText("Observações da avaliação"), { target: { value: texto } });
+  fireEvent.change(screen.getByLabelText("Observações"), { target: { value: texto } });
   await userEvent.click(screen.getByRole("button", { name: "Revisar avaliação" }));
 }
 
@@ -240,7 +241,7 @@ describe("avaliação vinculada à sessão de origem, com os handlers reais do B
     expect(postsNaApi()).toEqual([]);
     expect(chamadasApi.some((chamada) => chamada.corpo?.includes(OBSERVACOES_A) === true)).toBe(false);
     expect(document.body.textContent).not.toMatch(/Avaliação registrada/);
-    expect(statusNoDetalhe()).toMatch(/RECEBIDA/);
+    expect(statusNoDetalhe()).toMatch(/Recebida/);
     expect(ambiente.servico.obterSessao(sessaoB.identificador)?.csrfToken).toBe(sessaoB.csrfToken);
     expect(ambiente.provedor.requisicoesToken).toHaveLength(0);
   });
@@ -299,7 +300,7 @@ describe("avaliação vinculada à sessão de origem, com os handlers reais do B
     await revisar(OBSERVACOES_A);
     await confirmar();
 
-    await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada em 14\/11\/2026, 12:00:00 \(Brasília\)/));
+    await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada.*registrada em 14\/11\/2026, 12:00:00 \(Brasília\)/));
     const chaves = chamadasBff.map((chamada) => chamada.chave);
     expect(chaves.filter((chave) => chave === ROTA_CSRF)).toHaveLength(1);
     expect(chaves.indexOf(ROTA_CSRF)).toBeLessThan(chaves.indexOf(ROTA_LISTAGEM));
@@ -344,7 +345,7 @@ describe("avaliação vinculada à sessão de origem, com os handlers reais do B
     await aguardarListagem();
     await abrirDetalhe();
 
-    expect(screen.queryByLabelText("Observações da avaliação")).toBeNull();
+    expect(screen.queryByLabelText("Observações")).toBeNull();
     expect(screen.queryByRole("button", { name: "Confirmar avaliação" })).toBeNull();
     expect(postsNaApi()).toEqual([]);
   });

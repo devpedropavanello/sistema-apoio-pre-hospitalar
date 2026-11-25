@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AreaProfissional } from "../src/features/profissional/area-profissional";
+import { padraoDoCartao } from "./helpers/cartao-ocorrencia";
 
 const SESSAO = "GET /api/profissional/auth/sessao";
 const CSRF = "GET /api/profissional/auth/csrf";
@@ -96,7 +97,7 @@ async function resolver(adiada: Adiada, resposta: Response): Promise<void> {
 }
 
 async function aguardarListagemPronta(): Promise<void> {
-  await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+  await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
   await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
 }
 
@@ -109,7 +110,7 @@ async function renderizarAutenticado(itens: unknown[] = [ITEM_A, ITEM_B], total 
 }
 
 function botaoDetalhe(id: string): HTMLButtonElement {
-  return screen.getByRole("button", { name: new RegExp(`^(Ver detalhe|Detalhe aberto) da ocorrência ${id}$`) });
+  return screen.getByRole("button", { name: padraoDoCartao(id) });
 }
 
 function secaoDetalhe(): HTMLElement {
@@ -136,23 +137,23 @@ function statusDoDetalhe(): string {
   return within(secaoDetalhe()).getByText("Status", { selector: "dt" }).nextElementSibling?.textContent ?? "";
 }
 
-function statusNaTabela(id: string): string {
-  const linha = within(screen.getByRole("table")).getByText(id).closest("tr");
-  return within(linha as HTMLElement).getAllByRole("cell")[1]?.textContent ?? "";
+function statusNaLista(id: string): string {
+  const cartao = within(screen.getByRole("list", { name: /^Ocorrências da página/ })).getByText(id).closest("li");
+  return within(cartao as HTMLElement).getByText(/^(Recebida|Avaliada)$/).textContent ?? "";
 }
 
 function formulario(): HTMLElement | null {
-  return screen.queryByLabelText("Observações da avaliação");
+  return screen.queryByLabelText("Observações");
 }
 
 async function avaliar(): Promise<void> {
-  fireEvent.change(screen.getByLabelText("Observações da avaliação"), { target: { value: TEXTO } });
+  fireEvent.change(screen.getByLabelText("Observações"), { target: { value: TEXTO } });
   await userEvent.click(screen.getByRole("button", { name: "Revisar avaliação" }));
   await userEvent.click(screen.getByRole("button", { name: "Confirmar avaliação" }));
 }
 
 async function atualizarLista(): Promise<void> {
-  await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+  await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
 }
 
 async function revalidarSessao(token: string, itens: unknown[]): Promise<void> {
@@ -206,13 +207,13 @@ describe("estado AVALIADA monotônico entre listagem e detalhe", () => {
     programar(ocorrencias(0), pagina(0, [ITEM_A_AVALIADA, ITEM_B], 2));
     await avaliar();
     await waitFor(() => expect(quantas(ocorrencias(0))).toBe(2));
-    await waitFor(() => expect(statusDoDetalhe()).toMatch(/AVALIADA/));
+    await waitFor(() => expect(statusDoDetalhe()).toMatch(/Avaliada/));
     await fecharDetalhe();
 
     await abrirDetalhe(ID_A, detalheRecebida(ID_A, { podeAvaliar: true }));
 
-    expect(statusDoDetalhe()).toMatch(/AVALIADA/);
-    expect(statusNaTabela(ID_A)).toBe("AVALIADA");
+    expect(statusDoDetalhe()).toMatch(/Avaliada/);
+    expect(statusNaLista(ID_A)).toBe("Avaliada");
     expect(formulario()).toBeNull();
   });
 
@@ -222,39 +223,39 @@ describe("estado AVALIADA monotônico entre listagem e detalhe", () => {
     await userEvent.click(botaoDetalhe(ID_A));
     programar(ocorrencias(0), pagina(0, [ITEM_A_AVALIADA, ITEM_B], 2));
     await atualizarLista();
-    await waitFor(() => expect(statusNaTabela(ID_A)).toBe("AVALIADA"));
+    await waitFor(() => expect(statusNaLista(ID_A)).toBe("Avaliada"));
 
     await resolver(lento, detalheRecebida(ID_A, { podeAvaliar: true }));
 
     await aguardarDetalhe();
-    expect(statusDoDetalhe()).toMatch(/AVALIADA/);
-    expect(statusNaTabela(ID_A)).toBe("AVALIADA");
+    expect(statusDoDetalhe()).toMatch(/Avaliada/);
+    expect(statusNaLista(ID_A)).toBe("Avaliada");
     expect(formulario()).toBeNull();
   });
 
   it("AVALIADA observada primeiro no detalhe é refletida na listagem, inclusive diante de listagem obsoleta", async () => {
     await renderizarAutenticado();
     await abrirDetalhe(ID_A, detalheAvaliada(ID_A));
-    expect(statusNaTabela(ID_A)).toBe("AVALIADA");
+    expect(statusNaLista(ID_A)).toBe("Avaliada");
 
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
     await atualizarLista();
     await waitFor(() => expect(quantas(ocorrencias(0))).toBe(2));
     await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
 
-    expect(statusNaTabela(ID_A)).toBe("AVALIADA");
-    expect(statusDoDetalhe()).toMatch(/AVALIADA/);
+    expect(statusNaLista(ID_A)).toBe("Avaliada");
+    expect(statusDoDetalhe()).toMatch(/Avaliada/);
   });
 
   it("AVALIADA observada primeiro na listagem é refletida no detalhe aberto depois, sem formulário", async () => {
     await renderizarAutenticado();
     programar(ocorrencias(0), pagina(0, [ITEM_A_AVALIADA, ITEM_B], 2));
     await atualizarLista();
-    await waitFor(() => expect(statusNaTabela(ID_A)).toBe("AVALIADA"));
+    await waitFor(() => expect(statusNaLista(ID_A)).toBe("Avaliada"));
 
     await abrirDetalhe(ID_A, detalheRecebida(ID_A, { podeAvaliar: true }));
 
-    expect(statusDoDetalhe()).toMatch(/AVALIADA/);
+    expect(statusDoDetalhe()).toMatch(/Avaliada/);
     expect(formulario()).toBeNull();
   });
 
@@ -268,9 +269,9 @@ describe("estado AVALIADA monotônico entre listagem e detalhe", () => {
     await userEvent.click(screen.getByRole("button", { name: "Anterior" }));
 
     await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").textContent).toMatch(/página 1 de 2/));
-    expect(statusNaTabela(ID_A)).toBe("AVALIADA");
+    expect(statusNaLista(ID_A)).toBe("Avaliada");
     await abrirDetalhe(ID_A, detalheRecebida(ID_A, { podeAvaliar: true }));
-    expect(statusDoDetalhe()).toMatch(/AVALIADA/);
+    expect(statusDoDetalhe()).toMatch(/Avaliada/);
     expect(formulario()).toBeNull();
   });
 
@@ -278,13 +279,13 @@ describe("estado AVALIADA monotônico entre listagem e detalhe", () => {
     await renderizarAutenticado();
     await abrirDetalhe(ID_A, detalheAvaliada(ID_A));
     await fecharDetalhe();
-    expect(statusNaTabela(ID_A)).toBe("AVALIADA");
+    expect(statusNaLista(ID_A)).toBe("Avaliada");
 
     await revalidarSessao("csrf-da-geracao-seguinte", [ITEM_A, ITEM_B]);
 
-    expect(statusNaTabela(ID_A)).toBe("RECEBIDA");
+    expect(statusNaLista(ID_A)).toBe("Recebida");
     await abrirDetalhe(ID_A, detalheRecebida(ID_A, { podeAvaliar: true }));
-    expect(statusDoDetalhe()).toMatch(/RECEBIDA/);
+    expect(statusDoDetalhe()).toMatch(/Recebida/);
     expect(formulario()).not.toBeNull();
   });
 });
@@ -309,7 +310,7 @@ describe("negativa ACESSO_NEGADO preservada na geração", () => {
 
     await abrirDetalhe(ID_A, detalheRecebida(ID_A, { podeAvaliar: true }));
 
-    expect(statusDoDetalhe()).toMatch(/RECEBIDA/);
+    expect(statusDoDetalhe()).toMatch(/Recebida/);
     expect(formulario()).toBeNull();
     expect(quantas(avaliacao(ID_A))).toBe(1);
   });
@@ -400,7 +401,7 @@ describe("retorno de foco ao fechar o detalhe", () => {
 
     expect(document.activeElement).not.toBe(document.body);
     expect(screen.getByTestId("lista-ocorrencias").contains(document.activeElement)).toBe(true);
-    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "Ocorrências registradas" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "Ocorrências" }));
     expect(screen.getByTestId("lista-ocorrencias").textContent).toMatch(/página 2 de 2/);
   });
 });

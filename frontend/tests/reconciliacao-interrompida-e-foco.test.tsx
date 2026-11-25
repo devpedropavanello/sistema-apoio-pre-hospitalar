@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AreaProfissional } from "../src/features/profissional/area-profissional";
+import { nomeDoCartao, padraoDoCartao } from "./helpers/cartao-ocorrencia";
 
 const SESSAO = "GET /api/profissional/auth/sessao";
 const CSRF = "GET /api/profissional/auth/csrf";
@@ -96,7 +97,7 @@ async function resolver(adiada: Adiada, resposta: Response): Promise<void> {
 }
 
 async function aguardarListagem(): Promise<void> {
-  await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+  await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
   await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
 }
 
@@ -109,7 +110,7 @@ async function renderizarAutenticado(itens: unknown[] = [ITEM_A, ITEM_B], total 
 }
 
 function botaoDetalhe(id: string): HTMLButtonElement {
-  return screen.getByRole("button", { name: new RegExp(`^(Ver detalhe|Detalhe aberto) da ocorrência ${id}$`) });
+  return screen.getByRole("button", { name: padraoDoCartao(id) });
 }
 
 function secaoDetalhe(): HTMLElement {
@@ -123,7 +124,7 @@ async function abrirDetalhe(id: string, resposta: Entrega = detalheRecebida(id))
 }
 
 function campo(): HTMLTextAreaElement {
-  return screen.getByLabelText("Observações da avaliação") as HTMLTextAreaElement;
+  return screen.getByLabelText("Observações") as HTMLTextAreaElement;
 }
 
 async function prepararRevisao(): Promise<void> {
@@ -153,7 +154,7 @@ function recuperarFoco(): void {
 
 function expectSemConteudoDaSessaoAnterior(): void {
   expect(screen.queryByTestId("detalhe-ocorrencia")).toBeNull();
-  expect(screen.queryByLabelText("Observações da avaliação")).toBeNull();
+  expect(screen.queryByLabelText("Observações")).toBeNull();
   expect(screen.queryByRole("button", { name: "Revisar avaliação" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Confirmar avaliação" })).toBeNull();
   expect(document.body.textContent).not.toContain(RASCUNHO_A);
@@ -210,7 +211,7 @@ describe("401 fora do contrato na avaliação", () => {
 
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/não é possível afirmar/i));
     expect(avisoDetalhe().textContent).toMatch(/não pôde ser confirmado/i);
-    expect(avisoDetalhe().textContent).not.toMatch(/Avaliação registrada em|não foi registrada|rejeitou a credencial/i);
+    expect(avisoDetalhe().textContent).not.toMatch(/Avaliação registrada|não foi registrada|rejeitou a credencial/i);
     expect(document.body.textContent).not.toContain("Detalhe arbitrário do upstream");
     expect(document.body.textContent).not.toContain("Mensagem arbitrária");
     expect(quantas(avaliacao(ID_A))).toBe(1);
@@ -296,7 +297,7 @@ describe("reconciliação interrompida pela revalidação da sessão", () => {
 
     expect(avisoDaSessao().textContent).toMatch(RECONCILIACAO_NAO_ESCLARECIDA);
     expectSemConteudoDaSessaoAnterior();
-    expect(screen.getByRole("button", { name: `Ver detalhe da ocorrência ${ID_A}` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: nomeDoCartao(ID_A) })).toBeTruthy();
     expect(quantas(avaliacao(ID_A))).toBe(1);
     expect(quantas(detalhe(ID_A))).toBe(2);
     expect(quantas(CSRF)).toBe(2);
@@ -442,7 +443,7 @@ describe("foco ao fechar o detalhe durante a paginação assíncrona", () => {
     return proxima;
   }
 
-  const tituloDaListagem = () => screen.getByRole("heading", { level: 2, name: "Ocorrências registradas" });
+  const tituloDaListagem = () => screen.getByRole("heading", { level: 2, name: "Ocorrências" });
 
   it("fechar antes da resposta da nova página leva o foco a um destino estável, e não ao botão que será removido", async () => {
     const proxima = await abrirComPaginaSeguintePendente();
@@ -457,13 +458,13 @@ describe("foco ao fechar o detalhe durante a paginação assíncrona", () => {
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement).toBe(tituloDaListagem());
     expect(screen.getByTestId("lista-ocorrencias").textContent).toMatch(/página 2 de 2/);
-    expect(screen.getByRole("button", { name: `Ver detalhe da ocorrência ${ID_C}` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: nomeDoCartao(ID_C) })).toBeTruthy();
   });
 
   it("a resposta tardia da paginação não rouba o foco de uma ação posterior do usuário", async () => {
     const proxima = await abrirComPaginaSeguintePendente();
     await userEvent.click(within(secaoDetalhe()).getByRole("button", { name: "Fechar detalhe" }));
-    const sair = screen.getByRole("button", { name: "Sair" });
+    const sair = screen.getByRole("button", { name: "Encerrar sessão" });
     sair.focus();
 
     await resolver(proxima, pagina(1, [ITEM_C], 21));

@@ -1,12 +1,9 @@
 "use client";
 
-import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 
-import type {
-  AvaliacaoOcorrenciaConfirmada,
-  ConsultaDetalheOcorrenciaProfissional,
-  StatusOcorrenciaProfissional,
-} from "../../lib/ocorrencias/tipos";
+import type { AvaliacaoOcorrenciaConfirmada, ConsultaDetalheOcorrenciaProfissional } from "../../lib/ocorrencias/tipos";
+import { IconePublico } from "../ocorrencias/icone-publico";
 import estilos from "./area-profissional.module.css";
 import { AvaliarOcorrenciaForm, type DesfechoEnvio, type FaseAvaliacao } from "./avaliar-ocorrencia-form";
 import {
@@ -19,6 +16,8 @@ import {
 } from "./cliente-bff";
 import { formatarInstanteBrasilia } from "./formatar-instante";
 import type { ArmazemObservacoes } from "./observacoes-ocorrencias";
+import { PictogramaAmbulancia } from "./pictograma-ambulancia";
+import { StatusOcorrencia } from "./status-ocorrencia";
 
 type ErroDetalhe =
   MotivoFalhaConsulta | "acesso-negado" | "nao-encontrada" | "provedor-sessao-ativa" | "provedor-sessao-indeterminada";
@@ -41,58 +40,132 @@ const MENSAGENS_DE_ERRO: Record<ErroDetalhe, string> = {
 
 type TipoAviso = "sucesso" | "informacao" | "atencao" | "erro";
 
-type Aviso = { tipo: TipoAviso; texto: string };
+type Aviso = { tipo: TipoAviso; titulo: string; texto: string };
 
-const ROTULOS: Record<TipoAviso, string> = {
-  sucesso: "Concluído.",
-  informacao: "Informação.",
-  atencao: "Atenção.",
-  erro: "Erro.",
+type Pictograma = "fechar" | "voltar" | "relato" | "telefone" | "local" | "informacao" | "atencao" | "erro";
+
+const TRACOS: Record<Pictograma, ReactNode> = {
+  fechar: <path d="M6 6l12 12M18 6L6 18" />,
+  voltar: <path d="M19 12H5.5M11 6l-6 6 6 6" />,
+  relato: (
+    <path
+      fill="currentColor"
+      stroke="none"
+      fillRule="evenodd"
+      d="M12 3C7 3 3 6.6 3 11c0 2.2 1 4.2 2.6 5.6L4.8 21l4.6-2.4c.8.2 1.7.3 2.6.3 5 0 9-3.5 9-7.9S17 3 12 3zM11.1 7h1.8v5.6h-1.8zM12 14.3a1.15 1.15 0 1 1 0 2.3 1.15 1.15 0 0 1 0-2.3z"
+    />
+  ),
+  telefone: (
+    <path
+      fill="currentColor"
+      strokeWidth={1.5}
+      d="M6.5 3.5h2.8l1.6 4.4-2.2 1.5a11.5 11.5 0 0 0 5.9 5.9l1.5-2.2 4.4 1.6v2.8a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 4.5 5.7a2 2 0 0 1 2-2.2z"
+    />
+  ),
+  local: (
+    <path
+      fill="currentColor"
+      stroke="none"
+      fillRule="evenodd"
+      d="M12 2.5a7 7 0 0 0-7 7c0 5.3 7 12 7 12s7-6.7 7-12a7 7 0 0 0-7-7zm0 4.4a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2z"
+    />
+  ),
+  informacao: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 11v5M12 7.8v.1" />
+    </>
+  ),
+  atencao: (
+    <>
+      <path d="M12 3.8 21 19.5H3z" />
+      <path d="M12 10v4M12 16.8v.1" />
+    </>
+  ),
+  erro: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M9 9l6 6M15 9l-6 6" />
+    </>
+  ),
 };
+
+function PictogramaDetalhe({ nome, className }: { readonly nome: Pictograma; readonly className?: string }) {
+  return (
+    <svg
+      className={className ?? estilos.pictograma}
+      viewBox="0 0 24 24"
+      width="24"
+      height="24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {TRACOS[nome]}
+    </svg>
+  );
+}
 
 const AVISOS = {
   csrfRecusado: {
     tipo: "erro",
+    titulo: "Avaliação não registrada",
     texto:
       "A requisição foi recusada pela validação de segurança e a avaliação não foi registrada. A sessão deste navegador pode ter sido alterada; recarregue a página para confirmar a sessão antes de tentar novamente.",
   },
   acessoNegado: {
     tipo: "erro",
+    titulo: "Acesso negado",
     texto: "Seu perfil não tem permissão para avaliar ocorrências. A avaliação não foi registrada.",
   },
-  naoEncontrada: { tipo: "erro", texto: "A ocorrência não foi encontrada. A avaliação não foi registrada." },
+  naoEncontrada: {
+    tipo: "erro",
+    titulo: "Ocorrência não encontrada",
+    texto: "A ocorrência não foi encontrada. A avaliação não foi registrada.",
+  },
   requisicaoInvalida: {
     tipo: "erro",
+    titulo: "Avaliação não registrada",
     texto: "A requisição de avaliação foi considerada inválida. A avaliação não foi registrada.",
   },
-  consultando: { tipo: "informacao", texto: "Consultando o estado atual da ocorrência…" },
+  consultando: { tipo: "informacao", titulo: "Verificando a ocorrência", texto: "Consultando o estado atual da ocorrência…" },
   conflitoAvaliada: {
     tipo: "informacao",
+    titulo: "Ocorrência já avaliada",
     texto:
       "A ocorrência já havia sido avaliada; o serviço recusou esta tentativa e nenhuma avaliação foi sobrescrita. A consulta atual mostra a ocorrência como AVALIADA.",
   },
   conflitoRecebida: {
     tipo: "atencao",
+    titulo: "Conflito de avaliação",
     texto:
       "O serviço informou que a ocorrência já foi avaliada, mas a consulta atual ainda a apresenta como RECEBIDA. Consulte novamente antes de continuar.",
   },
   conflitoSemConsulta: {
     tipo: "erro",
+    titulo: "Conflito de avaliação",
     texto:
       "O serviço informou que a ocorrência já foi avaliada, mas não foi possível atualizar a consulta. Consulte novamente.",
   },
   incertaAvaliada: {
     tipo: "informacao",
+    titulo: "Resultado incerto",
     texto:
       "O resultado do envio não pôde ser confirmado. A consulta atual mostra a ocorrência como AVALIADA; não é possível afirmar que as observações desta tentativa são as registradas.",
   },
   incertaRecebida: {
     tipo: "atencao",
+    titulo: "Resultado incerto",
     texto:
       "O resultado do envio anterior não pôde ser confirmado. A consulta atual ainda mostra a ocorrência como RECEBIDA, o que não garante que aquele envio não tenha sido processado. Uma nova tentativa exige nova revisão e confirmação.",
   },
   incertaSemConsulta: {
     tipo: "erro",
+    titulo: "Resultado incerto",
     texto:
       "O resultado do envio não pôde ser confirmado e a consulta de verificação também falhou. A avaliação pode ter sido registrada; consulte novamente antes de tentar de novo.",
   },
@@ -101,22 +174,22 @@ const AVISOS = {
 const AVISOS_NAO_ENVIO: Record<MotivoNaoEnvio, Aviso> = {
   interna: {
     tipo: "erro",
+    titulo: "Avaliação não enviada",
     texto: "Ocorreu uma falha interna antes do envio da avaliação. A avaliação não foi registrada; tente novamente.",
   },
   "nao-configurada": {
     tipo: "erro",
+    titulo: "Avaliação não enviada",
     texto: "A avaliação não está configurada no servidor. A avaliação não foi registrada.",
   },
   "provedor-indisponivel": {
     tipo: "erro",
+    titulo: "Avaliação não enviada",
     texto: "O serviço de identidade está indisponível. A avaliação não foi enviada; tente novamente.",
   },
 };
 
-const TEXTO_DO_STATUS: Record<StatusOcorrenciaProfissional, string> = {
-  RECEBIDA: "Ocorrência recebida, ainda sem avaliação manual registrada.",
-  AVALIADA: "Avaliação manual registrada. Este estado não indica prioridade clínica nem despacho.",
-};
+const NOTA_AVALIADA = "Avaliação manual registrada. Este estado não indica prioridade clínica nem despacho.";
 
 type DesfechoLeitura =
   | { tipo: "consulta"; consulta: ConsultaDetalheOcorrenciaProfissional }
@@ -184,6 +257,7 @@ function coordenada(valor: number | null): string {
 
 type Props = {
   id: string;
+  tituloRef: RefObject<HTMLHeadingElement | null>;
   geracao: number;
   csrfToken: string;
   aoSessaoAusente: (geracao: number) => void;
@@ -197,6 +271,7 @@ type Props = {
 
 export function DetalheOcorrencia({
   id,
+  tituloRef,
   geracao,
   csrfToken,
   aoSessaoAusente,
@@ -225,7 +300,6 @@ export function DetalheOcorrencia({
     estadoEmitido: "ocioso",
   });
   const focarAviso = useRef(false);
-  const tituloRef = useRef<HTMLHeadingElement>(null);
   const avisoRef = useRef<HTMLParagraphElement>(null);
 
   function emitirEstadoDoEnvio(): void {
@@ -333,7 +407,8 @@ export function DetalheOcorrencia({
     notificar(
       {
         tipo: "sucesso",
-        texto: `Avaliação registrada em ${formatarInstanteBrasilia(confirmacao.avaliadaEm)}. A ocorrência está AVALIADA e a avaliação não pode ser sobrescrita.`,
+        titulo: "Avaliação registrada",
+        texto: `A avaliação foi registrada em ${formatarInstanteBrasilia(confirmacao.avaliadaEm)}. A ocorrência está AVALIADA e a avaliação não pode ser sobrescrita.`,
       },
       true,
     );
@@ -365,6 +440,7 @@ export function DetalheOcorrencia({
           notificar(
             {
               tipo: "erro",
+              titulo: "Avaliação não registrada",
               texto: `O serviço de ocorrências rejeitou a credencial da sessão e a avaliação não foi registrada. ${
                 sessao.tipo === "autenticada"
                   ? "A sessão ainda aparece ativa; tente novamente."
@@ -472,7 +548,6 @@ export function DetalheOcorrencia({
   useEffect(() => {
     const atual = controle.current;
     carregarNaEntrada();
-    tituloRef.current?.focus();
     return () => {
       encerrarEstadoDoEnvio();
       atual.requisicao += 1;
@@ -482,6 +557,10 @@ export function DetalheOcorrencia({
       atual.envio = null;
     };
   }, []);
+
+  useEffect(() => {
+    tituloRef.current?.focus();
+  }, [tituloRef]);
 
   useEffect(() => {
     if (focarAviso.current) {
@@ -505,44 +584,56 @@ export function DetalheOcorrencia({
       data-testid="detalhe-ocorrencia"
     >
       <div className={estilos.cabecalhoDetalhe}>
-        <h3 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-          Detalhe da ocorrência
-        </h3>
-        <button type="button" className={estilos.botaoSecundario} onClick={aoFechar} disabled={fase === "enviando"}>
-          Fechar detalhe
-        </button>
-      </div>
-
-      <div
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        data-testid="aviso-detalhe"
-        className={estilos.regiaoAviso}
-      >
-        {carregando ? <p>Carregando o detalhe da ocorrência…</p> : null}
-        {aviso !== null ? (
-          <p ref={avisoRef} tabIndex={-1} className={`${estilos.mensagem} ${estilos[aviso.tipo]} ${estilos.focavel}`}>
-            <strong>{ROTULOS[aviso.tipo]}</strong> {aviso.texto}
-          </p>
-        ) : null}
-        {releituraFalhou ? (
-          <p className={`${estilos.mensagem} ${estilos.atencao}`}>
-            <strong>Atenção.</strong> A atualização do detalhe não foi concluída. A confirmação recebida foi preservada;
-            atualize a listagem para consultar novamente.
-          </p>
-        ) : null}
-      </div>
-
-      {reconciliacao !== null && reconciliacao.fase !== "consultando" ? (
+        <svg
+          className={estilos.ondaDetalhe}
+          viewBox="0 0 300 60"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="M0 60C90 58 170 44 230 24 258 15 282 6 300 0v60z" fill="currentColor" />
+        </svg>
+        <PictogramaAmbulancia className={estilos.detalheIcone} />
+        <div className={estilos.detalheTitulo}>
+          <h3 id={idTitulo} ref={tituloRef} tabIndex={-1}>
+            Detalhe da ocorrência
+          </h3>
+          {ocorrencia !== undefined ? (
+            <dl className={estilos.metadados}>
+              <div>
+                <dt className={estilos.somenteLeitor}>Status</dt>
+                <dd>
+                  <StatusOcorrencia status={ocorrencia.status} />
+                </dd>
+              </div>
+              <div>
+                <dt>Registrada em</dt>
+                <dd>
+                  <time dateTime={ocorrencia.registradaEm}>{formatarInstanteBrasilia(ocorrencia.registradaEm)}</time>
+                </dd>
+              </div>
+              <div className={estilos.metadadoIdentificador}>
+                <dt>Identificador</dt>
+                <dd className={estilos.identificador}>
+                  <code translate="no">{ocorrencia.id}</code>
+                </dd>
+              </div>
+            </dl>
+          ) : null}
+        </div>
         <button
           type="button"
-          className={estilos.botaoSecundario}
-          onClick={() => void reconciliar(reconciliacao.origem)}
+          className={estilos.botaoFechar}
+          onClick={aoFechar}
+          disabled={fase === "enviando"}
         >
-          Consultar novamente
+          <PictogramaDetalhe nome="fechar" className={estilos.iconeFechar} />
+          <PictogramaDetalhe nome="voltar" className={estilos.iconeVoltar} />
+          <span className={estilos.rotuloFechar}>Fechar detalhe</span>
         </button>
-      ) : null}
+      </div>
+
+      {ocorrencia?.status === "AVALIADA" ? <p className={estilos.notaStatus}>{NOTA_AVALIADA}</p> : null}
 
       {erro !== null ? (
         <div role="alert" className={`${estilos.mensagem} ${estilos.erro}`}>
@@ -556,50 +647,96 @@ export function DetalheOcorrencia({
       ) : null}
 
       {ocorrencia !== undefined ? (
-        <dl className={estilos.campos}>
-          <div>
-            <dt>Identificador</dt>
-            <dd className={estilos.identificador}>
-              <code translate="no">{ocorrencia.id}</code>
-            </dd>
-          </div>
-          <div>
-            <dt>Status</dt>
-            <dd>
-              <code translate="no">{ocorrencia.status}</code> {TEXTO_DO_STATUS[ocorrencia.status]}
-            </dd>
-          </div>
-          <div>
-            <dt>Registrada em (horário de Brasília)</dt>
-            <dd>
-              <time dateTime={ocorrencia.registradaEm}>{formatarInstanteBrasilia(ocorrencia.registradaEm)}</time>
-            </dd>
-          </div>
-          <div>
-            <dt>Descrição</dt>
+        <dl className={estilos.cartoesDetalhe}>
+          <div className={`${estilos.cartaoDetalhe} ${estilos.cartaoRelato}`}>
+            <dt>
+              <PictogramaDetalhe nome="relato" className={estilos.cartaoDetalheIcone} />
+              Relato do cidadão
+            </dt>
             <dd className={estilos.textoLivre}>{ocorrencia.descricao}</dd>
           </div>
-          <div>
-            <dt>Telefone de contato</dt>
+          <div className={estilos.cartaoDetalhe}>
+            <dt>
+              <PictogramaDetalhe nome="telefone" className={estilos.cartaoDetalheIcone} />
+              Contato
+            </dt>
             <dd>{ocorrencia.telefoneContato}</dd>
           </div>
-          <div>
-            <dt>Latitude</dt>
-            <dd>{coordenada(ocorrencia.localizacao.latitude)}</dd>
-          </div>
-          <div>
-            <dt>Longitude</dt>
-            <dd>{coordenada(ocorrencia.localizacao.longitude)}</dd>
-          </div>
-          <div>
-            <dt>Endereço informado</dt>
-            <dd className={estilos.textoLivre}>{ocorrencia.localizacao.enderecoInformado ?? "Não informado"}</dd>
+          <div className={estilos.cartaoDetalhe}>
+            <dt>
+              <PictogramaDetalhe nome="local" className={estilos.cartaoDetalheIcone} />
+              Local da ocorrência
+            </dt>
+            <dd>
+              <dl className={estilos.subcampos}>
+                <div className={estilos.subcampoEndereco}>
+                  <dt className={estilos.somenteLeitor}>Endereço informado</dt>
+                  <dd className={estilos.textoLivre}>{ocorrencia.localizacao.enderecoInformado ?? "Não informado"}</dd>
+                </div>
+                <div>
+                  <dt>Latitude</dt>
+                  <dd>{coordenada(ocorrencia.localizacao.latitude)}</dd>
+                </div>
+                <div>
+                  <dt>Longitude</dt>
+                  <dd>{coordenada(ocorrencia.localizacao.longitude)}</dd>
+                </div>
+              </dl>
+            </dd>
           </div>
         </dl>
       ) : null}
 
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="aviso-detalhe"
+        className={estilos.regiaoAviso}
+      >
+        {carregando ? <p className={estilos.carregando}>Carregando o detalhe da ocorrência…</p> : null}
+        {aviso !== null ? (
+          <div className={`${estilos.feedback} ${estilos[aviso.tipo]}`}>
+            {aviso.tipo === "sucesso" ? (
+              <IconePublico nome="confirmacao" className={estilos.feedbackIcone} />
+            ) : (
+              <PictogramaDetalhe nome={aviso.tipo} className={estilos.feedbackIcone} />
+            )}
+            <p ref={avisoRef} tabIndex={-1} className={`${estilos.feedbackTexto} ${estilos.focavel}`}>
+              <strong className={estilos.feedbackTitulo}>{aviso.titulo}</strong> {aviso.texto}
+            </p>
+            {aviso.tipo === "sucesso" ? (
+              <button type="button" className={`${estilos.botao} ${estilos.feedbackAcao}`} onClick={aoFechar}>
+                <PictogramaDetalhe nome="voltar" />
+                Voltar às ocorrências
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {releituraFalhou ? (
+          <div className={`${estilos.feedback} ${estilos.atencao}`}>
+            <PictogramaDetalhe nome="atencao" className={estilos.feedbackIcone} />
+            <p className={estilos.feedbackTexto}>
+              <strong className={estilos.feedbackTitulo}>Atualização não concluída</strong> A atualização do detalhe
+              não foi concluída. A confirmação recebida foi preservada; atualize a listagem para consultar novamente.
+            </p>
+          </div>
+        ) : null}
+      </div>
+
+      {reconciliacao !== null && reconciliacao.fase !== "consultando" ? (
+        <button
+          type="button"
+          className={`${estilos.botaoSecundario} ${estilos.consultarNovamente}`}
+          onClick={() => void reconciliar(reconciliacao.origem)}
+        >
+          Consultar novamente
+        </button>
+      ) : null}
+
       {podeAvaliar ? (
         <AvaliarOcorrenciaForm
+          idOcorrencia={id}
           fase={fase}
           bloqueada={bloqueada}
           incertezaAnterior={reconciliacao?.origem === "incerta"}

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AreaProfissional } from "../src/features/profissional/area-profissional";
+import { nomeDoCartao, padraoDoCartao } from "./helpers/cartao-ocorrencia";
 
 const SESSAO = "GET /api/profissional/auth/sessao";
 const CSRF = "GET /api/profissional/auth/csrf";
@@ -101,7 +102,7 @@ function definirVisibilidade(estado: DocumentVisibilityState): void {
 }
 
 async function aguardarListagem(): Promise<void> {
-  await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+  await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
   await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
 }
 
@@ -115,7 +116,7 @@ async function renderizarAutenticado(itens: unknown[] = [ITEM_A, ITEM_B]) {
 }
 
 function botaoDetalhe(id: string): HTMLButtonElement {
-  return screen.getByRole("button", { name: new RegExp(`^(Ver detalhe|Detalhe aberto) da ocorrência ${id}$`) });
+  return screen.getByRole("button", { name: padraoDoCartao(id) });
 }
 
 async function abrirDetalhe(id: string, resposta: Entrega = detalheRecebida(id)): Promise<void> {
@@ -125,7 +126,7 @@ async function abrirDetalhe(id: string, resposta: Entrega = detalheRecebida(id))
 }
 
 function campo(): HTMLTextAreaElement {
-  return screen.getByLabelText("Observações da avaliação") as HTMLTextAreaElement;
+  return screen.getByLabelText("Observações") as HTMLTextAreaElement;
 }
 
 async function prepararRascunho(): Promise<void> {
@@ -151,7 +152,7 @@ function avisoDaSessao(): HTMLElement {
 
 function expectSemConteudoDaSessaoAnterior(): void {
   expect(screen.queryByTestId("detalhe-ocorrencia")).toBeNull();
-  expect(screen.queryByLabelText("Observações da avaliação")).toBeNull();
+  expect(screen.queryByLabelText("Observações")).toBeNull();
   expect(screen.queryByRole("button", { name: "Revisar avaliação" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Confirmar avaliação" })).toBeNull();
   expect(document.body.textContent).not.toContain(RASCUNHO_A);
@@ -197,7 +198,7 @@ describe("revalidação sem continuidade comprovada da sessão", () => {
 
     recuperarFoco();
 
-    await screen.findByRole("button", { name: `Ver detalhe da ocorrência ${ID_B}` });
+    await screen.findByRole("button", { name: nomeDoCartao(ID_B) });
     expectSemConteudoDaSessaoAnterior();
     expect(screen.queryByText(ID_A)).toBeNull();
     expect(screen.getByRole("heading", { level: 2, name: "Sessão profissional ativa" })).toBeTruthy();
@@ -213,9 +214,13 @@ describe("revalidação sem continuidade comprovada da sessão", () => {
 
     expectSemConteudoDaSessaoAnterior();
     expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
+    expect(screen.queryByText(/^\d+ ocorrências?$/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Atualizar lista" })).toBeNull();
+    expect(screen.getAllByRole("main")).toHaveLength(1);
+    expect(screen.getAllByRole("heading", { level: 1 }).map((titulo) => titulo.textContent)).toEqual(["Central de Regulação"]);
     expect(quantas(ocorrencias(0))).toBe(1);
-    expect(screen.getByRole("button", { name: "Sair" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Encerrar sessão" })).toBeTruthy();
 
     programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_A]));
@@ -224,14 +229,24 @@ describe("revalidação sem continuidade comprovada da sessão", () => {
     expectSemConteudoDaSessaoAnterior();
   });
 
-  it("move o foco ao título da sessão quando o elemento focado é removido pela invalidação", async () => {
+  it("move o foco ao título persistente da central quando o elemento focado é removido pela invalidação", async () => {
     await prepararRascunho();
     campo().focus();
-    adiar(SESSAO);
+    const pendente = adiar(SESSAO);
 
     recuperarFoco();
 
-    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "Sessão profissional ativa" }));
+    const titulo = screen.getByRole("heading", { level: 1, name: "Central de Regulação" });
+    expect(document.activeElement).toBe(titulo);
+    expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
+
+    programar(CSRF, csrf());
+    programar(ocorrencias(0), pagina([ITEM_A, ITEM_B]));
+    await resolver(pendente, sessaoAtiva());
+    await aguardarListagem();
+
+    expect(screen.getByRole("heading", { level: 1, name: "Central de Regulação" })).toBe(titulo);
+    expect(document.activeElement).toBe(titulo);
   });
 
   it("retomada legítima da mesma sessão também descarta o rascunho (perda conservadora) e reabre o detalhe vazio", async () => {
@@ -293,7 +308,7 @@ describe("revalidação sem continuidade comprovada da sessão", () => {
       window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
     });
 
-    await screen.findByRole("button", { name: `Ver detalhe da ocorrência ${ID_B}` });
+    await screen.findByRole("button", { name: nomeDoCartao(ID_B) });
     expectSemConteudoDaSessaoAnterior();
   });
 });
@@ -309,7 +324,7 @@ describe("respostas da sessão anterior após a invalidação", () => {
     programar(ocorrencias(0), pagina([ITEM_B]));
 
     recuperarFoco();
-    await screen.findByRole("button", { name: `Ver detalhe da ocorrência ${ID_B}` });
+    await screen.findByRole("button", { name: nomeDoCartao(ID_B) });
     await resolver(tardio, detalheRecebida(ID_A, "Dado tardio da sessão anterior"));
 
     expect(sinal?.aborted).toBe(true);
@@ -320,7 +335,7 @@ describe("respostas da sessão anterior após a invalidação", () => {
   it("listagem pendente durante a revalidação é abortada e sua resposta tardia é descartada", async () => {
     await renderizarAutenticado([ITEM_A]);
     const tardia = adiar(ocorrencias(0));
-    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
     const sinal = sinalDa(ocorrencias(0));
     const sessao = adiar(SESSAO);
 
@@ -328,7 +343,7 @@ describe("respostas da sessão anterior após a invalidação", () => {
     programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_B]));
     await resolver(sessao, sessaoAtiva());
-    await screen.findByRole("button", { name: `Ver detalhe da ocorrência ${ID_B}` });
+    await screen.findByRole("button", { name: nomeDoCartao(ID_B) });
     await resolver(tardia, pagina([ITEM_A]));
 
     expect(sinal?.aborted).toBe(true);
@@ -397,7 +412,7 @@ describe("avaliação em andamento durante a revalidação", () => {
     programar(SESSAO, sessaoAtiva());
     programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_A]));
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
     await aguardarListagem();
     expect(avisoDaSessao().textContent).toMatch(/recusado pela validação de segurança/i);
     programar(SESSAO, sessaoAtiva());
@@ -436,7 +451,7 @@ describe("fluxos preservados", () => {
     programar(CSRF, csrf());
     programar(LOGOUT, new Response(null, { status: 204 }));
 
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
     await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
     await resolver(tardia, sessaoAtiva());
 
@@ -455,7 +470,7 @@ describe("fluxos preservados", () => {
 
     recuperarFoco();
 
-    await screen.findByRole("button", { name: `Ver detalhe da ocorrência ${ID_B}` });
+    await screen.findByRole("button", { name: nomeDoCartao(ID_B) });
     expect(quantas(ocorrencias(0))).toBe(1);
   });
 

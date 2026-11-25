@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AreaProfissional } from "../src/features/profissional/area-profissional";
+import { nomeDoCartao, padraoDoCartao } from "./helpers/cartao-ocorrencia";
 
 const SESSAO = "GET /api/profissional/auth/sessao";
 const CSRF = "GET /api/profissional/auth/csrf";
@@ -110,13 +111,13 @@ async function renderizarAutenticado(itens: unknown[] = [ITEM_A, ITEM_B], total 
   programar(CSRF, csrf());
   programar(ocorrencias(0), pagina(0, itens, total));
   const resultado = render(<AreaProfissional />);
-  await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+  await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
   await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
   return resultado;
 }
 
 function botaoDetalhe(id: string): HTMLButtonElement {
-  return screen.getByRole("button", { name: new RegExp(`^(Ver detalhe|Detalhe aberto) da ocorrência ${id}$`) });
+  return screen.getByRole("button", { name: padraoDoCartao(id) });
 }
 
 function secaoDetalhe(): HTMLElement {
@@ -134,13 +135,17 @@ async function abrirDetalhe(id: string, resposta: Entrega = detalheRecebida(id))
   return aguardarDetalhe();
 }
 
+function listaDeOcorrencias(): HTMLElement {
+  return screen.getByRole("list", { name: /^Ocorrências da página/ });
+}
+
 function valorDe(secao: HTMLElement, termo: string): string | null {
   const dt = within(secao).getByText(termo, { selector: "dt" });
   return dt.nextElementSibling?.textContent ?? null;
 }
 
 function campo(): HTMLTextAreaElement {
-  return screen.getByLabelText("Observações da avaliação") as HTMLTextAreaElement;
+  return screen.getByLabelText("Observações") as HTMLTextAreaElement;
 }
 
 function digitar(texto = TEXTO): void {
@@ -157,7 +162,7 @@ async function confirmar(): Promise<void> {
 }
 
 function expectSemFormulario(): void {
-  expect(screen.queryByLabelText("Observações da avaliação")).toBeNull();
+  expect(screen.queryByLabelText("Observações")).toBeNull();
   expect(screen.queryByRole("heading", { name: "Revisar avaliação" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Confirmar avaliação" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Revisar avaliação" })).toBeNull();
@@ -184,7 +189,7 @@ async function preparar(opcoes: { estrito?: boolean } = {}): Promise<void> {
         <AreaProfissional />
       </StrictMode>,
     );
-    await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+    await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
     await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
     adiar(detalhe(ID_A));
   } else {
@@ -235,20 +240,20 @@ afterEach(() => {
 });
 
 describe("consulta de detalhe", () => {
-  it("seleciona a ocorrência, consulta somente o GET do BFF e apresenta o detalhe abaixo da tabela", async () => {
+  it("seleciona a ocorrência, consulta somente o GET do BFF e apresenta o detalhe após a listagem", async () => {
     await renderizarAutenticado();
 
     const secao = await abrirDetalhe(ID_A, detalheRecebida(ID_A, { descricao: "Texto <b>literal</b> & mais" }));
 
     expect(within(secao).getByRole("heading", { level: 3, name: "Detalhe da ocorrência" })).toBeTruthy();
     expect(valorDe(secao, "Identificador")).toBe(ID_A);
-    expect(valorDe(secao, "Status")).toMatch(/RECEBIDA/);
-    expect(valorDe(secao, "Registrada em (horário de Brasília)")).toBe("20/10/2026, 12:00:00 (Brasília)");
-    expect(valorDe(secao, "Descrição")).toBe("Texto <b>literal</b> & mais");
-    expect(valorDe(secao, "Telefone de contato")).toBe("+5500000000000");
+    expect(valorDe(secao, "Status")).toMatch(/Recebida/);
+    expect(valorDe(secao, "Registrada em")).toBe("20/10/2026, 12:00:00 (Brasília)");
+    expect(valorDe(secao, "Relato do cidadão")).toBe("Texto <b>literal</b> & mais");
+    expect(valorDe(secao, "Contato")).toBe("+5500000000000");
     expect(secao.querySelector("b")).toBeNull();
-    const tabela = screen.getByRole("table");
-    expect(tabela.compareDocumentPosition(secao) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const lista = listaDeOcorrencias();
+    expect(lista.compareDocumentPosition(secao) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(quantas(ocorrencias(0))).toBe(1);
     expect(quantas(detalhe(ID_A))).toBe(1);
     expect(document.activeElement).toBe(within(secao).getByRole("heading", { level: 3 }));
@@ -256,7 +261,7 @@ describe("consulta de detalhe", () => {
 
   it("apresenta o mesmo horário de Brasília na lista e no detalhe, preservando o instante ISO em time[datetime]", async () => {
     await renderizarAutenticado();
-    const linha = botaoDetalhe(ID_A).closest("tr") as HTMLElement;
+    const linha = botaoDetalhe(ID_A).closest("li") as HTMLElement;
     const instanteDaLista = linha.querySelector("time") as HTMLTimeElement;
 
     const secao = await abrirDetalhe(ID_A);
@@ -304,8 +309,8 @@ describe("consulta de detalhe", () => {
     await resolver(pendente, detalheAvaliada(ID_A));
 
     const secao = await aguardarDetalhe();
-    expect(valorDe(secao, "Status")).toMatch(/AVALIADA/);
-    expect(valorDe(secao, "Status")).toMatch(/não indica prioridade clínica nem despacho/i);
+    expect(valorDe(secao, "Status")).toMatch(/Avaliada/);
+    expect(secao.textContent).toMatch(/não indica prioridade clínica nem despacho/i);
   });
 
   it.each([
@@ -316,13 +321,13 @@ describe("consulta de detalhe", () => {
 
     await abrirDetalhe(ID_A, detalheRecebida(ID_A, opcoes));
 
-    expect(screen.queryByLabelText("Observações da avaliação") !== null).toBe(esperado);
+    expect(screen.queryByLabelText("Observações") !== null).toBe(esperado);
   });
 
   it("não apresenta formulário para ocorrência AVALIADA nem quando podeAvaliar está ausente", async () => {
     await renderizarAutenticado();
     await abrirDetalhe(ID_A, detalheAvaliada(ID_A));
-    expect(screen.queryByLabelText("Observações da avaliação")).toBeNull();
+    expect(screen.queryByLabelText("Observações")).toBeNull();
 
     const semCampo = corpoDetalhe(ID_B) as { podeAvaliar?: boolean };
     delete semCampo.podeAvaliar;
@@ -330,7 +335,7 @@ describe("consulta de detalhe", () => {
     await userEvent.click(botaoDetalhe(ID_B));
     await waitFor(() => expect(valorDe(secaoDetalhe(), "Identificador")).toBe(ID_B));
 
-    expect(screen.queryByLabelText("Observações da avaliação")).toBeNull();
+    expect(screen.queryByLabelText("Observações")).toBeNull();
   });
 
   it("descarta a resposta da ocorrência anterior ao trocar a seleção durante o carregamento", async () => {
@@ -339,7 +344,7 @@ describe("consulta de detalhe", () => {
     await userEvent.click(botaoDetalhe(ID_A));
     programar(detalhe(ID_B), detalheRecebida(ID_B, { descricao: "Descrição de B" }));
     await userEvent.click(botaoDetalhe(ID_B));
-    await waitFor(() => expect(valorDe(secaoDetalhe(), "Descrição")).toBe("Descrição de B"));
+    await waitFor(() => expect(valorDe(secaoDetalhe(), "Relato do cidadão")).toBe("Descrição de B"));
 
     await resolver(lenta, detalheRecebida(ID_A, { descricao: "Descrição de A" }));
 
@@ -356,8 +361,8 @@ describe("consulta de detalhe", () => {
     await resolver(pendente, detalheAvaliada(ID_A));
 
     expect(screen.queryByTestId("detalhe-ocorrencia")).toBeNull();
-    expect(within(screen.getByRole("table")).queryByText("AVALIADA")).toBeNull();
-    expect(within(screen.getByRole("table")).getAllByText("RECEBIDA")).toHaveLength(2);
+    expect(within(listaDeOcorrencias()).queryByText("Avaliada")).toBeNull();
+    expect(within(listaDeOcorrencias()).getAllByText("Recebida")).toHaveLength(2);
   });
 
   it("mantém a página atual da listagem ao consultar o detalhe e permite fechar devolvendo o foco", async () => {
@@ -394,7 +399,7 @@ describe("consulta de detalhe", () => {
 
     expect(within(secao).getByRole("alert").textContent).toMatch(mensagem);
     expect(document.body.textContent).not.toContain("mensagem do servidor");
-    expect(screen.queryByLabelText("Observações da avaliação")).toBeNull();
+    expect(screen.queryByLabelText("Observações")).toBeNull();
   });
 
   it("permite tentar novamente depois de um erro de consulta", async () => {
@@ -552,13 +557,13 @@ describe("formulário de avaliação", () => {
     await confirmar();
     await waitFor(() => expect(quantas(avaliacao(ID_A))).toBe(1));
 
-    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/RECEBIDA/);
-    expect(screen.getByTestId("lista-ocorrencias").textContent).not.toMatch(/AVALIADA/);
+    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Recebida/);
+    expect(screen.getByTestId("lista-ocorrencias").textContent).not.toMatch(/Avaliada/);
 
     programar(detalhe(ID_A), detalheAvaliada(ID_A));
     programar(ocorrencias(0), pagina(0, [{ ...ITEM_A, status: "AVALIADA" }, ITEM_B], 2));
     await resolver(pendente, confirmacao(ID_A));
-    await waitFor(() => expect(valorDe(secaoDetalhe(), "Status")).toMatch(/AVALIADA/));
+    await waitFor(() => expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Avaliada/));
   });
 
   it.each([
@@ -577,7 +582,7 @@ describe("formulário de avaliação", () => {
     const descricao = campo().getAttribute("aria-describedby")?.split(" ").at(-1) ?? "";
     expect(document.getElementById(descricao)?.textContent).toMatch(mensagem);
     expect(quantas(avaliacao(ID_A))).toBe(1);
-    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/RECEBIDA/);
+    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Recebida/);
   });
 
   it("a confirmação não obtém um novo CSRF: o POST é a única requisição disparada", async () => {
@@ -597,24 +602,57 @@ describe("formulário de avaliação", () => {
   });
 });
 
+describe("revisão integrada ao detalhe", () => {
+  it("identifica a ocorrência revisada, preserva o texto integral e não envia POST antes da confirmação", async () => {
+    await preparar();
+
+    const revisao = screen.getByRole("heading", { level: 4, name: "Revisar avaliação" }).parentElement as HTMLElement;
+    expect(within(revisao).getByText(ID_A)).toBeTruthy();
+    expect(screen.getByTestId("revisao-observacoes").textContent).toBe(TEXTO);
+    expect(within(secaoDetalhe()).getAllByRole("heading", { level: 4 }).map((titulo) => titulo.textContent)).toEqual([
+      "Revisar avaliação",
+    ]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(quantas(avaliacao(ID_A))).toBe(0);
+
+    await userEvent.click(screen.getByRole("button", { name: "Voltar à edição" }));
+
+    expect(campo().value).toBe(TEXTO);
+    expect(quantas(avaliacao(ID_A))).toBe(0);
+  });
+});
+
 describe("sucesso da avaliação", () => {
+  it("o comprovante oferece retorno à lista pelo fechamento existente, devolvendo o foco ao card de origem", async () => {
+    await preparar();
+    programarEnvioConfirmado(ID_A);
+    await confirmar();
+    await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada/));
+
+    await userEvent.click(within(avisoDetalhe()).getByRole("button", { name: "Voltar às ocorrências" }));
+
+    expect(screen.queryByTestId("detalhe-ocorrencia")).toBeNull();
+    expect(document.activeElement).toBe(botaoDetalhe(ID_A));
+    expect(quantas(avaliacao(ID_A))).toBe(1);
+  });
+
   it("atualiza o detalhe e a listagem para AVALIADA, encerra a edição e confirma de forma acessível", async () => {
     await preparar();
     programarEnvioConfirmado(ID_A);
 
     await confirmar();
 
-    await waitFor(() => expect(valorDe(secaoDetalhe(), "Status")).toMatch(/AVALIADA/));
-    expect(screen.queryByLabelText("Observações da avaliação")).toBeNull();
+    await waitFor(() => expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Avaliada/));
+    expect(screen.queryByLabelText("Observações")).toBeNull();
     expect(screen.queryByRole("button", { name: "Confirmar avaliação" })).toBeNull();
-    expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada em 14\/11\/2026, 12:00:00 \(Brasília\)/);
+    expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada.*registrada em 14\/11\/2026, 12:00:00 \(Brasília\)/);
     expect(avisoDetalhe().textContent).toMatch(/não pode ser sobrescrita/i);
     expect(document.activeElement).toBe(
       within(avisoDetalhe())
         .getByText(/Avaliação registrada/)
         .closest("p"),
     );
-    await waitFor(() => expect(within(screen.getByRole("table")).getAllByText("AVALIADA")).toHaveLength(1));
+    await waitFor(() => expect(within(listaDeOcorrencias()).getAllByText("Avaliada")).toHaveLength(1));
     expect(quantas(detalhe(ID_A))).toBe(2);
     expect(quantas(ocorrencias(0))).toBe(2);
   });
@@ -629,8 +667,8 @@ describe("sucesso da avaliação", () => {
 
     await waitFor(() => expect(quantas(ocorrencias(0))).toBe(2));
     await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
-    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/AVALIADA/);
-    expect(within(screen.getByRole("table")).getAllByText("AVALIADA")).toHaveLength(1);
+    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Avaliada/);
+    expect(within(listaDeOcorrencias()).getAllByText("Avaliada")).toHaveLength(1);
     expectSemFormulario();
   });
 
@@ -643,8 +681,8 @@ describe("sucesso da avaliação", () => {
     await confirmar();
 
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/atualização do detalhe não foi concluída/i));
-    expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada em/);
-    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/AVALIADA/);
+    expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada/);
+    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Avaliada/);
     expectSemFormulario();
   });
 
@@ -658,7 +696,7 @@ describe("sucesso da avaliação", () => {
     programar(detalhe(ID_A), detalheAvaliada(ID_A));
     programar(ocorrencias(0), pagina(0, [{ ...ITEM_A, status: "AVALIADA" }, ITEM_B], 2));
     await resolver(pendente, confirmacao(ID_A));
-    await waitFor(() => expect(valorDe(secaoDetalhe(), "Status")).toMatch(/AVALIADA/));
+    await waitFor(() => expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Avaliada/));
 
     expect(valorDe(secaoDetalhe(), "Identificador")).toBe(ID_A);
   });
@@ -676,7 +714,7 @@ describe("falhas determinísticas da avaliação", () => {
 
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/validação de segurança/i));
     expect(avisoDetalhe().textContent).not.toMatch(/registrada em/i);
-    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/RECEBIDA/);
+    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Recebida/);
     expect(document.activeElement).toBe(
       within(avisoDetalhe())
         .getByText(/validação de segurança/i)
@@ -694,7 +732,7 @@ describe("falhas determinísticas da avaliação", () => {
     await waitFor(() => expect(quantas(detalhe(ID_A))).toBe(2));
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/não tem permissão para avaliar/i));
     expectSemFormulario();
-    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/RECEBIDA/);
+    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Recebida/);
   });
 
   it("404 informa ocorrência não encontrada", async () => {
@@ -772,8 +810,8 @@ describe("reconciliação de conflitos e resultados indeterminados", () => {
 
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/já havia sido avaliada/i));
     expect(avisoDetalhe().textContent).toMatch(/nenhuma avaliação foi sobrescrita/i);
-    expect(avisoDetalhe().textContent).not.toMatch(/Avaliação registrada em/);
-    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/AVALIADA/);
+    expect(avisoDetalhe().textContent).not.toMatch(/Avaliação registrada/);
+    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Avaliada/);
     expectSemFormulario();
     expect(quantas(avaliacao(ID_A))).toBe(1);
     expect(quantas(detalhe(ID_A))).toBe(2);
@@ -805,8 +843,8 @@ describe("reconciliação de conflitos e resultados indeterminados", () => {
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/não é possível afirmar/i));
     expect(avisoDetalhe().textContent).toMatch(/não pôde ser confirmado/i);
     expect(avisoDetalhe().textContent).toMatch(/AVALIADA/);
-    expect(avisoDetalhe().textContent).not.toMatch(/Avaliação registrada em/);
-    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/AVALIADA/);
+    expect(avisoDetalhe().textContent).not.toMatch(/Avaliação registrada/);
+    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Avaliada/);
     expect(quantas(avaliacao(ID_A))).toBe(1);
   });
 
@@ -827,7 +865,7 @@ describe("reconciliação de conflitos e resultados indeterminados", () => {
     await confirmar();
 
     await waitFor(() => expect(quantas(avaliacao(ID_A))).toBe(2));
-    await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada em/));
+    await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada/));
     expect(quantas(CSRF)).toBe(1);
   });
 
@@ -876,7 +914,7 @@ describe("sessão e concorrência", () => {
   async function sair(): Promise<void> {
     programar(CSRF, csrf());
     programar(LOGOUT, new Response(null, { status: 204 }));
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
     await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
   }
 
@@ -917,7 +955,7 @@ describe("sessão e concorrência", () => {
     await sair();
     await resolver(consulta, detalheAvaliada(ID_A));
 
-    expect(document.body.textContent).not.toMatch(/AVALIADA/);
+    expect(document.body.textContent).not.toMatch(/AVALIADA|Avaliada/);
     expect(quantas(avaliacao(ID_A))).toBe(1);
   });
 
@@ -956,7 +994,7 @@ describe("vínculo do CSRF com a geração autenticada", () => {
   }
 
   async function aguardarListagemPronta(): Promise<void> {
-    await screen.findByRole("button", { name: `Ver detalhe da ocorrência ${ID_A}` });
+    await screen.findByRole("button", { name: nomeDoCartao(ID_A) });
     await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
   }
 
@@ -977,8 +1015,8 @@ describe("vínculo do CSRF com a geração autenticada", () => {
 
     await waitFor(() => expect(quantas(CSRF)).toBe(1));
     expect(quantas(ocorrencias(0))).toBe(0);
-    expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.queryByLabelText("Observações da avaliação")).toBeNull();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
+    expect(screen.queryByLabelText("Observações")).toBeNull();
 
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
     await resolver(vinculo, csrf());
@@ -1000,8 +1038,8 @@ describe("vínculo do CSRF com a geração autenticada", () => {
     const alerta = await screen.findByRole("alert");
     expect(alerta.textContent).toMatch(/preparar a sessão/i);
     expect(quantas(ocorrencias(0))).toBe(0);
-    expect(screen.queryByRole("table")).toBeNull();
-    expect((screen.getByRole("button", { name: "Atualizar" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
+    expect((screen.getByRole("button", { name: "Atualizar lista" }) as HTMLButtonElement).disabled).toBe(true);
 
     programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
@@ -1062,7 +1100,7 @@ describe("vínculo do CSRF com a geração autenticada", () => {
     await aguardarListagemPronta();
     programar(CSRF, csrfCom(TOKEN_GERACAO_ANTERIOR));
     programar(LOGOUT, new Response(null, { status: 204 }));
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
     await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
     programar(SESSAO, sessaoAtiva());
     programar(CSRF, csrfCom(TOKEN_GERACAO_ATUAL));
@@ -1095,5 +1133,239 @@ describe("vínculo do CSRF com a geração autenticada", () => {
 
     expect(csrfDoPost(ID_A)).toBe(TOKEN_GERACAO_ATUAL);
     expect(quantas(CSRF)).toBe(2);
+  });
+});
+
+describe("continuidade do foco quando o layout recolhe regiões", () => {
+  type Layout = {
+    recolher: (regioes: Element[], opcoes?: { navegadorDesfocou?: boolean }) => void;
+    expandir: (regioes?: Element[], opcoes?: { navegadorDesfocou?: boolean }) => void;
+  };
+
+  function simularLayout(): Layout {
+    let recolhido = false;
+    const ouvintes = new Set<() => void>();
+    const ocultas = new Set<Element>();
+    const consulta = {
+      media: "(max-width: 63.99rem)",
+      get matches() {
+        return recolhido;
+      },
+      addEventListener: (_tipo: string, ouvinte: () => void) => ouvintes.add(ouvinte),
+      removeEventListener: (_tipo: string, ouvinte: () => void) => ouvintes.delete(ouvinte),
+    };
+    Object.defineProperty(window, "matchMedia", { configurable: true, value: vi.fn(() => consulta) });
+    vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (this: Element) {
+      const oculto = [...ocultas].some((regiao) => regiao.contains(this));
+      return { length: oculto ? 0 : 1 } as DOMRectList;
+    });
+    const notificar = () =>
+      act(() => {
+        ouvintes.forEach((ouvinte) => ouvinte());
+      });
+    const ocultar = (regioes: Element[], navegadorDesfocou: boolean) => {
+      regioes.forEach((regiao) => ocultas.add(regiao));
+      const ativo = document.activeElement;
+      if (navegadorDesfocou && ativo instanceof HTMLElement && regioes.some((regiao) => regiao.contains(ativo))) {
+        ativo.blur();
+      }
+    };
+    return {
+      recolher(regioes, { navegadorDesfocou = true } = {}) {
+        ocultas.clear();
+        ocultar(regioes, navegadorDesfocou);
+        recolhido = true;
+        notificar();
+      },
+      expandir(regioes = [], { navegadorDesfocou = true } = {}) {
+        ocultas.clear();
+        ocultar(regioes, navegadorDesfocou);
+        recolhido = false;
+        notificar();
+      },
+    };
+  }
+
+  function alternadorDoMenu(): HTMLElement {
+    return screen.getByRole("button", { name: "Menu profissional" });
+  }
+
+  function menuProfissional(): Element {
+    return document.getElementById(alternadorDoMenu().getAttribute("aria-controls") ?? "") as Element;
+  }
+
+  function linkOcorrencias(): HTMLElement {
+    return screen.getByRole("link", { name: "Ocorrências" });
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "matchMedia");
+  });
+
+  it.each([
+    ["depois de o navegador mover o foco para o documento", true],
+    ["antes de o navegador mover o foco", false],
+  ])("leva ao alternador do menu o foco de um link ocultado pelo menu recolhido, %s", async (_caso, navegadorDesfocou) => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    screen.getByRole("link", { name: "Área pública" }).focus();
+
+    layout.recolher([menuProfissional()], { navegadorDesfocou });
+
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Menu profissional" }));
+  });
+
+  it("leva ao título do detalhe o foco do card ocultado, sem novas requisições", async () => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    await abrirDetalhe(ID_A);
+    botaoDetalhe(ID_A).focus();
+    const requisicoes = chamadas.length;
+
+    layout.recolher([listaDeOcorrencias().closest("section") as Element, menuProfissional()]);
+
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 3, name: "Detalhe da ocorrência" }));
+    expect(chamadas.length).toBe(requisicoes);
+  });
+
+  it("preserva o foco, o rascunho e o próprio campo de observações que continua visível", async () => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    await abrirDetalhe(ID_A);
+    const campo = screen.getByLabelText("Observações");
+    await userEvent.type(campo, "Rascunho sintético");
+    const requisicoes = chamadas.length;
+
+    layout.recolher([listaDeOcorrencias().closest("section") as Element, menuProfissional()]);
+    layout.expandir();
+
+    expect(document.activeElement).toBe(campo);
+    expect(screen.getByLabelText("Observações")).toBe(campo);
+    expect((campo as HTMLTextAreaElement).value).toBe("Rascunho sintético");
+    expect(chamadas.length).toBe(requisicoes);
+  });
+
+  it("preserva o foco na revisão que continua visível, sem enviar a avaliação", async () => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    await abrirDetalhe(ID_A);
+    await userEvent.type(screen.getByLabelText("Observações"), "Texto sintético");
+    await userEvent.click(screen.getByRole("button", { name: "Revisar avaliação" }));
+    const confirmar = screen.getByRole("button", { name: "Confirmar avaliação" });
+    confirmar.focus();
+
+    layout.recolher([listaDeOcorrencias().closest("section") as Element, menuProfissional()]);
+
+    expect(document.activeElement).toBe(confirmar);
+    expect(quantas(avaliacao(ID_A))).toBe(0);
+  });
+
+  it("não interfere quando o controle focado continua visível", async () => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    botaoDetalhe(ID_A).focus();
+
+    layout.recolher([menuProfissional()]);
+
+    expect(document.activeElement).toBe(botaoDetalhe(ID_A));
+  });
+
+  it("não move o foco quando ele já havia deixado o controle antes da mudança de layout", async () => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    const link = screen.getByRole("link", { name: "Área pública" });
+    link.focus();
+    link.blur();
+
+    layout.recolher([menuProfissional()]);
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("não move o foco ao retornar ao layout amplo", async () => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    await abrirDetalhe(ID_A);
+    botaoDetalhe(ID_A).focus();
+    layout.recolher([listaDeOcorrencias().closest("section") as Element]);
+    const titulo = screen.getByRole("heading", { level: 3, name: "Detalhe da ocorrência" });
+
+    layout.expandir();
+
+    expect(document.activeElement).toBe(titulo);
+  });
+
+  it.each([
+    ["depois de o navegador mover o foco para o documento", true],
+    ["antes de o navegador mover o foco", false],
+  ])("leva ao link Ocorrências o foco do alternador ocultado pelo layout amplo, %s", async (_caso, navegadorDesfocou) => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    layout.recolher([menuProfissional()]);
+    alternadorDoMenu().focus();
+    const requisicoes = chamadas.length;
+
+    layout.expandir([alternadorDoMenu()], { navegadorDesfocou });
+
+    expect(document.activeElement).toBe(linkOcorrencias());
+    expect(chamadas.length).toBe(requisicoes);
+  });
+
+  it("preserva o foco no botão Atualizar lista que continua visível no layout amplo", async () => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    layout.recolher([menuProfissional()]);
+    const atualizar = screen.getByRole("button", { name: "Atualizar lista" });
+    atualizar.focus();
+
+    layout.expandir([alternadorDoMenu()]);
+
+    expect(document.activeElement).toBe(atualizar);
+  });
+
+  it("não captura o foco quando ele já havia deixado o alternador antes do layout amplo", async () => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    layout.recolher([menuProfissional()]);
+    const alternador = alternadorDoMenu();
+    alternador.focus();
+    alternador.blur();
+
+    layout.expandir([alternador]);
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("não captura o foco levado a outro controle antes do layout amplo", async () => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    layout.recolher([menuProfissional()]);
+    alternadorDoMenu().focus();
+    botaoDetalhe(ID_A).focus();
+
+    layout.expandir([alternadorDoMenu()]);
+
+    expect(document.activeElement).toBe(botaoDetalhe(ID_A));
+  });
+
+  it("mantém destinos coerentes em redimensionamentos consecutivos, sem novas requisições", async () => {
+    const layout = simularLayout();
+    await renderizarAutenticado();
+    layout.recolher([menuProfissional()]);
+    alternadorDoMenu().focus();
+    const requisicoes = chamadas.length;
+
+    layout.expandir([alternadorDoMenu()]);
+    expect(document.activeElement).toBe(linkOcorrencias());
+
+    layout.recolher([menuProfissional()]);
+    expect(document.activeElement).toBe(alternadorDoMenu());
+
+    layout.expandir([alternadorDoMenu()]);
+    expect(document.activeElement).toBe(linkOcorrencias());
+
+    layout.expandir([alternadorDoMenu()]);
+    expect(document.activeElement).toBe(linkOcorrencias());
+    expect(chamadas.length).toBe(requisicoes);
   });
 });
