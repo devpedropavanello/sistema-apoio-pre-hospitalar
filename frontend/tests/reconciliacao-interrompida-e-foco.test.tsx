@@ -329,7 +329,7 @@ describe("reconciliação interrompida pela revalidação da sessão", () => {
     programar(SESSAO, sessaoAusente());
 
     recuperarFoco();
-    await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    await screen.findByRole("button", { name: "Acessar o sistema" });
     await resolver(consulta, detalheAvaliada(ID_A, DESCRICAO_TARDIA));
 
     expect(avisoDaSessao().textContent).toMatch(/não está mais ativa/i);

@@ -419,7 +419,7 @@ describe("consulta de detalhe", () => {
 
     await userEvent.click(botaoDetalhe(ID_A));
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
     expect(screen.queryByTestId("detalhe-ocorrencia")).toBeNull();
     expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
   });
@@ -431,7 +431,7 @@ describe("consulta de detalhe", () => {
 
     await userEvent.click(botaoDetalhe(ID_A));
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
   });
 
   it("marca a linha selecionada e aceita nova seleção da ocorrência", async () => {
@@ -761,7 +761,7 @@ describe("falhas determinísticas da avaliação", () => {
   it("401 de sessão limpa os dados profissionais e solicita autenticação", async () => {
     await falhar(rejeicao(401, "SESSAO_AUSENTE", { autenticado: false }));
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
     expect(screen.getByTestId("aviso-sessao").textContent).toMatch(/não está mais ativa/i);
     expect(document.body.textContent).not.toContain("Paciente estável");
     expect(screen.queryByTestId("detalhe-ocorrencia")).toBeNull();
@@ -774,7 +774,7 @@ describe("falhas determinísticas da avaliação", () => {
 
     await confirmar();
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
     expect(quantas(avaliacao(ID_A))).toBe(1);
     expect(document.body.textContent).not.toContain("Paciente estável");
   });
@@ -915,7 +915,7 @@ describe("sessão e concorrência", () => {
     programar(CSRF, csrf());
     programar(LOGOUT, new Response(null, { status: 204 }));
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
-    await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    await screen.findByRole("button", { name: "Acessar o sistema" });
   }
 
   it("logout durante a consulta de detalhe descarta a resposta tardia", async () => {
@@ -1101,7 +1101,7 @@ describe("vínculo do CSRF com a geração autenticada", () => {
     programar(CSRF, csrfCom(TOKEN_GERACAO_ANTERIOR));
     programar(LOGOUT, new Response(null, { status: 204 }));
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
-    await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    await screen.findByRole("button", { name: "Acessar o sistema" });
     programar(SESSAO, sessaoAtiva());
     programar(CSRF, csrfCom(TOKEN_GERACAO_ATUAL));
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));

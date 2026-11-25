@@ -121,10 +121,13 @@ describe("interface profissional na composição real do Next.js", () => {
     expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(html).toContain('<html lang="pt-BR">');
     expect(html).toContain("<title>Área profissional</title>");
-    expect(html).toMatch(/<h1[^>]*>Área profissional<\/h1>/);
+    expect(html).toMatch(/<h1[^>]*>Acesso profissional<\/h1>/);
+    expect(html.match(/<h1[\s>]/g)).toHaveLength(1);
     expect(html.match(/<main[\s>]/g)).toHaveLength(1);
     expect(html).toContain('href="/"');
     expect(html).toContain("Verificando a sessão");
+    expect(html).not.toContain("ambulancia-entrada-profissional");
+    expect(html).not.toMatch(/<form[\s>]/);
     expect(html).not.toContain("csrfToken\":");
   });
 

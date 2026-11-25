@@ -391,7 +391,7 @@ describe("avaliação em andamento durante a revalidação", () => {
     programar(SESSAO, sessaoAusente());
 
     recuperarFoco();
-    await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    await screen.findByRole("button", { name: "Acessar o sistema" });
     await resolver(post, confirmacao(ID_A));
 
     expect(avisoDaSessao().textContent).toMatch(/não está mais ativa/i);
@@ -452,10 +452,10 @@ describe("fluxos preservados", () => {
     programar(LOGOUT, new Response(null, { status: 204 }));
 
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
-    await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    await screen.findByRole("button", { name: "Acessar o sistema" });
     await resolver(tardia, sessaoAtiva());
 
-    expect(screen.getByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
     expect(avisoDaSessao().textContent).toMatch(/Sessão encerrada neste navegador/);
     expectSemConteudoDaSessaoAnterior();
   });
@@ -463,7 +463,7 @@ describe("fluxos preservados", () => {
   it("revalidação na área não autenticada não consulta dados profissionais antes da confirmação", async () => {
     programar(SESSAO, sessaoAusente());
     render(<AreaProfissional />);
-    await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    await screen.findByRole("button", { name: "Acessar o sistema" });
     programar(SESSAO, sessaoAtiva());
     programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_B]));
