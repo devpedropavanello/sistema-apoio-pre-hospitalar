@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { PaginaOcorrenciasProfissional } from "../../lib/ocorrencias/tipos";
 import estilos from "./area-profissional.module.css";
@@ -12,8 +12,11 @@ import {
   type MotivoFalhaConsulta,
 } from "./cliente-bff";
 import { DetalheOcorrencia, type EstadoEnvio } from "./detalhe-ocorrencia";
+import { useFocoAoRecolher } from "./foco-ao-recolher";
 import { formatarInstanteBrasilia } from "./formatar-instante";
 import { criarArmazemObservacoes, useObservacoes } from "./observacoes-ocorrencias";
+import { PictogramaAmbulancia } from "./pictograma-ambulancia";
+import { StatusOcorrencia } from "./status-ocorrencia";
 
 type ErroLista =
   | MotivoFalhaConsulta
@@ -40,6 +43,56 @@ const MENSAGENS_DE_ERRO: Record<ErroLista, string> = {
 
 function quantidadeDeOcorrencias(total: number): string {
   return total === 1 ? "1 ocorrência" : `${total} ocorrências`;
+}
+
+function abreviarIdentificador(id: string): string {
+  return `${id.slice(0, 8)}…${id.slice(-4)}`;
+}
+
+type Pictograma = "atualizar" | "relogio" | "abrir" | "anterior" | "proxima" | "selecionar";
+
+const TRACOS: Record<Pictograma, ReactNode> = {
+  atualizar: (
+    <>
+      <path d="M20 11.5A8 8 0 1 1 17.3 6" />
+      <path d="M20 4v5h-5" />
+    </>
+  ),
+  relogio: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </>
+  ),
+  abrir: <path d="M9.5 6l6 6-6 6" />,
+  anterior: <path d="M14.5 6l-6 6 6 6" />,
+  proxima: <path d="M9.5 6l6 6-6 6" />,
+  selecionar: (
+    <>
+      <path d="M4 5h16v10H9l-5 4z" />
+      <path d="M8.5 9.5h7" />
+    </>
+  ),
+};
+
+function PictogramaLista({ nome, className }: { readonly nome: Pictograma; readonly className?: string }) {
+  return (
+    <svg
+      className={className ?? estilos.pictograma}
+      viewBox="0 0 24 24"
+      width="24"
+      height="24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {TRACOS[nome]}
+    </svg>
+  );
 }
 
 type ControleConsulta = { requisicao: number; controlador: AbortController | null };
@@ -94,7 +147,6 @@ type Props = {
 
 export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: Props) {
   const idTitulo = useId();
-  const idLegenda = useId();
   const [paginaSolicitada, setPaginaSolicitada] = useState(0);
   const [carregando, setCarregando] = useState(true);
   const [paginaRecebida, setPagina] = useState<PaginaOcorrenciasProfissional | null>(null);
@@ -109,6 +161,9 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
   const botoes = useRef(new Map<string, HTMLButtonElement>());
   const devolverFoco = useRef<{ origemId: string | null } | null>(null);
   const tituloRef = useRef<HTMLHeadingElement>(null);
+  const painelListaRef = useRef<HTMLElement>(null);
+  const tituloDetalheRef = useRef<HTMLHeadingElement>(null);
+  useFocoAoRecolher(painelListaRef, tituloDetalheRef);
 
   function aplicarDesfecho(desfecho: Desfecho): void {
     if (desfecho.tipo === "sessao-ausente") {
@@ -252,100 +307,104 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
 
   return (
     <>
-      <section
-        className={estilos.secao}
-        aria-labelledby={idTitulo}
-        aria-busy={carregando}
-        data-testid="lista-ocorrencias"
+      {pagina !== null ? (
+        <p className={estilos.totalCentral}>{quantidadeDeOcorrencias(pagina.totalElementos)}</p>
+      ) : null}
+      <button
+        type="button"
+        className={`${estilos.botaoSecundario} ${estilos.atualizarLista}`}
+        onClick={() => irPara(paginaSolicitada)}
+        disabled={carregando || vinculo.tipo !== "estabelecido"}
       >
-        <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-          Ocorrências registradas
-        </h2>
+        <PictogramaLista nome="atualizar" />
+        Atualizar lista
+      </button>
 
-        <div role="status" aria-live="polite" aria-atomic="true" className={estilos.resumo}>
-          {vinculo.tipo === "pendente" ? (
-            <p>Preparando a sessão para consultar as ocorrências…</p>
-          ) : carregando ? (
-            <p>Carregando ocorrências…</p>
-          ) : pagina !== null ? (
-            <p>
-              {quantidadeDeOcorrencias(pagina.totalElementos)} no total · página {numeroExibido} de {totalExibido}
-            </p>
-          ) : null}
-        </div>
+      <div className={estilos.paineis} data-selecionada={selecionadaId !== null ? "true" : "false"}>
+        <section
+          ref={painelListaRef}
+          className={estilos.painelLista}
+          aria-labelledby={idTitulo}
+          aria-busy={carregando}
+          data-testid="lista-ocorrencias"
+        >
+          <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
+            Ocorrências
+          </h2>
 
-        {vinculo.tipo === "falha" ? (
-          <div role="alert" className={`${estilos.mensagem} ${estilos.erro}`}>
-            <p>
-              <strong>Erro.</strong> Não foi possível preparar a sessão para consultar e avaliar as ocorrências. Nenhuma
-              ocorrência foi consultada; tente novamente.
-            </p>
-            <button type="button" className={estilos.botaoSecundario} onClick={tentarVincularNovamente} disabled={carregando}>
-              Tentar novamente
-            </button>
-          </div>
-        ) : null}
-
-        {erro !== null ? (
-          <div role="alert" className={`${estilos.mensagem} ${estilos.erro}`}>
-            <p>
-              <strong>Erro.</strong> {MENSAGENS_DE_ERRO[erro]}
-            </p>
-            {erro === "pagina-invalida" ? (
-              <button type="button" className={estilos.botaoSecundario} onClick={() => irPara(0)} disabled={carregando}>
-                Voltar à primeira página
-              </button>
+          <div role="status" aria-live="polite" aria-atomic="true" className={estilos.resumo}>
+            {vinculo.tipo === "pendente" ? (
+              <p className={estilos.carregando}>Preparando a sessão para consultar as ocorrências…</p>
+            ) : carregando ? (
+              <p className={estilos.carregando}>Carregando ocorrências…</p>
+            ) : pagina !== null ? (
+              <p className={estilos.somenteLeitor}>
+                {quantidadeDeOcorrencias(pagina.totalElementos)} no total · página {numeroExibido} de {totalExibido}
+              </p>
             ) : null}
           </div>
-        ) : null}
 
-        {pagina !== null && pagina.totalElementos === 0 ? (
-          <p className={estilos.mensagem}>Nenhuma ocorrência registrada.</p>
-        ) : pagina !== null && pagina.itens.length === 0 ? (
-          <div className={estilos.mensagem}>
-            <p>
-              A página {numeroExibido} não contém ocorrências. Há {quantidadeDeOcorrencias(pagina.totalElementos)} em{" "}
-              {totalPaginas === 1 ? "1 página" : `${totalPaginas} páginas`}.
-            </p>
-            <button
-              type="button"
-              className={estilos.botaoSecundario}
-              onClick={() => irPara(totalPaginas - 1)}
-              disabled={carregando}
-            >
-              Ir para a última página
-            </button>
-          </div>
-        ) : pagina !== null ? (
-          <div className={estilos.rolagemTabela} role="region" aria-labelledby={idLegenda} tabIndex={0}>
-            <table className={estilos.tabela}>
-              <caption id={idLegenda}>
-                Ocorrências da página {numeroExibido} de {totalExibido}
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">Identificador</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Registrada em (horário de Brasília)</th>
-                  <th scope="col">Detalhe</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pagina.itens.map((item) => (
-                  <tr key={item.id} className={item.id === selecionadaId ? estilos.linhaSelecionada : undefined}>
-                    <td className={estilos.identificador}>
-                      <code translate="no">{item.id}</code>
-                    </td>
-                    <td>
-                      <code translate="no">{item.status}</code>
-                    </td>
-                    <td>
-                      <time dateTime={item.registradaEm}>{formatarInstanteBrasilia(item.registradaEm)}</time>
-                    </td>
-                    <td>
+          {vinculo.tipo === "falha" ? (
+            <div role="alert" className={`${estilos.mensagem} ${estilos.erro}`}>
+              <p>
+                <strong>Erro.</strong> Não foi possível preparar a sessão para consultar e avaliar as ocorrências.
+                Nenhuma ocorrência foi consultada; tente novamente.
+              </p>
+              <button
+                type="button"
+                className={estilos.botaoSecundario}
+                onClick={tentarVincularNovamente}
+                disabled={carregando}
+              >
+                Tentar novamente
+              </button>
+            </div>
+          ) : null}
+
+          {erro !== null ? (
+            <div role="alert" className={`${estilos.mensagem} ${estilos.erro}`}>
+              <p>
+                <strong>Erro.</strong> {MENSAGENS_DE_ERRO[erro]}
+              </p>
+              {erro === "pagina-invalida" ? (
+                <button type="button" className={estilos.botaoSecundario} onClick={() => irPara(0)} disabled={carregando}>
+                  Voltar à primeira página
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {pagina !== null && pagina.totalElementos === 0 ? (
+            <p className={estilos.mensagem}>Nenhuma ocorrência registrada.</p>
+          ) : pagina !== null && pagina.itens.length === 0 ? (
+            <div className={estilos.mensagem}>
+              <p>
+                A página {numeroExibido} não contém ocorrências. Há {quantidadeDeOcorrencias(pagina.totalElementos)} em{" "}
+                {totalPaginas === 1 ? "1 página" : `${totalPaginas} páginas`}.
+              </p>
+              <button
+                type="button"
+                className={estilos.botaoSecundario}
+                onClick={() => irPara(totalPaginas - 1)}
+                disabled={carregando}
+              >
+                Ir para a última página
+              </button>
+            </div>
+          ) : pagina !== null ? (
+            <ul className={estilos.cartoesOcorrencias} aria-label={`Ocorrências da página ${numeroExibido} de ${totalExibido}`}>
+              {pagina.itens.map((item) => {
+                const selecionada = item.id === selecionadaId;
+                return (
+                  <li
+                    key={item.id}
+                    className={`${estilos.cartaoOcorrencia} ${selecionada ? estilos.cartaoSelecionado : ""}`}
+                  >
+                    <PictogramaAmbulancia className={estilos.cartaoIcone} />
+                    <div className={estilos.cartaoCorpo}>
                       <button
                         type="button"
-                        className={estilos.botaoSecundario}
+                        className={estilos.cartaoBotao}
                         ref={(elemento) => {
                           if (elemento === null) {
                             botoes.current.delete(item.id);
@@ -353,63 +412,80 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
                             botoes.current.set(item.id, elemento);
                           }
                         }}
-                        aria-current={item.id === selecionadaId ? "true" : undefined}
-                        aria-label={`${item.id === selecionadaId ? "Detalhe aberto" : "Ver detalhe"} da ocorrência ${item.id}`}
+                        aria-current={selecionada ? "true" : undefined}
                         disabled={enviandoAvaliacao}
                         onClick={() => selecionar(item.id)}
                       >
-                        {item.id === selecionadaId ? "Detalhe aberto" : "Ver detalhe"}
+                        <span className={estilos.cartaoIdentificador} translate="no">
+                          {abreviarIdentificador(item.id)}
+                        </span>{" "}
+                        <span className={estilos.somenteLeitor}>
+                          {selecionada ? "detalhe aberto" : "ver detalhe"} da ocorrência <span translate="no">{item.id}</span>
+                        </span>
                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      <span className={estilos.cartaoHorario}>
+                        <PictogramaLista nome="relogio" className={estilos.pictogramaPequeno} />
+                        <time dateTime={item.registradaEm}>{formatarInstanteBrasilia(item.registradaEm)}</time>
+                      </span>
+                    </div>
+                    <StatusOcorrencia status={item.status} />
+                    <PictogramaLista nome="abrir" className={estilos.cartaoSeta} />
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+
+          <nav aria-label="Paginação das ocorrências" className={estilos.paginacao}>
+            {pagina !== null ? (
+              <p className={estilos.paginaAtual}>
+                Página {numeroExibido} de {totalExibido}
+              </p>
+            ) : null}
+            <div className={estilos.paginacaoAcoes}>
+              <button
+                type="button"
+                className={estilos.botaoPagina}
+                onClick={() => irPara(paginaSolicitada - 1)}
+                disabled={!podeVoltar}
+              >
+                <PictogramaLista nome="anterior" className={estilos.pictogramaPequeno} />
+                Anterior
+              </button>
+              <button
+                type="button"
+                className={estilos.botaoPagina}
+                onClick={() => irPara(paginaSolicitada + 1)}
+                disabled={!podeAvancar}
+              >
+                Próxima
+                <PictogramaLista nome="proxima" className={estilos.pictogramaPequeno} />
+              </button>
+            </div>
+          </nav>
+        </section>
+        {selecionadaId !== null && vinculo.tipo === "estabelecido" ? (
+          <DetalheOcorrencia
+            key={selecionadaId}
+            id={selecionadaId}
+            tituloRef={tituloDetalheRef}
+            geracao={geracao}
+            csrfToken={vinculo.csrfToken}
+            aoSessaoAusente={aoSessaoAusente}
+            armazem={armazem}
+            avaliadaObservada={observacoes.avaliadas.has(selecionadaId)}
+            acessoNegado={observacoes.acessoNegado.has(selecionadaId)}
+            aoEstadoDoEnvio={registrarEstadoDoEnvio}
+            aoAtualizarLista={recarregarPaginaAtual}
+            aoFechar={fecharDetalhe}
+          />
+        ) : pagina !== null && pagina.itens.length > 0 ? (
+          <div className={estilos.painelVazio}>
+            <PictogramaLista nome="selecionar" className={estilos.painelVazioIcone} />
+            <p>Selecione uma ocorrência.</p>
           </div>
         ) : null}
-
-        <nav aria-label="Paginação das ocorrências" className={estilos.paginacao}>
-          <button
-            type="button"
-            className={estilos.botaoSecundario}
-            onClick={() => irPara(paginaSolicitada - 1)}
-            disabled={!podeVoltar}
-          >
-            Anterior
-          </button>
-          <button
-            type="button"
-            className={estilos.botaoSecundario}
-            onClick={() => irPara(paginaSolicitada + 1)}
-            disabled={!podeAvancar}
-          >
-            Próxima
-          </button>
-          <button
-            type="button"
-            className={estilos.botaoSecundario}
-            onClick={() => irPara(paginaSolicitada)}
-            disabled={carregando || vinculo.tipo !== "estabelecido"}
-          >
-            Atualizar
-          </button>
-        </nav>
-      </section>
-      {selecionadaId !== null && vinculo.tipo === "estabelecido" ? (
-        <DetalheOcorrencia
-          key={selecionadaId}
-          id={selecionadaId}
-          geracao={geracao}
-          csrfToken={vinculo.csrfToken}
-          aoSessaoAusente={aoSessaoAusente}
-          armazem={armazem}
-          avaliadaObservada={observacoes.avaliadas.has(selecionadaId)}
-          acessoNegado={observacoes.acessoNegado.has(selecionadaId)}
-          aoEstadoDoEnvio={registrarEstadoDoEnvio}
-          aoAtualizarLista={recarregarPaginaAtual}
-          aoFechar={fecharDetalhe}
-        />
-      ) : null}
+      </div>
     </>
   );
 }

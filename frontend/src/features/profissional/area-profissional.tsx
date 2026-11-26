@@ -1,13 +1,19 @@
 "use client";
 
-import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from "react";
+import Image from "next/image";
+import Link from "next/link";
+import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import estilos from "./area-profissional.module.css";
+import entrada from "./entrada-profissional.module.css";
 import { consultarSessao, encerrarSessao, obterCsrf, type ResultadoSessao } from "./cliente-bff";
 import type { EstadoEnvio } from "./detalhe-ocorrencia";
 import { ListaOcorrencias } from "./lista-ocorrencias";
+import { SidebarProfissional } from "./sidebar-profissional";
 
 const ROTA_LOGIN = "/api/profissional/auth/login";
+
+const ID_CONTEUDO = "conteudo-profissional";
 
 type Sessao = "verificando" | "anonima" | "autenticada" | "indeterminada" | "encerrando";
 
@@ -92,7 +98,73 @@ const AVISOS = {
   },
 } satisfies Record<string, Aviso>;
 
-export function AreaProfissional() {
+const ONDAS_FOTOGRAFIA = (
+  <svg className={entrada.ondasFotografia} viewBox="0 0 904 130" preserveAspectRatio="none" focusable="false">
+    <defs>
+      <linearGradient id="entrada-onda-clara" x1="0" y1="0" x2="500" y2="0" gradientUnits="userSpaceOnUse">
+        <stop offset="0" className={entrada.ondaClaraInicio} />
+        <stop offset="1" className={entrada.ondaClaraFim} />
+      </linearGradient>
+      <linearGradient id="entrada-onda-escura" x1="0" y1="0" x2="904" y2="0" gradientUnits="userSpaceOnUse">
+        <stop offset="0" className={entrada.ondaEscuraInicio} />
+        <stop offset="0.55" className={entrada.ondaEscuraMeio} />
+        <stop offset="1" className={entrada.ondaEscuraFim} />
+      </linearGradient>
+    </defs>
+    <path
+      d="M0 11C16.7 11.5 66.7 9.2 100 14C133.3 18.8 166.7 29.3 200 40C233.3 50.7 266.7 66.2 300 78C333.3 89.8 366.7 102.7 400 111C433.3 119.3 483.3 125.2 500 128V130H0z"
+      fill="url(#entrada-onda-clara)"
+    />
+    <path
+      d="M0 62C25 62.3 108.3 61 150 64C191.7 67 216.7 73 250 80C283.3 87 316.7 99.5 350 106C383.3 112.5 415 115.7 450 119C485 122.3 521.7 126.7 560 126C598.3 125.3 640 121.7 680 115C720 108.3 762.7 95.5 800 86C837.3 76.5 886.7 62.7 904 58V130H0z"
+      fill="url(#entrada-onda-escura)"
+    />
+  </svg>
+);
+
+const ONDA_MARCA = (
+  <svg className={entrada.ondaMarca} viewBox="0 0 266 114" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="entrada-onda-marca" x1="10" y1="0" x2="266" y2="0" gradientUnits="userSpaceOnUse">
+        <stop offset="0" className={entrada.ondaMarcaClaraInicio} />
+        <stop offset="1" className={entrada.ondaMarcaClaraFim} />
+      </linearGradient>
+    </defs>
+    <path
+      d="M10 112C21.7 109.2 55 103.3 80 95C105 86.7 136.7 72.8 160 62C183.3 51.2 202.3 38.7 220 30C237.7 21.3 258.3 13.3 266 10V103C258 106 245 110 225 111.5C180 113.5 90 113.5 10 112z"
+      fill="url(#entrada-onda-marca)"
+    />
+    <path
+      className={entrada.ondaMarcaEscura}
+      d="M70 113C81.7 109.7 118.3 100.5 140 93C161.7 85.5 179 74.7 200 68C221 61.3 255 55.5 266 53V103C258 106 245 110 225 111.5C190 113 130 113.5 70 113z"
+    />
+  </svg>
+);
+
+const PICTOGRAMA_ACESSO = (
+  <svg className={entrada.pictograma} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="M14 4h4.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14M4 12h11M11 8l4 4-4 4" />
+  </svg>
+);
+
+const PICTOGRAMA_PROVEDOR = (
+  <svg className={entrada.pictogramaExplicacao} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="M12 3 5 6v5.5c0 4.3 2.9 7.8 7 9.5 4.1-1.7 7-5.2 7-9.5V6z" />
+    <path d="m9 12 2 2 4-4" />
+  </svg>
+);
+
+const PICTOGRAMA_RETORNO = (
+  <svg className={entrada.pictograma} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="M3.5 11.5 12 4l8.5 7.5M6 9.8V20h4.5v-5.5h3V20H18V9.8" />
+  </svg>
+);
+
+type Props = {
+  readonly apresentacao?: ReactNode;
+};
+
+export function AreaProfissional({ apresentacao }: Props) {
   const idTitulo = useId();
   const [sessao, setSessao] = useState<Sessao>("verificando");
   const [geracao, setGeracao] = useState(0);
@@ -417,89 +489,153 @@ export function AreaProfissional() {
   const entrando = operacao === "login" || operacao === "redirecionando";
   const saindo = operacao === "logout";
 
-  return (
-    <div ref={areaRef} className={estilos.area}>
-      <div role="status" aria-live="polite" aria-atomic="true" className={estilos.regiaoAviso} data-testid="aviso-sessao">
-        {aviso !== null ? (
-          <p className={`${estilos.mensagem} ${estilos[aviso.tipo]}`}>
-            <strong>{ROTULOS[aviso.tipo]}</strong> {aviso.texto}
-          </p>
-        ) : null}
-      </div>
+  const portal = sessao === "autenticada";
 
-      {sessao === "verificando" ? (
-        <section className={estilos.secao} aria-labelledby={idTitulo} aria-busy="true">
-          <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-            Verificando a sessão
-          </h2>
-          <p>Consultando se há uma sessão profissional ativa neste navegador…</p>
-        </section>
-      ) : sessao === "anonima" ? (
-        <section className={estilos.secao} aria-labelledby={idTitulo}>
-          <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-            Entrar na área profissional
-          </h2>
-          <p>
-            A autenticação é feita pelo provedor de identidade configurado. Você será redirecionado a ele e retornará a
-            esta página.
-          </p>
-          <form ref={formularioRef} action={ROTA_LOGIN} method="post" onSubmit={aoEntrar} aria-busy={entrando}>
-            <input ref={campoCsrfRef} type="hidden" name="csrfToken" defaultValue="" />
-            <button type="submit" className={estilos.botao} aria-disabled={entrando}>
-              {operacao === "redirecionando" ? "Redirecionando…" : entrando ? "Preparando o acesso…" : "Entrar"}
-            </button>
-          </form>
-        </section>
-      ) : sessao === "indeterminada" ? (
-        <section className={estilos.secao} aria-labelledby={idTitulo}>
-          <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-            Estado da sessão indeterminado
-          </h2>
-          <p>
-            Não foi possível confirmar se há uma sessão profissional ativa. Isso não indica, por si só, que a sessão
-            tenha sido encerrada.
-          </p>
-          <button type="button" className={estilos.botao} onClick={aoVerificarNovamente}>
-            Verificar novamente
-          </button>
-        </section>
-      ) : sessao === "encerrando" ? (
-        <section className={estilos.secao} aria-labelledby={idTitulo} aria-busy="true">
-          <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-            Encerrando a sessão
-          </h2>
-          <p>Aguardando a confirmação do servidor…</p>
-        </section>
+  const fotografiaVisivel = sessao === "anonima" || sessao === "indeterminada";
+
+  return (
+    <div ref={areaRef} className={portal ? estilos.portal : entrada.entrada}>
+      {portal ? (
+        <SidebarProfissional
+          ref={secaoSessaoRef}
+          idConteudo={ID_CONTEUDO}
+          idTituloSessao={idTitulo}
+          saindo={saindo}
+          aoSair={() => void aoSair()}
+        />
       ) : (
         <>
-          <section ref={secaoSessaoRef} className={`${estilos.secao} ${estilos.sessaoAtiva}`} aria-labelledby={idTitulo}>
-            <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
-              Sessão profissional ativa
-            </h2>
-            <p>O encerramento vale somente para este navegador.</p>
-            <button
-              type="button"
-              className={estilos.botaoSecundario}
-              onClick={() => void aoSair()}
-              aria-disabled={saindo}
-            >
-              {saindo ? "Saindo…" : "Sair"}
-            </button>
-          </section>
-          {geracaoSuspensa === geracao ? (
-            <p className={estilos.mensagem} role="status" aria-busy="true">
-              Confirmando a sessão antes de apresentar as ocorrências…
-            </p>
-          ) : (
-            <ListaOcorrencias
-              key={geracao}
-              geracao={geracao}
-              aoSessaoAusente={aoSessaoAusenteNaLista}
-              aoEstadoDoEnvio={aoEstadoDoEnvioNaLista}
-            />
-          )}
+          <div className={entrada.fotografia} aria-hidden="true">
+            {fotografiaVisivel ? (
+              <div className={entrada.quadroFotografia}>
+                <Image
+                  className={entrada.imagem}
+                  src="/ambulancia-entrada-profissional.webp"
+                  alt=""
+                  fill
+                  sizes="(max-width: 899px) 100vw, 58vw"
+                  loading="eager"
+                />
+              </div>
+            ) : null}
+            {ONDAS_FOTOGRAFIA}
+          </div>
+          <header className={entrada.cabecalho}>
+            <div className={entrada.marca}>
+              <Image className={entrada.marcaIcone} src="/icons/icon-192.png" alt="" width={192} height={192} />
+              <p className={entrada.marcaTexto}>
+                <span className={entrada.marcaNome}>
+                  Apoio <span className={entrada.marcaDestaque}>Pré-Hospitalar</span>
+                </span>
+                <span className={entrada.marcaSubtitulo}>Portal da Central</span>
+              </p>
+            </div>
+            {ONDA_MARCA}
+          </header>
         </>
       )}
+      <main id={ID_CONTEUDO} className={portal ? estilos.principal : entrada.principal}>
+        {portal ? null : (
+          <div className={entrada.titulo}>
+            <h1 ref={sessao === "anonima" ? tituloRef : undefined} tabIndex={-1}>
+              Acesso profissional
+            </h1>
+            <p className={entrada.orientacao}>Acesse o portal da central de regulação.</p>
+          </div>
+        )}
+        <div className={portal ? estilos.conteudoPortal : entrada.cartao}>
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className={portal ? estilos.regiaoAviso : `${estilos.regiaoAviso} ${entrada.avisos}`}
+            data-testid="aviso-sessao"
+          >
+            {aviso !== null ? (
+              <p className={`${estilos.mensagem} ${estilos[aviso.tipo]}`}>
+                <strong>{ROTULOS[aviso.tipo]}</strong> {aviso.texto}
+              </p>
+            ) : null}
+          </div>
+
+          {sessao === "verificando" ? (
+            <section className={entrada.estado} aria-labelledby={idTitulo} aria-busy="true">
+              <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
+                <span className={entrada.indicador} aria-hidden="true" />
+                Verificando a sessão
+              </h2>
+              <p>Consultando se há uma sessão profissional ativa neste navegador…</p>
+            </section>
+          ) : sessao === "anonima" ? (
+            <div className={entrada.acesso}>
+              <p className={entrada.explicacao}>
+                {PICTOGRAMA_PROVEDOR}
+                Você será redirecionado ao provedor de identidade para autenticação.
+              </p>
+              <form ref={formularioRef} action={ROTA_LOGIN} method="post" onSubmit={aoEntrar} aria-busy={entrando}>
+                <input ref={campoCsrfRef} type="hidden" name="csrfToken" defaultValue="" />
+                <button type="submit" className={entrada.botaoPrimario} aria-disabled={entrando}>
+                  {PICTOGRAMA_ACESSO}
+                  {operacao === "redirecionando" ? "Redirecionando…" : entrando ? "Preparando o acesso…" : "Acessar o sistema"}
+                </button>
+              </form>
+            </div>
+          ) : sessao === "indeterminada" ? (
+            <section className={entrada.estado} aria-labelledby={idTitulo}>
+              <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
+                Estado da sessão indeterminado
+              </h2>
+              <p>
+                Não foi possível confirmar se há uma sessão profissional ativa. Isso não indica, por si só, que a sessão
+                tenha sido encerrada.
+              </p>
+              <button type="button" className={entrada.botaoPrimario} onClick={aoVerificarNovamente}>
+                Verificar novamente
+              </button>
+            </section>
+          ) : sessao === "encerrando" ? (
+            <section className={entrada.estado} aria-labelledby={idTitulo} aria-busy="true">
+              <h2 id={idTitulo} ref={tituloRef} tabIndex={-1}>
+                <span className={entrada.indicador} aria-hidden="true" />
+                Encerrando a sessão
+              </h2>
+              <p>Aguardando a confirmação do servidor…</p>
+            </section>
+          ) : (
+            <>
+              <div className={estilos.tituloCentral}>
+                <h1 ref={tituloRef} tabIndex={-1}>
+                  Central de Regulação
+                </h1>
+                <p className={estilos.notaAcademica}>
+                  Protótipo acadêmico · somente dados sintéticos · sem uso em atendimento real
+                </p>
+              </div>
+              {geracaoSuspensa === geracao ? (
+                <p className={`${estilos.mensagem} ${estilos.confirmandoSessao}`} role="status" aria-busy="true">
+                  Confirmando a sessão antes de apresentar as ocorrências…
+                </p>
+              ) : (
+                <ListaOcorrencias
+                  key={geracao}
+                  geracao={geracao}
+                  aoSessaoAusente={aoSessaoAusenteNaLista}
+                  aoEstadoDoEnvio={aoEstadoDoEnvioNaLista}
+                />
+              )}
+            </>
+          )}
+          {portal ? null : (
+            <nav aria-label="Área pública" className={entrada.retorno}>
+              <Link href="/" className={entrada.botaoRetorno}>
+                {PICTOGRAMA_RETORNO}
+                Voltar à área pública
+              </Link>
+            </nav>
+          )}
+        </div>
+        {portal ? null : apresentacao}
+      </main>
     </div>
   );
 }

@@ -18,15 +18,22 @@ afterEach(() => {
 });
 
 describe("página /profissional", () => {
-  it("apresenta a área profissional com um único main, título de nível 1 e aviso de protótipo acadêmico", () => {
+  it("apresenta a entrada com um único main, um único título de nível 1, identidade institucional e aviso acadêmico", () => {
     render(<PaginaProfissional />);
 
     expect(screen.getAllByRole("main")).toHaveLength(1);
-    expect(screen.getByRole("heading", { level: 1, name: "Área profissional" })).toBeTruthy();
+    expect(screen.getAllByRole("heading", { level: 1 }).map((titulo) => titulo.textContent)).toEqual(["Acesso profissional"]);
+    expect(screen.getByText("Acesse o portal da central de regulação.")).toBeTruthy();
+    const marca = screen.getByRole("banner");
+    expect(marca.textContent).toMatch(/Apoio Pré-Hospitalar/);
+    expect(marca.textContent).toMatch(/Portal da Central/);
     const aviso = screen.getByRole("note");
     expect(aviso.textContent).toMatch(/protótipo acadêmico/i);
     expect(aviso.textContent).toMatch(/sem integração operacional com o SAMU/i);
+    expect(aviso.textContent).toMatch(/sem homologação com o provedor de identidade institucional/i);
     expect(aviso.textContent).toMatch(/dados sintéticos/i);
+    expect(aviso.textContent).toMatch(/não utilize esta área em atendimentos reais/i);
+    expect(screen.getByText("Uso restrito a profissionais autorizados.")).toBeTruthy();
     expect(metadata.title).toBe("Área profissional");
   });
 
@@ -34,8 +41,16 @@ describe("página /profissional", () => {
     render(<PaginaProfissional />);
 
     const navegacao = screen.getByRole("navigation", { name: "Área pública" });
-    const link = within(navegacao).getByRole("link", { name: /registro público de ocorrências/i });
+    const link = within(navegacao).getByRole("link", { name: "Voltar à área pública" });
     expect(link.getAttribute("href")).toBe("/");
+  });
+
+  it("não apresenta formulário nem carrega a fotografia enquanto verifica a sessão", () => {
+    render(<PaginaProfissional />);
+
+    expect(document.querySelector("form")).toBeNull();
+    expect(document.querySelector('img[src*="ambulancia-entrada-profissional"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Acessar o sistema" })).toBeNull();
   });
 
   it("verifica a sessão ao entrar, anunciando o carregamento", () => {

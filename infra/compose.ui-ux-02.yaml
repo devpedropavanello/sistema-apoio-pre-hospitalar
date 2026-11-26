@@ -1,0 +1,22 @@
+# Overlay da UI-UX-02: acrescenta ao Keycloak do Compose INT-01 somente a
+# montagem, em modo somente leitura, do tema profissional de login.
+#
+# Use sempre DEPOIS de infra/compose.int01.yaml, com o mesmo --env-file e com
+# -p igual a INT01_PROJETO:
+#
+#   docker compose --env-file <arquivo-env> -p <INT01_PROJETO> \
+#     -f infra/compose.int01.yaml -f infra/compose.ui-ux-02.yaml up -d --pull never keycloak
+#
+# O caminho relativo é resolvido a partir do diretório do primeiro arquivo
+# (infra/). O tema só é aplicado ao realm quando selecionado explicitamente
+# (Realm Settings → Themes → Login theme); este overlay não altera o realm.
+
+services:
+  keycloak:
+    volumes:
+      - type: bind
+        source: ./keycloak/themes/apoio-profissional
+        target: /opt/keycloak/themes/apoio-profissional
+        read_only: true
+        bind:
+          create_host_path: false

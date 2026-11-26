@@ -8,6 +8,7 @@ type Props = Parameters<typeof AvaliarOcorrenciaForm>[0];
 
 function propsPadrao(extras: Partial<Props> = {}): Props {
   return {
+    idOcorrencia: "8ac13e3e-7f9a-4d1e-8c2a-90f2b6e4c0d1",
     fase: "livre",
     bloqueada: false,
     incertezaAnterior: false,
@@ -17,7 +18,7 @@ function propsPadrao(extras: Partial<Props> = {}): Props {
 }
 
 function campo(): HTMLTextAreaElement {
-  return screen.getByLabelText("Observações da avaliação") as HTMLTextAreaElement;
+  return screen.getByLabelText("Observações") as HTMLTextAreaElement;
 }
 
 afterEach(() => {

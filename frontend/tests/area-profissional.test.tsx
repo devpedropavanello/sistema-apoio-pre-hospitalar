@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AreaProfissional } from "../src/features/profissional/area-profissional";
+import { abreviacaoVisivel, nomeDoCartao } from "./helpers/cartao-ocorrencia";
 
 const SESSAO = "GET /api/profissional/auth/sessao";
 const CSRF = "GET /api/profissional/auth/csrf";
@@ -82,6 +83,10 @@ function titulo(nome: string): HTMLElement {
   return screen.getByRole("heading", { level: 2, name: nome });
 }
 
+function listaDeOcorrencias(): HTMLElement {
+  return screen.getByRole("list", { name: /^Ocorrências da página/ });
+}
+
 function avisoDaSessao(): HTMLElement {
   return screen.getByTestId("aviso-sessao");
 }
@@ -91,7 +96,7 @@ async function renderizarAutenticado(primeira: Entrega = pagina(0, [ITEM_A], 1))
   programar(CSRF, csrf());
   programar(ocorrencias(0), primeira);
   const resultado = render(<AreaProfissional />);
-  await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+  await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
   await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
   return resultado;
 }
@@ -99,7 +104,7 @@ async function renderizarAutenticado(primeira: Entrega = pagina(0, [ITEM_A], 1))
 async function renderizarAnonimo() {
   programar(SESSAO, sessaoAusente());
   const resultado = render(<AreaProfissional />);
-  await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+  await screen.findByRole("button", { name: "Acessar o sistema" });
   return resultado;
 }
 
@@ -154,13 +159,13 @@ describe("estado da sessão na entrada", () => {
     expect(secao?.getAttribute("aria-busy")).toBe("true");
 
     await resolver(pendente, sessaoAusente());
-    expect(titulo("Entrar na área profissional")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
   });
 
   it("sem sessão (401) apresenta o acesso por formulário nativo, sem token no documento", async () => {
     await renderizarAnonimo();
 
-    const formulario = screen.getByRole("button", { name: "Entrar" }).closest("form");
+    const formulario = screen.getByRole("button", { name: "Acessar o sistema" }).closest("form");
     expect(formulario?.getAttribute("action")).toBe("/api/profissional/auth/login");
     expect(formulario?.getAttribute("method")).toBe("post");
     expect(formulario?.enctype).toBe("application/x-www-form-urlencoded");
@@ -174,7 +179,7 @@ describe("estado da sessão na entrada", () => {
     await renderizarAutenticado();
 
     expect(titulo("Sessão profissional ativa")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Sair" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Encerrar sessão" })).toBeTruthy();
     expect(quantas(ocorrencias(0))).toBe(1);
   });
 
@@ -189,7 +194,7 @@ describe("estado da sessão na entrada", () => {
 
     expect(await screen.findByRole("heading", { level: 2, name: "Estado da sessão indeterminado" })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/sessão encerrada/i);
-    expect(screen.queryByRole("button", { name: "Entrar" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Acessar o sistema" })).toBeNull();
 
     programar(SESSAO, sessaoAtiva());
     programar(CSRF, csrf());
@@ -200,13 +205,107 @@ describe("estado da sessão na entrada", () => {
   });
 });
 
+function fotografia(): HTMLImageElement | null {
+  return document.querySelector<HTMLImageElement>('img[src*="ambulancia-entrada-profissional"]');
+}
+
+function titulosDeNivel1(): (string | null)[] {
+  return screen.getAllByRole("heading", { level: 1 }).map((titulo) => titulo.textContent);
+}
+
+describe("entrada profissional", () => {
+  it("durante a verificação apresenta o título de acesso e o carregamento, sem formulário nem fotografia", () => {
+    adiar(SESSAO);
+    render(<AreaProfissional />);
+
+    expect(titulosDeNivel1()).toEqual(["Acesso profissional"]);
+    expect(titulo("Verificando a sessão").closest("section")?.getAttribute("aria-busy")).toBe("true");
+    expect(document.querySelector("form")).toBeNull();
+    expect(fotografia()).toBeNull();
+  });
+
+  it("sem sessão apresenta um único formulário nativo, sem campos de credenciais, e a fotografia decorativa", async () => {
+    await renderizarAnonimo();
+
+    expect(titulosDeNivel1()).toEqual(["Acesso profissional"]);
+    expect(screen.getByText("Você será redirecionado ao provedor de identidade para autenticação.")).toBeTruthy();
+    const formularios = document.querySelectorAll("form");
+    expect(formularios).toHaveLength(1);
+    const campos = [...(formularios[0]?.querySelectorAll("input, select, textarea") ?? [])];
+    expect(campos.map((campo) => [campo.getAttribute("type"), campo.getAttribute("name")])).toEqual([["hidden", "csrfToken"]]);
+    expect(document.querySelector('input[type="password"], input[type="email"], input[autocomplete]')).toBeNull();
+    expect(screen.queryAllByRole("textbox")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Acessar o sistema" }).getAttribute("type")).toBe("submit");
+    expect(fotografia()?.getAttribute("alt")).toBe("");
+  });
+
+  it.each([
+    ["Enter", "{Enter}"],
+    ["Espaço", " "],
+  ])("aciona o acesso pelo teclado (%s) com uma única submissão nativa", async (_tecla, sequencia) => {
+    await renderizarAnonimo();
+    programar(CSRF, csrf());
+    programar(SESSAO, sessaoAusente());
+
+    screen.getByRole("button", { name: "Acessar o sistema" }).focus();
+    await userEvent.keyboard(sequencia);
+
+    await waitFor(() => expect(submissoes).toHaveLength(1));
+    expect(camposSubmetidos).toEqual([[["csrfToken", TOKEN_CSRF]]]);
+  });
+
+  it("estado indeterminado mantém o título de acesso, sem formulário, e oferece nova verificação", async () => {
+    programar(SESSAO, erro(503, "PROVEDOR_INDISPONIVEL"));
+    render(<AreaProfissional />);
+
+    await screen.findByRole("heading", { level: 2, name: "Estado da sessão indeterminado" });
+    expect(titulosDeNivel1()).toEqual(["Acesso profissional"]);
+    expect(document.querySelector("form")).toBeNull();
+    expect(screen.getByRole("button", { name: "Verificar novamente" })).toBeTruthy();
+  });
+
+  it("o encerramento oculta o portal sem carregar a fotografia e devolve o foco ao título de acesso", async () => {
+    await renderizarAutenticado();
+    const tokenPendente = adiar(CSRF);
+
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
+
+    expect(titulosDeNivel1()).toEqual(["Acesso profissional"]);
+    expect(titulo("Encerrando a sessão")).toBeTruthy();
+    expect(fotografia()).toBeNull();
+    expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
+
+    programar(LOGOUT, new Response(null, { status: 204 }));
+    await resolver(tokenPendente, csrf());
+
+    await screen.findByRole("button", { name: "Acessar o sistema" });
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "Acesso profissional" }));
+  });
+
+  it("a mudança de largura preserva a instância do formulário e não inicia chamadas às APIs profissionais", async () => {
+    await renderizarAnonimo();
+    const formulario = document.querySelector("form");
+    const chamadasAntes = chamadas.length;
+
+    act(() => {
+      window.innerWidth = 320;
+      window.dispatchEvent(new Event("resize"));
+      window.innerWidth = 1586;
+      window.dispatchEvent(new Event("resize"));
+    });
+
+    expect(document.querySelector("form")).toBe(formulario);
+    expect(chamadas).toHaveLength(chamadasAntes);
+  });
+});
+
 describe("login por navegação nativa", () => {
   it("obtém o CSRF, confirma a ausência de sessão e submete o formulário nativo uma única vez", async () => {
     await renderizarAnonimo();
     programar(CSRF, csrf());
     programar(SESSAO, sessaoAusente());
 
-    await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Acessar o sistema" }));
 
     await waitFor(() => expect(submissoes).toHaveLength(1));
     const formulario = submissoes[0];
@@ -224,7 +323,7 @@ describe("login por navegação nativa", () => {
     programar(SESSAO, sessaoAusente());
     const usuario = userEvent.setup();
 
-    await usuario.click(screen.getByRole("button", { name: "Entrar" }));
+    await usuario.click(screen.getByRole("button", { name: "Acessar o sistema" }));
     await usuario.click(screen.getByRole("button", { name: "Preparando o acesso…" }));
     fireEvent.submit(screen.getByRole("button", { name: "Preparando o acesso…" }).closest("form") as HTMLFormElement);
     await resolver(pendente, csrf());
@@ -240,7 +339,7 @@ describe("login por navegação nativa", () => {
     programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
-    await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Acessar o sistema" }));
 
     expect(await screen.findByRole("heading", { level: 2, name: "Sessão profissional ativa" })).toBeTruthy();
     expect(avisoDaSessao().textContent).toMatch(/já existe uma sessão profissional ativa/i);
@@ -255,11 +354,11 @@ describe("login por navegação nativa", () => {
     await renderizarAnonimo();
     programar(CSRF, entrega());
 
-    await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Acessar o sistema" }));
 
     await waitFor(() => expect(avisoDaSessao().textContent).toMatch(mensagem));
     expect(submissoes).toHaveLength(0);
-    expect(screen.getByRole("button", { name: "Entrar" }).getAttribute("aria-disabled")).toBe("false");
+    expect(screen.getByRole("button", { name: "Acessar o sistema" }).getAttribute("aria-disabled")).toBe("false");
   });
 
   it("não submete quando a sessão fica indeterminada antes do login", async () => {
@@ -267,7 +366,7 @@ describe("login por navegação nativa", () => {
     programar(CSRF, csrf());
     programar(SESSAO, erro(503, "PROVEDOR_INDISPONIVEL"));
 
-    await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Acessar o sistema" }));
 
     await waitFor(() => expect(avisoDaSessao().textContent).toMatch(/não foi possível confirmar o estado da sessão/i));
     expect(submissoes).toHaveLength(0);
@@ -277,7 +376,7 @@ describe("login por navegação nativa", () => {
     const { unmount } = await renderizarAnonimo();
     const pendente = adiar(CSRF);
 
-    await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Acessar o sistema" }));
     unmount();
     await act(async () => {
       pendente.resolver(csrf());
@@ -289,32 +388,37 @@ describe("login por navegação nativa", () => {
 });
 
 describe("listagem de ocorrências", () => {
-  it("exibe os estados RECEBIDA e AVALIADA na tabela existente", async () => {
+  it("exibe os estados RECEBIDA e AVALIADA como texto nos cards da listagem", async () => {
     await renderizarAutenticado(pagina(0, [{ ...ITEM_B, status: "AVALIADA" }, ITEM_A], 2));
 
-    const linhas = within(screen.getByRole("table")).getAllByRole("row").slice(1);
-    expect(within(linhas[0] as HTMLElement).getByText("AVALIADA")).toBeTruthy();
-    expect(within(linhas[1] as HTMLElement).getByText("RECEBIDA")).toBeTruthy();
+    const cartoes = within(listaDeOcorrencias()).getAllByRole("listitem");
+    expect(within(cartoes[0] as HTMLElement).getByText("Avaliada")).toBeTruthy();
+    expect(within(cartoes[1] as HTMLElement).getByText("Recebida")).toBeTruthy();
   });
 
-  it("apresenta tabela semântica somente com id, status, data em horário de Brasília e ação de detalhe, preservando a ordem recebida", async () => {
+  it("apresenta lista semântica de cards somente com id, status, data em horário de Brasília e ação de detalhe, preservando a ordem recebida", async () => {
     await renderizarAutenticado(
       pagina(0, [{ ...ITEM_B, descricao: "texto clínico sintético", telefoneContato: "+5500000000000" }, ITEM_A], 2),
     );
 
-    const tabela = screen.getByRole("table");
-    expect(within(tabela).getByText(/página 1 de 1/i, { selector: "caption" })).toBeTruthy();
-    expect(within(tabela).getAllByRole("columnheader").map((celula) => celula.textContent)).toEqual([
-      "Identificador",
-      "Status",
-      "Registrada em (horário de Brasília)",
-      "Detalhe",
+    const lista = listaDeOcorrencias();
+    expect(lista.getAttribute("aria-label")).toBe("Ocorrências da página 1 de 1");
+    const cartoes = within(lista).getAllByRole("listitem");
+    expect(cartoes.map((cartao) => within(cartao).getAllByRole("button").map((botao) => botao.getAttribute("aria-current")))).toEqual([
+      [null],
+      [null],
     ]);
-    const linhas = within(tabela).getAllByRole("row").slice(1);
-    expect(linhas.map((linha) => within(linha).getAllByRole("cell").length)).toEqual([4, 4]);
-    expect(linhas.map((linha) => within(linha).getAllByRole("cell")[0]?.textContent)).toEqual([ID_B, ID_A]);
-    expect(within(linhas[1] as HTMLElement).getByText("RECEBIDA")).toBeTruthy();
-    const instante = linhas[1]?.querySelector("time");
+    expect(cartoes.map((cartao) => within(cartao).getByRole("button").textContent)).toEqual([
+      nomeDoCartao(ID_B),
+      nomeDoCartao(ID_A),
+    ]);
+    expect(within(lista).getAllByRole("button").map((botao) => botao.getAttribute("aria-label"))).toEqual([null, null]);
+    expect(screen.getByRole("button", { name: nomeDoCartao(ID_B) })).toBeTruthy();
+    expect(within(cartoes[1] as HTMLElement).getByText(ID_A)).toBeTruthy();
+    expect(within(cartoes[1] as HTMLElement).getByText("Recebida")).toBeTruthy();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    const instante = cartoes[1]?.querySelector("time");
     expect(instante?.getAttribute("datetime")).toBe("2026-10-20T15:00:00.123456Z");
     expect(instante?.textContent).toBe("20/10/2026, 12:00:00 (Brasília)");
     expect(document.body.textContent).not.toContain("texto clínico sintético");
@@ -331,16 +435,16 @@ describe("listagem de ocorrências", () => {
 
     programar(ocorrencias(1), pagina(1, [ITEM_B], 45));
     await userEvent.click(proxima());
-    await screen.findByText(/página 2 de 3/i, { selector: "caption" });
+    await screen.findByRole("list", { name: /página 2 de 3/i });
 
     programar(ocorrencias(2), pagina(2, [ITEM_A], 45));
     await userEvent.click(proxima());
-    await screen.findByText(/página 3 de 3/i, { selector: "caption" });
+    await screen.findByRole("list", { name: /página 3 de 3/i });
     expect(proxima().hasAttribute("disabled")).toBe(true);
 
     programar(ocorrencias(1), pagina(1, [ITEM_B], 45));
     await userEvent.click(anterior());
-    await screen.findByText(/página 2 de 3/i, { selector: "caption" });
+    await screen.findByRole("list", { name: /página 2 de 3/i });
     expect(chamadas.filter((chamada) => chamada.chave.includes("/ocorrencias")).map((chamada) => chamada.chave)).toEqual([
       ocorrencias(0),
       ocorrencias(1),
@@ -356,7 +460,7 @@ describe("listagem de ocorrências", () => {
     await userEvent.click(screen.getByRole("button", { name: "Próxima" }));
 
     expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("true");
-    for (const nome of ["Anterior", "Próxima", "Atualizar"]) {
+    for (const nome of ["Anterior", "Próxima", "Atualizar lista"]) {
       expect(screen.getByRole("button", { name: nome }).hasAttribute("disabled")).toBe(true);
     }
     await resolver(pendente, pagina(1, [ITEM_B], 45));
@@ -369,10 +473,10 @@ describe("listagem de ocorrências", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Próxima" }));
 
-    expect(screen.getByRole("table").querySelector("caption")?.textContent).toMatch(/página 1 de 3/i);
+    expect(listaDeOcorrencias().getAttribute("aria-label")).toMatch(/página 1 de 3/i);
     expect(screen.getByText(ID_A)).toBeTruthy();
     await resolver(pendente, pagina(1, [ITEM_B], 45));
-    expect(screen.getByRole("table").querySelector("caption")?.textContent).toMatch(/página 2 de 3/i);
+    expect(listaDeOcorrencias().getAttribute("aria-label")).toMatch(/página 2 de 3/i);
     expect(screen.getByText(/45 ocorrências no total · página 2 de 3/i)).toBeTruthy();
   });
 
@@ -380,7 +484,7 @@ describe("listagem de ocorrências", () => {
     await renderizarAutenticado(pagina(0, [ITEM_A], 1));
     programar(ocorrencias(0), pagina(0, [ITEM_B, ITEM_A], 2));
 
-    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
 
     expect(await screen.findByText(ID_B)).toBeTruthy();
     expect(quantas(ocorrencias(0))).toBe(2);
@@ -390,7 +494,7 @@ describe("listagem de ocorrências", () => {
     await renderizarAutenticado(pagina(0, [], 0));
 
     expect(screen.getByText("Nenhuma ocorrência registrada.")).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Próxima" }).hasAttribute("disabled")).toBe(true);
   });
 
@@ -404,7 +508,7 @@ describe("listagem de ocorrências", () => {
     expect(screen.queryByText("Nenhuma ocorrência registrada.")).toBeNull();
     programar(ocorrencias(0), pagina(0, [ITEM_A], 20));
     await userEvent.click(screen.getByRole("button", { name: "Ir para a última página" }));
-    expect(await screen.findByText(/página 1 de 1/i, { selector: "caption" })).toBeTruthy();
+    expect(await screen.findByRole("list", { name: /página 1 de 1/i })).toBeTruthy();
   });
 
   it("403 informa falta de permissão e mantém a sessão", async () => {
@@ -412,8 +516,8 @@ describe("listagem de ocorrências", () => {
 
     expect(screen.getByRole("alert").textContent).toMatch(/não tem permissão para consultar ocorrências/i);
     expect(titulo("Sessão profissional ativa")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Sair" })).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByRole("button", { name: "Encerrar sessão" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
   });
 
   it("400 informa página inválida e permite voltar à primeira página", async () => {
@@ -422,7 +526,7 @@ describe("listagem de ocorrências", () => {
     expect(screen.getByRole("alert").textContent).toMatch(/página solicitada não é válida/i);
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
     await userEvent.click(screen.getByRole("button", { name: "Voltar à primeira página" }));
-    expect(await screen.findByRole("table")).toBeTruthy();
+    expect(await screen.findByRole("list", { name: /^Ocorrências da página/ })).toBeTruthy();
   });
 
   it.each([
@@ -438,26 +542,26 @@ describe("listagem de ocorrências", () => {
     expect(screen.getByRole("alert").textContent).toMatch(mensagem);
     expect(screen.getByRole("alert").textContent).not.toContain("mensagem do servidor");
     expect(screen.queryByText("Nenhuma ocorrência registrada.")).toBeNull();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
     expect(titulo("Sessão profissional ativa")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Atualizar" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: "Atualizar lista" }).hasAttribute("disabled")).toBe(false);
   });
 
   it("401 na consulta oculta os dados e apresenta a área não autenticada", async () => {
     await renderizarAutenticado(pagina(0, [ITEM_A], 1));
     programar(ocorrencias(0), sessaoAusente());
 
-    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(await screen.findByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
     expect(avisoDaSessao().textContent).toMatch(/não está mais ativa/i);
   });
 
   it.each([
-    ["sessão presente", () => sessaoAtiva(), /sessão continua ativa/i, "Sessão profissional ativa"],
-    ["sessão ausente", () => sessaoAusente(), /não está mais ativa/i, "Entrar na área profissional"],
-    ["sessão indeterminada", () => new TypeError("Failed to fetch"), /não foi possível confirmar a sessão/i, "Sessão profissional ativa"],
+    ["sessão presente", () => sessaoAtiva(), /sessão continua ativa/i, () => titulo("Sessão profissional ativa")],
+    ["sessão ausente", () => sessaoAusente(), /não está mais ativa/i, () => screen.getByRole("button", { name: "Acessar o sistema" })],
+    ["sessão indeterminada", () => new TypeError("Failed to fetch"), /não foi possível confirmar a sessão/i, () => titulo("Sessão profissional ativa")],
   ])("503 PROVEDOR_INDISPONIVEL consulta a sessão uma única vez: %s", async (_caso, entrega, mensagem, estado) => {
     programar(SESSAO, sessaoAtiva());
     programar(CSRF, csrf());
@@ -466,8 +570,101 @@ describe("listagem de ocorrências", () => {
     render(<AreaProfissional />);
 
     expect(await screen.findByText(mensagem)).toBeTruthy();
-    expect(titulo(estado)).toBeTruthy();
+    expect(estado()).toBeTruthy();
     expect(quantas(SESSAO)).toBe(2);
+  });
+});
+
+describe("portal autenticado da central", () => {
+  it("apresenta um único main, um único h1, navegação profissional única e uma única ação de atualização", async () => {
+    await renderizarAutenticado(pagina(0, [ITEM_B, ITEM_A], 2));
+
+    expect(screen.getAllByRole("main")).toHaveLength(1);
+    expect(screen.getAllByRole("heading", { level: 1 }).map((titulo) => titulo.textContent)).toEqual(["Central de Regulação"]);
+    const navegacao = screen.getByRole("navigation", { name: "Navegação profissional" });
+    expect(screen.getAllByRole("navigation", { name: "Navegação profissional" })).toHaveLength(1);
+    expect(screen.queryByRole("navigation", { name: "Área pública" })).toBeNull();
+    const atual = within(navegacao).getByRole("link", { name: "Ocorrências" });
+    expect(atual.getAttribute("aria-current")).toBe("page");
+    expect(within(navegacao).getByRole("link", { name: "Área pública" }).getAttribute("href")).toBe("/");
+    expect(within(navegacao).getAllByRole("link")).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: /atualizar/i }).map((botao) => botao.textContent)).toEqual(["Atualizar lista"]);
+    expect(screen.getByText("2 ocorrências")).toBeTruthy();
+  });
+
+  it("não apresenta identidade profissional, busca, filtros nem ações fictícias do mockup", async () => {
+    await renderizarAutenticado(pagina(0, [ITEM_B, ITEM_A], 2));
+
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByRole("button", { name: /salvar/i })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Regulador\b|Situação da revisão|Aguardando confirmação|#AH-|Tipo:/);
+    expect(screen.getByRole("heading", { level: 2, name: "Sessão profissional ativa" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Encerrar sessão" })).toBeTruthy();
+  });
+
+  it("mantém o mesmo main e a mesma região de avisos ao trocar entre o portal e a entrada", async () => {
+    await renderizarAutenticado();
+    const principal = screen.getByRole("main");
+    const regiao = avisoDaSessao();
+
+    await sairComSucesso();
+
+    expect(screen.getByRole("main")).toBe(principal);
+    expect(avisoDaSessao()).toBe(regiao);
+    expect(regiao.textContent).toMatch(/sessão encerrada neste navegador/i);
+    expect(screen.queryByRole("navigation", { name: "Navegação profissional" })).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Área pública" })).toBeTruthy();
+  });
+
+  it("monta os cards apenas com a coleção, sem consultar o detalhe de cada ocorrência", async () => {
+    await renderizarAutenticado(pagina(0, [ITEM_B, ITEM_A], 2));
+
+    expect(within(listaDeOcorrencias()).getAllByRole("listitem")).toHaveLength(2);
+    expect(chamadas.filter((chamada) => chamada.chave.includes("/ocorrencias/"))).toEqual([]);
+    expect(quantas(ocorrencias(0))).toBe(1);
+  });
+
+  it("identifica a seleção pelo nome acessível e por aria-current, sem controles interativos aninhados", async () => {
+    await renderizarAutenticado(pagina(0, [ITEM_B, ITEM_A], 2));
+    adiar(`GET /api/profissional/ocorrencias/${ID_A}`);
+
+    await userEvent.click(screen.getByRole("button", { name: nomeDoCartao(ID_A) }));
+
+    const selecionado = screen.getByRole("button", { name: nomeDoCartao(ID_A, true) });
+    expect(selecionado.getAttribute("aria-current")).toBe("true");
+    expect(screen.getByRole("button", { name: nomeDoCartao(ID_B) }).hasAttribute("aria-current")).toBe(false);
+    for (const cartao of within(listaDeOcorrencias()).getAllByRole("listitem")) {
+      expect(cartao.querySelectorAll("button, a, input, textarea, select")).toHaveLength(1);
+    }
+  });
+
+  it("inicia o nome acessível pela abreviação visível e mantém distinguíveis UUIDs com a mesma abreviação", async () => {
+    const ID_COLIDENTE = `${ID_A.slice(0, 8)}-0000-4000-8000-00000000${ID_A.slice(-4)}`;
+    await renderizarAutenticado(pagina(0, [ITEM_A, { ...ITEM_A, id: ID_COLIDENTE }], 2));
+    adiar(`GET /api/profissional/ocorrencias/${ID_A}`);
+    adiar(`GET /api/profissional/ocorrencias/${ID_COLIDENTE}`);
+
+    const [primeiro, segundo] = within(listaDeOcorrencias()).getAllByRole("button");
+    expect(abreviacaoVisivel(ID_COLIDENTE)).toBe(abreviacaoVisivel(ID_A));
+    for (const botao of [primeiro, segundo] as HTMLElement[]) {
+      expect(botao.querySelector('[aria-hidden="true"]')).toBeNull();
+      expect(botao.textContent?.startsWith(`${abreviacaoVisivel(ID_A)} `)).toBe(true);
+    }
+    expect(screen.getByRole("button", { name: nomeDoCartao(ID_A) })).toBe(primeiro);
+    expect(screen.getByRole("button", { name: nomeDoCartao(ID_COLIDENTE) })).toBe(segundo);
+
+    (segundo as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: nomeDoCartao(ID_COLIDENTE, true) }).getAttribute("aria-current")).toBe("true");
+    expect(screen.getByRole("button", { name: nomeDoCartao(ID_A) }).hasAttribute("aria-current")).toBe(false);
+
+    screen.getByRole("button", { name: nomeDoCartao(ID_A) }).focus();
+    await userEvent.keyboard(" ");
+    expect(screen.getByRole("button", { name: nomeDoCartao(ID_A, true) }).getAttribute("aria-current")).toBe("true");
+    expect(screen.getByRole("button", { name: nomeDoCartao(ID_COLIDENTE) }).hasAttribute("aria-current")).toBe(false);
   });
 });
 
@@ -485,7 +682,7 @@ describe("revalidação da sessão", () => {
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
     await resolver(pendente, sessaoAtiva());
 
-    expect(await screen.findByRole("table")).toBeTruthy();
+    expect(await screen.findByRole("list", { name: /^Ocorrências da página/ })).toBeTruthy();
     expect(quantas(SESSAO)).toBe(2);
     expect(quantas(ocorrencias(0))).toBe(2);
   });
@@ -509,8 +706,8 @@ describe("revalidação da sessão", () => {
       window.dispatchEvent(new Event("focus"));
     });
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(await screen.findByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
   });
 
   it("falha de comunicação na revalidação não encerra a sessão apresentada", async () => {
@@ -527,7 +724,7 @@ describe("revalidação da sessão", () => {
     });
 
     expect(titulo("Sessão profissional ativa")).toBeTruthy();
-    expect(await screen.findByRole("table")).toBeTruthy();
+    expect(await screen.findByRole("list", { name: /^Ocorrências da página/ })).toBeTruthy();
   });
 });
 
@@ -536,14 +733,15 @@ describe("logout local", () => {
     await renderizarAutenticado();
     const tokenPendente = adiar(CSRF);
 
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
 
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
     expect(titulo("Encerrando a sessão").closest("section")?.getAttribute("aria-busy")).toBe("true");
     programar(LOGOUT, new Response(null, { status: 204 }));
     await resolver(tokenPendente, csrf());
 
-    const acesso = await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    await screen.findByRole("button", { name: "Acessar o sistema" });
+    const acesso = screen.getByRole("heading", { level: 1, name: "Acesso profissional" });
     const logout = chamadas.find((chamada) => chamada.chave === LOGOUT);
     expect(new Headers(logout?.init.headers).get("x-csrf-token")).toBe(TOKEN_CSRF);
     expect(logout?.init.body).toBeUndefined();
@@ -557,9 +755,9 @@ describe("logout local", () => {
     programar(CSRF, csrf());
     programar(LOGOUT, sessaoAusente());
 
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
     expect(avisoDaSessao().textContent).toMatch(/já não estava ativa/i);
   });
 
@@ -571,12 +769,12 @@ describe("logout local", () => {
     programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
 
-    expect(await screen.findByRole("table")).toBeTruthy();
+    expect(await screen.findByRole("list", { name: /^Ocorrências da página/ })).toBeTruthy();
     expect(avisoDaSessao().textContent).toMatch(/recusado pela validação de segurança/i);
     expect(quantas(LOGOUT)).toBe(1);
-    expect(screen.getByRole("button", { name: "Sair" }).getAttribute("aria-disabled")).toBe("false");
+    expect(screen.getByRole("button", { name: "Encerrar sessão" }).getAttribute("aria-disabled")).toBe("false");
   });
 
   it.each([
@@ -591,7 +789,7 @@ describe("logout local", () => {
     programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
 
     await waitFor(() => expect(avisoDaSessao().textContent).toMatch(/não foi possível confirmar o encerramento/i));
     expect(avisoDaSessao().textContent).not.toMatch(/sessão encerrada/i);
@@ -605,9 +803,9 @@ describe("logout local", () => {
     programar(LOGOUT, erro(500, "ERRO_INTERNO"));
     programar(SESSAO, sessaoAusente());
 
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
     expect(avisoDaSessao().textContent).toMatch(/não está mais ativa/i);
   });
 
@@ -617,11 +815,11 @@ describe("logout local", () => {
     programar(LOGOUT, new TypeError("Failed to fetch"));
     programar(SESSAO, new TypeError("Failed to fetch"));
 
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
 
     expect(await screen.findByRole("heading", { level: 2, name: "Estado da sessão indeterminado" })).toBeTruthy();
     expect(avisoDaSessao().textContent).toMatch(/não foi possível confirmar o estado da sessão/i);
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
   });
 
   it("falha ao obter o CSRF não envia o logout e reconcilia a sessão", async () => {
@@ -631,7 +829,7 @@ describe("logout local", () => {
     programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
 
     await waitFor(() => expect(avisoDaSessao().textContent).toMatch(/não foi possível confirmar o encerramento/i));
     expect(quantas(LOGOUT)).toBe(0);
@@ -641,12 +839,12 @@ describe("logout local", () => {
     await renderizarAutenticado();
     const pendente = adiar(CSRF);
     programar(LOGOUT, new Response(null, { status: 204 }));
-    const botao = screen.getByRole("button", { name: "Sair" });
+    const botao = screen.getByRole("button", { name: "Encerrar sessão" });
 
     await userEvent.dblClick(botao);
     await resolver(pendente, csrf());
 
-    await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    await screen.findByRole("button", { name: "Acessar o sistema" });
     expect(quantas(CSRF)).toBe(2);
     expect(quantas(LOGOUT)).toBe(1);
   });
@@ -655,22 +853,22 @@ describe("logout local", () => {
 async function sairComSucesso(): Promise<void> {
   programar(CSRF, csrf());
   programar(LOGOUT, new Response(null, { status: 204 }));
-  await userEvent.click(screen.getByRole("button", { name: "Sair" }));
-  await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+  await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
+  await screen.findByRole("button", { name: "Acessar o sistema" });
 }
 
 describe("respostas obsoletas", () => {
   it("200 tardio da listagem não restaura dados após o logout e o sinal da consulta é abortado", async () => {
     await renderizarAutenticado();
     const tardia = adiar(ocorrencias(0));
-    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
     const sinal = chamadas.at(-1)?.init.signal;
 
     await sairComSucesso();
     await resolver(tardia, pagina(0, [ITEM_B], 1));
 
     expect(sinal?.aborted).toBe(true);
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
     expect(screen.queryByText(ID_B)).toBeNull();
     expect(avisoDaSessao().textContent).toMatch(/sessão encerrada neste navegador/i);
   });
@@ -678,7 +876,7 @@ describe("respostas obsoletas", () => {
   it("401 tardio de uma geração anterior não encerra a sessão restabelecida", async () => {
     await renderizarAutenticado();
     const tardia = adiar(ocorrencias(0));
-    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
     await sairComSucesso();
 
     programar(SESSAO, sessaoAtiva());
@@ -687,23 +885,23 @@ describe("respostas obsoletas", () => {
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-    await screen.findByRole("table");
+    await screen.findByRole("list", { name: /^Ocorrências da página/ });
     await resolver(tardia, sessaoAusente());
 
     expect(titulo("Sessão profissional ativa")).toBeTruthy();
-    expect(screen.getByRole("table")).toBeTruthy();
+    expect(screen.getByRole("list", { name: /^Ocorrências da página/ })).toBeTruthy();
   });
 
   it("503 tardio não dispara verificação de sessão após o logout", async () => {
     await renderizarAutenticado();
     const tardia = adiar(ocorrencias(0));
-    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
     await sairComSucesso();
 
     await resolver(tardia, erro(503, "PROVEDOR_INDISPONIVEL"));
 
     expect(quantas(SESSAO)).toBe(1);
-    expect(titulo("Entrar na área profissional")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
   });
 
   it("rejeição de rede tardia não sobrescreve a consulta mais recente", async () => {
@@ -717,7 +915,7 @@ describe("respostas obsoletas", () => {
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-    await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+    await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
 
     await act(async () => {
       antiga.rejeitar(new TypeError("Failed to fetch"));
@@ -742,8 +940,8 @@ describe("respostas obsoletas", () => {
     await resolver(tardia, sessaoAtiva());
 
     expect(sinal?.aborted).toBe(true);
-    expect(titulo("Entrar na área profissional")).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
   });
 
   it("em StrictMode, as consultas descartadas pela remontagem não alteram o estado vigente", async () => {
@@ -766,7 +964,7 @@ describe("respostas obsoletas", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("true");
     await resolver(consultaVigente, pagina(0, [ITEM_A], 1));
-    expect(screen.getByRole("table")).toBeTruthy();
+    expect(screen.getByRole("list", { name: /^Ocorrências da página/ })).toBeTruthy();
   });
 
   it("desmontagem aborta as consultas pendentes e descarta seus resultados", async () => {
@@ -774,7 +972,7 @@ describe("respostas obsoletas", () => {
     programar(CSRF, csrf());
     const consulta = adiar(ocorrencias(0));
     const { unmount } = render(<AreaProfissional />);
-    await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+    await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
     await waitFor(() => expect(quantas(ocorrencias(0))).toBe(1));
     const sinal = chamadas.at(-1)?.init.signal;
 
@@ -802,7 +1000,7 @@ function montarEmStrictMode(vigente: Entrega) {
 
 async function renderizarAutenticadoEmStrictMode(vigente: Entrega = pagina(0, [ITEM_A], 1)) {
   const montagem = montarEmStrictMode(vigente);
-  await screen.findByRole("heading", { level: 2, name: "Ocorrências registradas" });
+  await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
   await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
   return montagem;
 }
@@ -819,7 +1017,7 @@ function expectarListagemVigenteIntacta(): void {
   expect(screen.getByText(ID_A)).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false");
-  expect(screen.getByRole("button", { name: "Atualizar" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "Atualizar lista" }).hasAttribute("disabled")).toBe(false);
 }
 
 describe("StrictMode e geração do ciclo de sessão", () => {
@@ -837,22 +1035,23 @@ describe("StrictMode e geração do ciclo de sessão", () => {
     expect(screen.getByText(ID_A)).toBeTruthy();
     programar(ocorrencias(0), sessaoAusente());
 
-    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
 
-    const acesso = await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    await screen.findByRole("button", { name: "Acessar o sistema" });
+    const acesso = screen.getByRole("heading", { level: 1, name: "Acesso profissional" });
     expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
     expect(screen.queryByText(ID_A)).toBeNull();
     expect(document.querySelector('[aria-busy="true"]')).toBeNull();
     expect(avisoDaSessao().textContent).toMatch(/não está mais ativa/i);
-    expect(screen.getByRole("button", { name: "Entrar" }).getAttribute("aria-disabled")).toBe("false");
+    expect(screen.getByRole("button", { name: "Acessar o sistema" }).getAttribute("aria-disabled")).toBe("false");
     expect(document.activeElement).toBe(acesso);
   });
 
   it("401 vigente da primeira página também é processado em StrictMode", async () => {
     montarEmStrictMode(sessaoAusente());
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
     expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
     expect(avisoDaSessao().textContent).toMatch(/não está mais ativa/i);
   });
@@ -875,7 +1074,7 @@ describe("StrictMode e geração do ciclo de sessão", () => {
   it("logout durante a listagem e nova sessão: o 401 tardio é descartado e o 401 vigente é processado", async () => {
     await renderizarAutenticadoEmStrictMode();
     const tardia = adiar(ocorrencias(0));
-    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
     const sinalAnterior = chamadas.at(-1)?.init.signal;
     await sairComSucesso();
     expect(sinalAnterior?.aborted).toBe(true);
@@ -891,9 +1090,9 @@ describe("StrictMode e geração do ciclo de sessão", () => {
     expect(screen.getByText(ID_B)).toBeTruthy();
 
     programar(ocorrencias(0), sessaoAusente());
-    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
     expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
     expect(screen.queryByText(ID_B)).toBeNull();
   });
@@ -916,7 +1115,7 @@ describe("StrictMode e geração do ciclo de sessão", () => {
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-    expect(titulo("Entrar na área profissional")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
     expect(quantas(SESSAO)).toBe(4);
 
     prepararNovaListagemEmStrictMode(pagina(0, [ITEM_B], 1));
@@ -928,7 +1127,7 @@ describe("StrictMode e geração do ciclo de sessão", () => {
   it("desmontagem efetiva aborta a consulta vigente e descarta o resultado tardio", async () => {
     const { unmount } = await renderizarAutenticadoEmStrictMode();
     const pendente = adiar(ocorrencias(0));
-    await userEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
     const sinal = chamadas.at(-1)?.init.signal;
 
     unmount();
@@ -947,7 +1146,7 @@ describe("StrictMode e geração do ciclo de sessão", () => {
 
     expect(screen.getByText(ID_B)).toBeTruthy();
     expect(screen.queryByText(ID_A)).toBeNull();
-    expect(screen.getByRole("table")).toBeTruthy();
+    expect(screen.getByRole("list", { name: /^Ocorrências da página/ })).toBeTruthy();
   });
 });
 
@@ -957,8 +1156,8 @@ describe("confidencialidade na interface", () => {
     programar(CSRF, csrf());
     programar(LOGOUT, new Response(null, { status: 204 }));
 
-    await userEvent.click(screen.getByRole("button", { name: "Sair" }));
-    await screen.findByRole("heading", { level: 2, name: "Entrar na área profissional" });
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
+    await screen.findByRole("button", { name: "Acessar o sistema" });
 
     expect(document.documentElement.outerHTML).not.toContain(TOKEN_CSRF);
     expect(window.localStorage.length).toBe(0);
