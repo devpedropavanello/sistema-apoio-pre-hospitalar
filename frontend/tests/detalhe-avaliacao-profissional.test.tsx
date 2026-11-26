@@ -869,6 +869,36 @@ describe("reconciliação de conflitos e resultados indeterminados", () => {
     expect(quantas(CSRF)).toBe(1);
   });
 
+  it("200 com avaliadaEm inválido é incerto: não exibe comprovante, reconcilia e preserva o rascunho sem novo POST", async () => {
+    await preparar();
+    programar(avaliacao(ID_A), json(200, { id: ID_A, status: "AVALIADA", avaliadaEm: "ontem" }));
+    programar(ocorrencias(0), pagina(0, [{ ...ITEM_A, status: "AVALIADA" }, ITEM_B], 2));
+    const consulta = adiar(detalhe(ID_A));
+
+    await confirmar();
+
+    await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Verificando a ocorrência/));
+    expect(valorDe(secaoDetalhe(), "Status")).toMatch(/Recebida/);
+    expect(screen.queryByText(/Avaliação registrada/)).toBeNull();
+    expect(screen.queryByText(/Horário inválido/)).toBeNull();
+    expect(quantas(avaliacao(ID_A))).toBe(1);
+
+    await resolver(consulta, detalheRecebida(ID_A));
+
+    await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/ainda mostra a ocorrência como RECEBIDA/i));
+    expect(screen.queryByText(/Avaliação registrada/)).toBeNull();
+    expect(screen.queryByText(/Horário inválido/)).toBeNull();
+    expect(campo().value).toBe(TEXTO);
+    expect(screen.queryByRole("button", { name: "Confirmar avaliação" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Revisar avaliação" }));
+    expect(screen.getByTestId("aviso-incerteza").textContent).toMatch(/não foi confirmado/i);
+    expect(screen.getByRole("button", { name: "Confirmar avaliação" })).toBeTruthy();
+    expect(quantas(avaliacao(ID_A))).toBe(1);
+
+    filas.delete(ocorrencias(0));
+  });
+
   it("falha na reconciliação mantém a incerteza, bloqueia nova tentativa e permite apenas nova consulta", async () => {
     await enviarCom(incerta(502, "RESPOSTA_INVALIDA"), () => programar(detalhe(ID_A), rejeicao(500, "ERRO_INTERNO")));
 

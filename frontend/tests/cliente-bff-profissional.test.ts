@@ -410,6 +410,39 @@ describe("avaliarOcorrencia", () => {
   });
 
   it.each([
+    ["texto livre", "ontem"],
+    ["somente espaços", "   "],
+    ["dia inexistente em fevereiro", "2026-02-30T15:00:00Z"],
+    ["29 de fevereiro em ano não bissexto (século)", "1900-02-29T15:00:00Z"],
+    ["hora 25", "2026-11-13T25:00:00Z"],
+    ["data sem horário", "2026-11-13"],
+    ["horário sem segundos", "2026-11-13T15:00Z"],
+    ["timestamp sem Z", "2026-11-13T15:00:00"],
+    ["offset +00:00 em vez de Z", "2026-11-13T15:00:00+00:00"],
+    ["fração com sete dígitos", "2026-11-13T15:00:00.1234567Z"],
+  ])("trata 200 com avaliadaEm temporalmente inválido (%s) como incerto, com um único POST", async (_caso, avaliadaEm) => {
+    fetchMock.mockResolvedValue(json(200, { ...CONFIRMACAO, avaliadaEm }));
+
+    expect(await avaliarOcorrencia(ID, "x", "t", sinal())).toEqual({ tipo: "incerto" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["sem fração", "2026-11-13T15:00:00Z"],
+    ["fração de um dígito", "2026-11-13T15:00:00.1Z"],
+    ["fração de três dígitos", "2026-11-13T15:00:00.123Z"],
+    ["fração de seis dígitos", "2026-11-13T15:00:00.123456Z"],
+    ["29 de fevereiro em ano bissexto", "2028-02-29T15:00:00Z"],
+    ["29 de fevereiro em ano divisível por 400", "2000-02-29T15:00:00Z"],
+  ])("aceita 200 com avaliadaEm válido (%s) preservando a string original", async (_caso, avaliadaEm) => {
+    const corpo = { ...CONFIRMACAO, avaliadaEm };
+    fetchMock.mockResolvedValue(json(200, corpo));
+
+    expect(await avaliarOcorrencia(ID, "x", "t", sinal())).toEqual({ tipo: "confirmada", confirmacao: corpo });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     [401, { codigo: "SESSAO_AUSENTE", autenticado: false }, { tipo: "sessao-ausente" }],
     [401, { codigo: "AUTENTICACAO_REJEITADA", autenticado: false }, { tipo: "credencial-rejeitada" }],
     [403, { codigo: "CSRF_INVALIDO" }, { tipo: "csrf-recusado" }],
