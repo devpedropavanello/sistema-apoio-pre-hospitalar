@@ -7,13 +7,13 @@ import type { RenovadorTokens } from "../autenticacao/renovacao";
 import { respostaErro, respostaJson } from "../autenticacao/respostas";
 import type { ServicoSessoes } from "../autenticacao/sessao";
 import { CorpoIlegivelError, LimiteExcedidoError, lerTextoLimitado } from "./leitura-limitada";
-import { UUID, ehInstanteValido, resolverDestino } from "./registro-handler";
+import { ehInstanteAvaliacaoValido } from "./instante-avaliacao";
+import { UUID, resolverDestino } from "./registro-handler";
 import type { AvaliacaoOcorrenciaConfirmada } from "./tipos";
 
 const CABECALHO_CSRF = "x-csrf-token";
 const LIMITE_CORPO_BYTES = 64 * 1024;
 const CAMPO_OBSERVACOES = "observacoes";
-const INSTANTE_UTC_EM_MICROSSEGUNDOS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 const INCERTEZA = "A avaliação pode ter sido registrada; consulte a ocorrência antes de tentar novamente.";
 
 type CodigoErroAvaliacao =
@@ -170,9 +170,7 @@ function confirmacaoValida(valor: unknown, idSolicitado: string): AvaliacaoOcorr
     !UUID.test(id) ||
     id.toLowerCase() !== idSolicitado.toLowerCase() ||
     status !== "AVALIADA" ||
-    typeof avaliadaEm !== "string" ||
-    !INSTANTE_UTC_EM_MICROSSEGUNDOS.test(avaliadaEm) ||
-    !ehInstanteValido(avaliadaEm)
+    !ehInstanteAvaliacaoValido(avaliadaEm)
   ) {
     return undefined;
   }

@@ -1,3 +1,4 @@
+import { ehInstanteAvaliacaoValido } from "../../lib/ocorrencias/instante-avaliacao";
 import {
   ehStatusOcorrenciaProfissional,
   type AvaliacaoOcorrenciaConfirmada,
@@ -205,7 +206,7 @@ function confirmacaoValida(valor: unknown, idSolicitado: string): AvaliacaoOcorr
     return undefined;
   }
   const { id, status, avaliadaEm } = valor;
-  if (typeof id === "string" && id.toLowerCase() === idSolicitado.toLowerCase() && status === "AVALIADA" && textoNaoVazio(avaliadaEm)) {
+  if (typeof id === "string" && id.toLowerCase() === idSolicitado.toLowerCase() && status === "AVALIADA" && ehInstanteAvaliacaoValido(avaliadaEm)) {
     return { id, status, avaliadaEm };
   }
   return undefined;
