@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AreaProfissional } from "../src/features/profissional/area-profissional";
 import { nomeDoCartao, padraoDoCartao } from "./helpers/cartao-ocorrencia";
 
+vi.mock("../src/features/profissional/perfil-navegador", () => ({
+  garantirMarcadorPerfil: vi.fn(async () => ({ tipo: "preparado" })),
+}));
+
 const SESSAO = "GET /api/profissional/auth/sessao";
 const CSRF = "GET /api/profissional/auth/csrf";
 const LOGOUT = "POST /api/profissional/auth/logout";
@@ -67,7 +71,7 @@ function json(status: number, corpo: unknown): Response {
   return new Response(JSON.stringify(corpo), { status, headers: { "Content-Type": "application/json" } });
 }
 
-const sessaoAtiva = () => json(200, { autenticado: true });
+const sessaoAtiva = (vinculo: string = TOKEN_CSRF) => json(200, { autenticado: true, csrfToken: vinculo });
 const sessaoAusente = () => json(401, { autenticado: false, codigo: "SESSAO_AUSENTE", mensagem: "x" });
 const csrf = () => json(200, { csrfToken: TOKEN_CSRF });
 
@@ -193,7 +197,6 @@ describe("revalidação sem continuidade comprovada da sessão", () => {
   it("logout em outra aba seguido de outro usuário (200 indistinguível) descarta detalhe, rascunho e capacidade e reconsulta a listagem", async () => {
     await prepararRascunho();
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_B]));
 
     recuperarFoco();
@@ -222,7 +225,6 @@ describe("revalidação sem continuidade comprovada da sessão", () => {
     expect(quantas(ocorrencias(0))).toBe(1);
     expect(screen.getByRole("button", { name: "Encerrar sessão" })).toBeTruthy();
 
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_A]));
     await resolver(pendente, sessaoAtiva());
     await aguardarListagem();
@@ -240,7 +242,6 @@ describe("revalidação sem continuidade comprovada da sessão", () => {
     expect(document.activeElement).toBe(titulo);
     expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
 
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_A, ITEM_B]));
     await resolver(pendente, sessaoAtiva());
     await aguardarListagem();
@@ -252,7 +253,6 @@ describe("revalidação sem continuidade comprovada da sessão", () => {
   it("retomada legítima da mesma sessão também descarta o rascunho (perda conservadora) e reabre o detalhe vazio", async () => {
     await prepararRascunho();
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_A, ITEM_B]));
 
     recuperarFoco();
@@ -268,7 +268,6 @@ describe("revalidação sem continuidade comprovada da sessão", () => {
   it("observações antigas não são enviadas sob a nova sessão", async () => {
     await prepararRevisao();
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_A]));
 
     recuperarFoco();
@@ -277,23 +276,31 @@ describe("revalidação sem continuidade comprovada da sessão", () => {
     await userEvent.click(screen.getByRole("button", { name: "Revisar avaliação" }));
 
     expect(screen.getByText("As observações são obrigatórias.")).toBeTruthy();
-    expect(quantas(CSRF)).toBe(2);
+    expect(quantas(SESSAO)).toBe(2);
     expect(quantas(avaliacao(ID_A))).toBe(0);
   });
 
-  it("falha de comunicação na revalidação mantém a sessão apresentada, mas descarta o conteúdo anterior e reconsulta", async () => {
+  it("falha de comunicação na revalidação mantém a sessão apresentada, descarta conteúdo e vínculo e só reconsulta após verificação explícita", async () => {
     await prepararRascunho();
     const pendente = adiar(SESSAO);
-    programar(CSRF, csrf());
-    programar(ocorrencias(0), pagina([ITEM_A]));
 
     recuperarFoco();
     await act(async () => {
       pendente.rejeitar(new TypeError("Failed to fetch"));
     });
-    await aguardarListagem();
+    const verificar = await screen.findByRole("button", { name: "Verificar novamente" });
 
     expect(screen.getByRole("heading", { level: 2, name: "Sessão profissional ativa" })).toBeTruthy();
+    expect(avisoDaSessao().textContent).toContain("Não foi possível verificar a sessão atual.");
+    expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
+    expectSemConteudoDaSessaoAnterior();
+    expect(quantas(ocorrencias(0))).toBe(1);
+
+    programar(SESSAO, sessaoAtiva());
+    programar(ocorrencias(0), pagina([ITEM_A]));
+    await userEvent.click(verificar);
+    await aguardarListagem();
+
     expectSemConteudoDaSessaoAnterior();
     expect(quantas(ocorrencias(0))).toBe(2);
   });
@@ -301,7 +308,6 @@ describe("revalidação sem continuidade comprovada da sessão", () => {
   it("restauração do cache de navegação (pageshow persistido) também invalida o conteúdo anterior", async () => {
     await prepararRascunho();
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_B]));
 
     act(() => {
@@ -320,7 +326,6 @@ describe("respostas da sessão anterior após a invalidação", () => {
     await userEvent.click(botaoDetalhe(ID_A));
     const sinal = sinalDa(detalhe(ID_A));
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_B]));
 
     recuperarFoco();
@@ -340,7 +345,6 @@ describe("respostas da sessão anterior após a invalidação", () => {
     const sessao = adiar(SESSAO);
 
     recuperarFoco();
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_B]));
     await resolver(sessao, sessaoAtiva());
     await screen.findByRole("button", { name: nomeDoCartao(ID_B) });
@@ -368,7 +372,6 @@ describe("avaliação em andamento durante a revalidação", () => {
     expect(avisoDaSessao().textContent).not.toMatch(/não foi registrada|cancelad|desfeit/i);
     expectSemConteudoDaSessaoAnterior();
 
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_A]));
     await resolver(sessao, sessaoAtiva());
     await aguardarListagem();
@@ -379,7 +382,7 @@ describe("avaliação em andamento durante a revalidação", () => {
     expect(avisoDaSessao().textContent).toMatch(/não foi confirmado/i);
     expectSemConteudoDaSessaoAnterior();
     expect(quantas(avaliacao(ID_A))).toBe(1);
-    expect(quantas(CSRF)).toBe(2);
+    expect(quantas(SESSAO)).toBe(2);
     expect(quantas(detalhe(ID_A))).toBe(1);
   });
 
@@ -407,16 +410,13 @@ describe("avaliação em andamento durante a revalidação", () => {
     adiar(avaliacao(ID_A));
     await userEvent.click(screen.getByRole("button", { name: "Confirmar avaliação" }));
     await waitFor(() => expect(quantas(avaliacao(ID_A))).toBe(1));
-    programar(CSRF, csrf());
     programar(LOGOUT, json(403, { codigo: "CSRF_INVALIDO", mensagem: "x" }));
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_A]));
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
     await aguardarListagem();
     expect(avisoDaSessao().textContent).toMatch(/recusado pela validação de segurança/i);
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_A]));
 
     recuperarFoco();
@@ -432,7 +432,6 @@ describe("avaliação em andamento durante a revalidação", () => {
     await userEvent.click(screen.getByRole("button", { name: "Confirmar avaliação" }));
     await waitFor(() => expect(screen.getByTestId("aviso-detalhe").textContent).toMatch(/validação de segurança/i));
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_A]));
 
     recuperarFoco();
@@ -448,15 +447,17 @@ describe("fluxos preservados", () => {
     await prepararRascunho();
     const tardia = adiar(SESSAO);
     recuperarFoco();
-    programar(CSRF, csrf());
     programar(LOGOUT, new Response(null, { status: 204 }));
+    programar(SESSAO, sessaoAusente());
 
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
     await screen.findByRole("button", { name: "Acessar o sistema" });
     await resolver(tardia, sessaoAtiva());
 
     expect(screen.getByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
-    expect(avisoDaSessao().textContent).toMatch(/Sessão encerrada neste navegador/);
+    expect(new Headers(chamadas.find((chamada) => chamada.chave === LOGOUT)?.init.headers).get("x-csrf-token")).toBe(TOKEN_CSRF);
+    expect(avisoDaSessao().textContent).toMatch(/A sessão que você solicitou encerrar foi encerrada\./);
+    expect(avisoDaSessao().textContent).toMatch(/Não há sessão profissional utilizável neste perfil\./);
     expectSemConteudoDaSessaoAnterior();
   });
 
@@ -465,7 +466,6 @@ describe("fluxos preservados", () => {
     render(<AreaProfissional />);
     await screen.findByRole("button", { name: "Acessar o sistema" });
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_B]));
 
     recuperarFoco();
@@ -481,7 +481,6 @@ describe("fluxos preservados", () => {
     await userEvent.click(screen.getByRole("button", { name: "Confirmar avaliação" }));
     await waitFor(() => expect(quantas(avaliacao(ID_A))).toBe(1));
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina([ITEM_A]));
 
     recuperarFoco();

@@ -91,6 +91,14 @@ public final class IdentidadeDescartavel implements AutoCloseable {
         }
     }
 
+    static String textoDoRealmVersionado() {
+        try {
+            return Files.readString(localizar(LOCAIS_DO_REALM));
+        } catch (IOException erro) {
+            throw new IllegalStateException("Falha ao ler infra/keycloak/pre-hospitalar-realm.json", erro);
+        }
+    }
+
     Network rede() {
         return rede;
     }

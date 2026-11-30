@@ -8,6 +8,8 @@ export type CodigoErroAutenticacao =
   | "LOGIN_EM_ANDAMENTO"
   | "SESSAO_JA_AUTENTICADA"
   | "SESSAO_AUSENTE"
+  | "PERFIL_NAO_PREPARADO"
+  | "VINCULO_SESSAO_INVALIDO"
   | "AUTENTICACAO_REJEITADA"
   | "PROVEDOR_INDISPONIVEL"
   | "CAPACIDADE_ESGOTADA"
@@ -26,6 +28,14 @@ const ERROS: Record<CodigoErroAutenticacao, { status: number; mensagem: string }
     mensagem: "Já existe uma sessão profissional ativa neste navegador. Encerre-a antes de iniciar outra autenticação.",
   },
   SESSAO_AUSENTE: { status: 401, mensagem: "A sessão está ausente, é inválida ou expirou." },
+  PERFIL_NAO_PREPARADO: {
+    status: 409,
+    mensagem: "O navegador não está preparado para iniciar a autenticação profissional com segurança.",
+  },
+  VINCULO_SESSAO_INVALIDO: {
+    status: 403,
+    mensagem: "A requisição não corresponde à sessão profissional apresentada.",
+  },
   AUTENTICACAO_REJEITADA: { status: 401, mensagem: "A autenticação não pôde ser concluída." },
   PROVEDOR_INDISPONIVEL: { status: 503, mensagem: "O serviço de identidade está indisponível." },
   CAPACIDADE_ESGOTADA: { status: 503, mensagem: "O serviço está temporariamente sem capacidade." },

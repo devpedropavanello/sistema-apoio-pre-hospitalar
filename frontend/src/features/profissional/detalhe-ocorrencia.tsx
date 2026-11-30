@@ -194,6 +194,7 @@ const NOTA_AVALIADA = "Avaliação manual registrada. Este estado não indica pr
 type DesfechoLeitura =
   | { tipo: "consulta"; consulta: ConsultaDetalheOcorrenciaProfissional }
   | { tipo: "sessao-ausente" }
+  | { tipo: "vinculo-invalido" }
   | { tipo: "erro"; erro: ErroDetalhe };
 
 type Reconciliacao = {
@@ -215,20 +216,21 @@ type Controle = {
 
 const PERMANECER: DesfechoEnvio = { tipo: "permanecer" };
 
-async function obterDesfecho(id: string, sinal: AbortSignal): Promise<DesfechoLeitura> {
-  const resultado = await consultarDetalhe(id, sinal);
+async function obterDesfecho(id: string, vinculo: string, sinal: AbortSignal): Promise<DesfechoLeitura> {
+  const resultado = await consultarDetalhe(id, vinculo, sinal);
   switch (resultado.tipo) {
     case "detalhe":
       return { tipo: "consulta", consulta: resultado.consulta };
     case "sessao-ausente":
+    case "vinculo-invalido":
       return resultado;
     case "provedor-indisponivel": {
       if (sinal.aborted) {
         return { tipo: "erro", erro: "interrompida" };
       }
-      const sessao = await consultarSessao(sinal);
-      if (sessao.tipo === "ausente") {
-        return { tipo: "sessao-ausente" };
+      const sessao = await consultarSessao(sinal, vinculo);
+      if (sessao.tipo === "ausente" || sessao.tipo === "vinculo-invalido") {
+        return { tipo: sessao.tipo === "ausente" ? "sessao-ausente" : "vinculo-invalido" };
       }
       return {
         tipo: "erro",
@@ -261,6 +263,7 @@ type Props = {
   geracao: number;
   csrfToken: string;
   aoSessaoAusente: (geracao: number) => void;
+  aoVinculoInvalido: (geracao: number) => void;
   armazem: ArmazemObservacoes;
   avaliadaObservada: boolean;
   acessoNegado: boolean;
@@ -275,6 +278,7 @@ export function DetalheOcorrencia({
   geracao,
   csrfToken,
   aoSessaoAusente,
+  aoVinculoInvalido,
   armazem,
   avaliadaObservada,
   acessoNegado,
@@ -344,7 +348,7 @@ export function DetalheOcorrencia({
     atual.requisicao = requisicao;
     atual.controlador = controlador;
 
-    return obterDesfecho(id, controlador.signal)
+    return obterDesfecho(id, csrfToken, controlador.signal)
       .catch((): DesfechoLeitura => ({ tipo: "erro", erro: "interna" }))
       .then((desfecho) => {
         if (atual.requisicao !== requisicao || controlador.signal.aborted) {
@@ -356,6 +360,8 @@ export function DetalheOcorrencia({
         }
         if (desfecho.tipo === "sessao-ausente") {
           aoSessaoAusente(geracao);
+        } else if (desfecho.tipo === "vinculo-invalido") {
+          aoVinculoInvalido(geracao);
         }
         return desfecho;
       });
@@ -386,7 +392,7 @@ export function DetalheOcorrencia({
     definirReconciliacao({ origem, fase: "consultando" });
     notificar(AVISOS.consultando);
     const desfecho = await ler();
-    if (desfecho === null || desfecho.tipo === "sessao-ausente") {
+    if (desfecho === null || desfecho.tipo === "sessao-ausente" || desfecho.tipo === "vinculo-invalido") {
       return;
     }
     if (desfecho.tipo === "erro") {
@@ -430,12 +436,14 @@ export function DetalheOcorrencia({
         aoSessaoAusente(geracao);
         return PERMANECER;
       case "credencial-rejeitada": {
-        const sessao = await consultarSessao(sinal);
+        const sessao = await consultarSessao(sinal, csrfToken);
         if (sinal.aborted) {
           return PERMANECER;
         }
         if (sessao.tipo === "ausente") {
           aoSessaoAusente(geracao);
+        } else if (sessao.tipo === "vinculo-invalido") {
+          aoVinculoInvalido(geracao);
         } else {
           notificar(
             {
@@ -469,9 +477,11 @@ export function DetalheOcorrencia({
       case "nao-enviada": {
         notificar(AVISOS_NAO_ENVIO[resultado.motivo], true);
         if (resultado.motivo === "provedor-indisponivel") {
-          const sessao = await consultarSessao(sinal);
+          const sessao = await consultarSessao(sinal, csrfToken);
           if (!sinal.aborted && sessao.tipo === "ausente") {
             aoSessaoAusente(geracao);
+          } else if (!sinal.aborted && sessao.tipo === "vinculo-invalido") {
+            aoVinculoInvalido(geracao);
           }
         }
         return PERMANECER;
@@ -482,6 +492,9 @@ export function DetalheOcorrencia({
       case "incerto":
         await reconciliar("incerta");
         return { tipo: "voltar-edicao" };
+      case "sessao-alterada":
+        aoVinculoInvalido(geracao);
+        return PERMANECER;
     }
   }
 
@@ -493,6 +506,10 @@ export function DetalheOcorrencia({
   async function executarAvaliacao(observacoes: string, sinal: AbortSignal): Promise<DesfechoEnvio> {
     const resultado = await avaliarOcorrencia(id, observacoes, csrfToken, sinal, iniciarPost);
     if (sinal.aborted) {
+      return PERMANECER;
+    }
+    if (resultado.tipo === "sessao-alterada") {
+      aoVinculoInvalido(geracao);
       return PERMANECER;
     }
     const atual = controle.current;

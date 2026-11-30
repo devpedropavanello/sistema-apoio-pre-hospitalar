@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { criarSessaoDeTeste } from "./helpers/sessao-de-teste";
 
 const ORIGEM = "https://painel.exemplo.test";
 const ID = "9c634733-8067-4ad6-9ddc-a792a1b95b0f";
@@ -40,7 +41,7 @@ async function servicoGlobal() {
 
 async function criarSessaoGlobal() {
   const servico = await servicoGlobal();
-  const sessao = servico.criarSessao({
+  const sessao = criarSessaoDeTeste(servico, {
     assunto: "profissional-ficticio",
     nivelAutenticacao: 2,
     accessToken: "access-token-ficticio-confidencial",
@@ -93,7 +94,7 @@ describe("rota /api/profissional/ocorrencias/[id]/avaliacao", () => {
         new Request(`${ORIGEM}${CAMINHO}`, {
           method: metodo,
           headers: {
-            cookie: `__Host-aph-sessao=${sessao.identificador}`,
+            cookie: sessao.cookie,
             origin: ORIGEM,
             "x-csrf-token": sessao.csrfToken,
             "content-type": "application/json",
@@ -147,7 +148,7 @@ describe("rota /api/profissional/ocorrencias/[id]/avaliacao", () => {
       new Request(`${ORIGEM}${CAMINHO}`, {
         method: "POST",
         headers: {
-          cookie: `__Host-aph-sessao=${sessao.identificador}`,
+          cookie: sessao.cookie,
           origin: ORIGEM,
           "x-csrf-token": sessao.csrfToken,
           "content-type": "application/json",
@@ -173,7 +174,7 @@ describe("rota /api/profissional/ocorrencias/[id]/avaliacao", () => {
       new Request(`${ORIGEM}${CAMINHO}`, {
         method: "POST",
         headers: {
-          cookie: `__Host-aph-sessao=${sessao.identificador}`,
+          cookie: sessao.cookie,
           origin: "https://outra.exemplo.test",
           "x-csrf-token": sessao.csrfToken,
           "content-type": "application/json",

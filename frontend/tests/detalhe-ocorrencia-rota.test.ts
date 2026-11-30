@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { criarSessaoDeTeste } from "./helpers/sessao-de-teste";
 
 const ORIGEM = "https://painel.exemplo.test";
 const ID = "9c634733-8067-4ad6-9ddc-a792a1b95b0f";
@@ -69,7 +70,7 @@ describe("rota /api/profissional/ocorrencias/[id]", () => {
     async (metodo) => {
       const fetchEspiao = vi.spyOn(globalThis, "fetch");
       const servico = await servicoGlobal();
-      const sessao = servico.criarSessao({
+      const sessao = criarSessaoDeTeste(servico, {
         assunto: "profissional-ficticio",
         nivelAutenticacao: 2,
         accessToken: "access-token-ficticio-confidencial",
@@ -84,7 +85,7 @@ describe("rota /api/profissional/ocorrencias/[id]", () => {
         new Request(`${ORIGEM}${CAMINHO}`, {
           method: metodo,
           headers: {
-            cookie: `__Host-aph-sessao=${sessao.identificador}`,
+            cookie: sessao.cookie,
             origin: "https://outra.exemplo.test",
             "access-control-request-method": "GET",
           },
@@ -119,7 +120,7 @@ describe("rota /api/profissional/ocorrencias/[id]", () => {
   it("GET com identificador inválido responde 400 sem realizar requisições", async () => {
     const fetchEspiao = vi.spyOn(globalThis, "fetch");
     const servico = await servicoGlobal();
-    const sessao = servico.criarSessao({
+    const sessao = criarSessaoDeTeste(servico, {
       assunto: "profissional-ficticio",
       nivelAutenticacao: 2,
       accessToken: "access-token-ficticio-confidencial",
@@ -130,7 +131,7 @@ describe("rota /api/profissional/ocorrencias/[id]", () => {
 
     const resposta = await rota.GET(
       new Request(`${ORIGEM}/api/profissional/ocorrencias/invalido`, {
-        headers: { cookie: `__Host-aph-sessao=${sessao.identificador}` },
+        headers: { cookie: sessao.cookie, "x-csrf-token": sessao.csrfToken },
       }),
       { params: Promise.resolve({ id: "invalido" }) },
     );

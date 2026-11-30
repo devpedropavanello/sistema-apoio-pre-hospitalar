@@ -11,9 +11,10 @@ import {
   requisicaoGet,
   requisicaoLogin,
   valorDoCookie,
+  MARCADOR_PADRAO,
 } from "./helpers/ambiente-autenticacao";
 
-const CAMINHO_CSRF = "/api/profissional/auth/csrf";
+const CAMINHO_CSRF = "/api/profissional/auth/csrf?finalidade=login";
 
 async function corpoJson(resposta: Response): Promise<Record<string, unknown>> {
   return (await resposta.json()) as Record<string, unknown>;
@@ -23,7 +24,7 @@ function ocupacaoDeContextos(ambiente: ReturnType<typeof criarAmbiente>): number
   let ocupadas = 0;
   while (true) {
     try {
-      ambiente.servico.iniciarContexto();
+      ambiente.servico.iniciarContexto(MARCADOR_PADRAO);
       ocupadas += 1;
     } catch {
       return CAPACIDADE_CONTEXTOS - ocupadas;
@@ -216,11 +217,11 @@ describe("GET /api/profissional/auth/csrf com transação OIDC pendente", () => 
     expect(login.status).toBe(303);
     const identificador = valorDoCookie(login, NOME_COOKIE_TRANSACAO) ?? "";
     const cookie = `${NOME_COOKIE_TRANSACAO}=${identificador}`;
-    const state = new URL(login.headers.get("location") ?? "about:blank").searchParams.get("state") ?? "";
+    const parametros = ambiente.provedor.parametrosAutorizacao(new URL(login.headers.get("location") ?? "about:blank"));
+    const state = parametros?.get("state") ?? "";
     const posterior = await ambiente.handlers.csrf(requisicaoGet(CAMINHO_CSRF, cookie));
     expect(posterior.status).toBe(409);
-    ambiente.provedor.nonceDaUltimaAutorizacao.valor =
-      new URL(login.headers.get("location") ?? "about:blank").searchParams.get("nonce") ?? "";
+    ambiente.provedor.nonceDaUltimaAutorizacao.valor = parametros?.get("nonce") ?? "";
     const callback = await ambiente.handlers.callback(requisicaoCallback({ cookie, state }));
     expect(callback.status).toBe(303);
   });

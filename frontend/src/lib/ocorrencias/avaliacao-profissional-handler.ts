@@ -1,8 +1,8 @@
 import "server-only";
 
 import type { ConfiguracaoProfissional } from "../autenticacao/configuracao";
-import { COOKIE_SESSAO, expirarCookie, lerCookie } from "../autenticacao/cookies";
-import { compararTokensCsrf, validarOrigem } from "../autenticacao/csrf";
+import { COOKIE_SESSAO, lerCookie, lerMarcadorPerfil } from "../autenticacao/cookies";
+import { validarOrigem } from "../autenticacao/csrf";
 import type { RenovadorTokens } from "../autenticacao/renovacao";
 import { respostaErro, respostaJson } from "../autenticacao/respostas";
 import type { ServicoSessoes } from "../autenticacao/sessao";
@@ -28,6 +28,7 @@ type CodigoErroAvaliacao =
   | "SERVICO_NAO_CONFIGURADO";
 
 type CodigoErroIncerto =
+  | "SESSAO_ALTERADA"
   | "ERRO_INTERNO"
   | "FALHA_DE_COMUNICACAO"
   | "RESPOSTA_INVALIDA"
@@ -52,6 +53,10 @@ const ERROS: Record<CodigoErroAvaliacao, { status: number; mensagem: string }> =
 };
 
 const ERROS_INCERTOS: Record<CodigoErroIncerto, { status: number; mensagem: string }> = {
+  SESSAO_ALTERADA: {
+    status: 409,
+    mensagem: `A sessão profissional que enviou a avaliação perdeu a vigência antes da confirmação. ${INCERTEZA}`,
+  },
   ERRO_INTERNO: { status: 500, mensagem: `Não foi possível processar a resposta da avaliação. ${INCERTEZA}` },
   FALHA_DE_COMUNICACAO: {
     status: 502,
@@ -190,16 +195,27 @@ export function criarAvaliacaoOcorrenciaProfissionalHandler(
     }
   }
 
-  async function traduzirResposta(resposta: Response, identificador: string, idSolicitado: string): Promise<Response> {
+  async function traduzirResposta(
+    resposta: Response,
+    identificador: string,
+    idSolicitado: string,
+    vigente: () => boolean,
+  ): Promise<Response> {
     if (resposta.status === 200) {
       const confirmacao = confirmacaoValida(
         parseJson(await lerTextoLimitado(resposta.body, LIMITE_CORPO_BYTES)),
         idSolicitado,
       );
+      if (!vigente()) {
+        return erroIncerto("SESSAO_ALTERADA");
+      }
       return confirmacao === undefined ? erroIncerto("RESPOSTA_INVALIDA") : respostaJson(200, confirmacao);
     }
     if (resposta.status === 404 || resposta.status === 409 || resposta.status === 422) {
       const corpo = parseJson(await lerTextoLimitado(resposta.body, LIMITE_CORPO_BYTES));
+      if (!vigente()) {
+        return erroIncerto("SESSAO_ALTERADA");
+      }
       const codigo = propriedade(corpo, "codigo");
       if (resposta.status === 404 && codigo === "OCORRENCIA_NAO_ENCONTRADA") {
         return erro("OCORRENCIA_NAO_ENCONTRADA");
@@ -218,6 +234,9 @@ export function criarAvaliacaoOcorrenciaProfissionalHandler(
     }
 
     await resposta.body?.cancel().catch(() => undefined);
+    if (!vigente()) {
+      return erroIncerto("SESSAO_ALTERADA");
+    }
     if (resposta.status === 401) {
       servico.invalidarSessao(identificador);
       return erro("AUTENTICACAO_REJEITADA");
@@ -234,7 +253,7 @@ export function criarAvaliacaoOcorrenciaProfissionalHandler(
   async function avaliar(
     request: Request,
     contexto: ContextoRotaAvaliacao,
-    registrarEnvio: () => void,
+    registrarEnvio: (vigente: () => boolean) => void,
   ): Promise<Response> {
     const configuracao = lerConfiguracao();
     if (configuracao === undefined) {
@@ -248,17 +267,20 @@ export function criarAvaliacaoOcorrenciaProfissionalHandler(
       return respostaErro("CSRF_INVALIDO");
     }
 
-    const identificador = lerCookie(request, COOKIE_SESSAO);
-    if (identificador === undefined) {
-      return respostaErro("SESSAO_AUSENTE");
+    const autorizacao = servico.autorizarComVinculo(
+      lerCookie(request, COOKIE_SESSAO),
+      lerMarcadorPerfil(request),
+      request.headers.get(CABECALHO_CSRF),
+      true,
+    );
+    switch (autorizacao.tipo) {
+      case "ausente":
+        return respostaErro("SESSAO_AUSENTE");
+      case "vinculo-invalido":
+        return respostaErro("CSRF_INVALIDO");
     }
-    const sessao = servico.obterSessao(identificador);
-    if (sessao === undefined) {
-      return respostaErro("SESSAO_AUSENTE", [expirarCookie(COOKIE_SESSAO)]);
-    }
-    if (!compararTokensCsrf(sessao.csrfToken, request.headers.get(CABECALHO_CSRF))) {
-      return respostaErro("CSRF_INVALIDO");
-    }
+    const { identificador, sessao } = autorizacao;
+    const vigente = () => servico.autoridadeVigente(identificador, sessao);
 
     const { id } = await contexto.params;
     if (typeof id !== "string" || !UUID.test(id)) {
@@ -267,6 +289,9 @@ export function criarAvaliacaoOcorrenciaProfissionalHandler(
     destino.pathname = `${destino.pathname}/${id}/avaliacao`;
 
     const leitura = await lerObservacoes(request);
+    if (!vigente()) {
+      return respostaErro("SESSAO_AUSENTE");
+    }
     if ("rejeicao" in leitura) {
       return leitura.rejeicao;
     }
@@ -280,7 +305,7 @@ export function criarAvaliacaoOcorrenciaProfissionalHandler(
       case "PROVEDOR_INDISPONIVEL":
         return respostaErro("PROVEDOR_INDISPONIVEL");
     }
-    if (servico.obterSessao(identificador) === undefined) {
+    if (!vigente()) {
       return respostaErro("SESSAO_AUSENTE");
     }
 
@@ -292,7 +317,7 @@ export function criarAvaliacaoOcorrenciaProfissionalHandler(
     }, dependencias.timeoutMs);
 
     try {
-      registrarEnvio();
+      registrarEnvio(vigente);
       const resposta = await fetch(destino, {
         method: "POST",
         headers: {
@@ -306,8 +331,11 @@ export function criarAvaliacaoOcorrenciaProfissionalHandler(
         redirect: "error",
         signal: controlador.signal,
       });
-      return await traduzirResposta(resposta, identificador, id);
+      return await traduzirResposta(resposta, identificador, id, vigente);
     } catch (falha) {
+      if (!vigente()) {
+        return erroIncerto("SESSAO_ALTERADA");
+      }
       if (expirou) {
         return erroIncerto("TEMPO_ESGOTADO");
       }
@@ -324,13 +352,16 @@ export function criarAvaliacaoOcorrenciaProfissionalHandler(
   }
 
   return async (request, contexto) => {
-    let enviada = false;
+    let vigenteNoEnvio: (() => boolean) | undefined;
     try {
-      return await avaliar(request, contexto, () => {
-        enviada = true;
+      return await avaliar(request, contexto, (vigente) => {
+        vigenteNoEnvio = vigente;
       });
     } catch {
-      return enviada ? erroIncerto("ERRO_INTERNO") : respostaErro("ERRO_INTERNO");
+      if (vigenteNoEnvio === undefined) {
+        return respostaErro("ERRO_INTERNO");
+      }
+      return erroIncerto(vigenteNoEnvio() ? "ERRO_INTERNO" : "SESSAO_ALTERADA");
     }
   };
 }

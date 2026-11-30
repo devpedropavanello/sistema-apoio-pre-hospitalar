@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { iniciarUpstream, responderJson, type RequisicaoRecebida, type UpstreamDescartavel } from "../helpers/upstream";
 import {
@@ -8,6 +8,7 @@ import {
   iniciarProvedorOidcHttps,
   type ProvedorOidcHttps,
 } from "./helpers/provedor-oidc-https";
+import { CAMINHO_PREPARACAO_LOGIN, comVinculo, cookiePerfil, novoMarcador, registrarVinculo } from "./helpers/perfil-http";
 import { iniciarServidorNext, type ServidorNext } from "./helpers/servidor-next";
 
 const ORIGEM_PUBLICA = "https://painel.exemplo.test";
@@ -28,6 +29,7 @@ const ID = {
   confirmacaoDivergente: "80000000-0000-4000-8000-000000000008",
   concorrencia: "90000000-0000-4000-8000-000000000009",
   logout: "a0000000-0000-4000-8000-00000000000a",
+  retida: "b0000000-0000-4000-8000-00000000000b",
 } as const;
 
 const DETALHE = {
@@ -51,6 +53,7 @@ let provedor: ProvedorOidcHttps | undefined;
 let api: UpstreamDescartavel | undefined;
 let servidor: ServidorNext | undefined;
 const avaliadas = new Set<string>();
+let liberarAvaliacaoRetida: (() => void) | undefined;
 
 function exigir<T>(valor: T | undefined): T {
   if (valor === undefined) {
@@ -71,31 +74,34 @@ function cookieDe(resposta: Response, nome: string): string {
 type SessaoHttp = { cookie: string; csrfToken: string };
 
 async function autenticar(base: string, oidc: ProvedorOidcHttps): Promise<SessaoHttp> {
-  const contexto = await fetch(`${base}/api/profissional/auth/csrf`);
+  const perfil = cookiePerfil(novoMarcador());
+  const contexto = await fetch(`${base}${CAMINHO_PREPARACAO_LOGIN}`, { headers: { cookie: perfil } });
   expect(contexto.status).toBe(200);
   const { csrfToken: tokenContexto } = (await contexto.json()) as { csrfToken: string };
 
   const login = await fetch(`${base}/api/profissional/auth/login`, {
     method: "POST",
     redirect: "manual",
-    headers: { origin: ORIGEM_PUBLICA, cookie: cookieDe(contexto, COOKIE_TRANSACAO), "x-csrf-token": tokenContexto },
+    headers: { origin: ORIGEM_PUBLICA, cookie: `${perfil}; ${cookieDe(contexto, COOKIE_TRANSACAO)}`, "x-csrf-token": tokenContexto },
   });
   expect(login.status).toBe(303);
   const autorizacao = new URL(login.headers.get("location") ?? "about:blank");
+  const state = oidc.parametrosAutorizacao(autorizacao).get("state") ?? "";
   const codigo = oidc.emitirCodigo(autorizacao);
-  const parametros = new URLSearchParams({ code: codigo, state: autorizacao.searchParams.get("state") ?? "" });
+  const parametros = new URLSearchParams({ code: codigo, state });
 
   const callback = await fetch(`${base}/api/profissional/auth/callback?${parametros.toString()}`, {
     redirect: "manual",
-    headers: { cookie: cookieDe(login, COOKIE_TRANSACAO) },
+    headers: { cookie: `${perfil}; ${cookieDe(login, COOKIE_TRANSACAO)}` },
   });
   expect(callback.status).toBe(303);
-  const cookie = cookieDe(callback, COOKIE_SESSAO);
+  const cookie = `${perfil}; ${cookieDe(callback, COOKIE_SESSAO)}`;
 
-  const csrf = await fetch(`${base}/api/profissional/auth/csrf`, { headers: { cookie } });
-  expect(csrf.status).toBe(200);
-  expect(csrf.headers.getSetCookie()).toEqual([]);
-  const { csrfToken } = (await csrf.json()) as { csrfToken: string };
+  const sessao = await fetch(`${base}/api/profissional/auth/sessao`, { headers: { cookie } });
+  expect(sessao.status).toBe(200);
+  expect(sessao.headers.getSetCookie()).toEqual([]);
+  const { csrfToken } = (await sessao.json()) as { csrfToken: string };
+  registrarVinculo(cookie, csrfToken);
   return { cookie, csrfToken };
 }
 
@@ -207,6 +213,10 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao na composição real
           return;
         case ID.confirmacaoDivergente:
           responderJson(resposta, 200, { id: ID.confirmavel, status: "AVALIADA", avaliadaEm: AVALIADA_EM });
+          return;
+        case ID.retida:
+          liberarAvaliacaoRetida = () =>
+            responderJson(resposta, 200, { id, status: "AVALIADA", avaliadaEm: AVALIADA_EM, observacoes: "texto persistido" });
           return;
         case ID.limite: {
           const { observacoes } = JSON.parse(requisicao.corpo) as { observacoes: string };
@@ -331,7 +341,7 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao na composição real
     expect(await semSessao.json()).toMatchObject({ autenticado: false, codigo: "SESSAO_AUSENTE" });
     expect(semSessao.headers.getSetCookie()).toEqual([]);
     expect(forjada.status).toBe(401);
-    expect(forjada.headers.getSetCookie().some((cookie) => cookie.startsWith(`${COOKIE_SESSAO}=;`))).toBe(true);
+    expect(forjada.headers.getSetCookie()).toEqual([]);
     for (const resposta of rejeitadas) {
       expect(resposta.status).toBe(403);
       expect(await resposta.json()).toMatchObject({ codigo: "CSRF_INVALIDO" });
@@ -533,8 +543,8 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao na composição real
     const retencao = oidc.reterRenovacoes();
     const avaliacao = avaliarComSessao(base, sessao, ID.concorrencia);
     await oidc.aguardarRenovacoes(renovacoesAntes + 1);
-    const detalhe = fetch(`${base}/api/profissional/ocorrencias/${ID.concorrencia}`, { headers: { cookie: sessao.cookie } });
-    const listagem = fetch(`${base}/api/profissional/ocorrencias?page=0&size=20`, { headers: { cookie: sessao.cookie } });
+    const detalhe = fetch(`${base}/api/profissional/ocorrencias/${ID.concorrencia}`, { headers: comVinculo(sessao.cookie) });
+    const listagem = fetch(`${base}/api/profissional/ocorrencias?page=0&size=20`, { headers: comVinculo(sessao.cookie) });
     expect(await sessaoAtiva(base, sessao.cookie)).toBe(200);
     expect(upstream.requisicoes).toHaveLength(consultasAntes);
     retencao.liberar();
@@ -587,4 +597,56 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao na composição real
     expect(upstream.requisicoes).toHaveLength(consultasAntes);
     expect(await sessaoAtiva(base, nova.cookie)).toBe(200);
   });
+
+  it("perda da autoridade depois do despacho responde 409 SESSAO_ALTERADA incerta, sem expor a confirmação da API", async () => {
+    const { base } = exigir(servidor);
+    const oidc = exigir(provedor);
+    const upstream = exigir(api);
+    const sessao = await autenticar(base, oidc);
+    const antes = avaliacoesRecebidas(upstream).length;
+
+    const pendente = avaliarComSessao(base, sessao, ID.retida);
+    await vi.waitFor(() => expect(avaliacoesRecebidas(upstream)).toHaveLength(antes + 1));
+    const logout = await fetch(`${base}/api/profissional/auth/logout`, {
+      method: "POST",
+      headers: { cookie: sessao.cookie, origin: ORIGEM_PUBLICA, "x-csrf-token": sessao.csrfToken },
+    });
+    liberarAvaliacaoRetida?.();
+    const resposta = await pendente;
+    const texto = await resposta.text();
+
+    expect(logout.status).toBe(204);
+    expect(resposta.status).toBe(409);
+    expect(JSON.parse(texto)).toMatchObject({ codigo: "SESSAO_ALTERADA", avaliacaoIncerta: true });
+    expect(texto).not.toContain(AVALIADA_EM);
+    expect(texto).not.toContain("texto persistido");
+    expect(resposta.headers.getSetCookie()).toEqual([]);
+    expect(avaliacoesRecebidas(upstream)).toHaveLength(antes + 1);
+  });
+
+  it("leituras exigem o vínculo da sessão apresentada e distinguem VINCULO_SESSAO_INVALIDO de ACESSO_NEGADO antes da API", async () => {
+    const { base } = exigir(servidor);
+    const oidc = exigir(provedor);
+    const upstream = exigir(api);
+    const sessao = await autenticar(base, oidc);
+    const outra = await autenticar(base, oidc);
+    const antes = upstream.requisicoes.length;
+
+    const semVinculo = await fetch(`${base}/api/profissional/ocorrencias?page=0&size=20`, { headers: { cookie: sessao.cookie } });
+    const vinculoDeOutra = await fetch(`${base}/api/profissional/ocorrencias/${ID.concorrencia}`, {
+      headers: { cookie: sessao.cookie, "x-csrf-token": outra.csrfToken },
+    });
+
+    expect(semVinculo.status).toBe(403);
+    expect(await semVinculo.json()).toMatchObject({ codigo: "VINCULO_SESSAO_INVALIDO" });
+    expect(vinculoDeOutra.status).toBe(403);
+    expect(await vinculoDeOutra.json()).toMatchObject({ codigo: "VINCULO_SESSAO_INVALIDO" });
+    expect(upstream.requisicoes).toHaveLength(antes);
+    const comVinculoCorreto = await fetch(`${base}/api/profissional/ocorrencias?page=0&size=20`, { headers: comVinculo(sessao.cookie) });
+    expect(comVinculoCorreto.status).toBe(200);
+    const semPapel = await avaliarComSessao(base, sessao, ID.semPermissao);
+    expect(semPapel.status).toBe(403);
+    expect(await semPapel.json()).toMatchObject({ codigo: "ACESSO_NEGADO" });
+  });
+
 });

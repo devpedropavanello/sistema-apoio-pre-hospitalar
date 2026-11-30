@@ -6,9 +6,10 @@ import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, typ
 
 import estilos from "./area-profissional.module.css";
 import entrada from "./entrada-profissional.module.css";
-import { consultarSessao, encerrarSessao, obterCsrf, type ResultadoSessao } from "./cliente-bff";
+import { consultarSessao, encerrarSessao, prepararLogin, type ResultadoSessao } from "./cliente-bff";
 import type { EstadoEnvio } from "./detalhe-ocorrencia";
 import { ListaOcorrencias } from "./lista-ocorrencias";
+import { garantirMarcadorPerfil } from "./perfil-navegador";
 import { SidebarProfissional } from "./sidebar-profissional";
 
 const ROTA_LOGIN = "/api/profissional/auth/login";
@@ -21,6 +22,16 @@ type TipoAviso = "sucesso" | "informacao" | "atencao" | "erro";
 
 type Aviso = { tipo: TipoAviso; texto: string };
 
+const SESSAO_SOLICITADA_ENCERRADA = "A sessão que você solicitou encerrar foi encerrada.";
+const SESSAO_JA_INATIVA = "A sessão profissional já não estava ativa neste navegador.";
+const SESSAO_ATIVA_NO_PERFIL = "Há uma sessão profissional ativa neste perfil.";
+const SEM_SESSAO_UTILIZAVEL = "Não há sessão profissional utilizável neste perfil.";
+const SESSAO_ATUAL_NAO_VERIFICADA = "Não foi possível verificar a sessão atual.";
+const SESSAO_NO_PROVEDOR =
+  "A sessão no provedor de identidade pode continuar ativa; em computadores compartilhados, feche o navegador.";
+
+type OrigemRevalidacao = "encerrada" | "ausente";
+
 type Operacao = "login" | "logout";
 
 type Controle = {
@@ -29,6 +40,7 @@ type Controle = {
   verificacao: AbortController | null;
   operacao: { tipo: Operacao; controlador: AbortController } | null;
   envio: EstadoEnvio;
+  vinculo: string | null;
 };
 
 const ROTULOS: Record<TipoAviso, string> = {
@@ -39,12 +51,6 @@ const ROTULOS: Record<TipoAviso, string> = {
 };
 
 const AVISOS = {
-  logoutConcluido: {
-    tipo: "sucesso",
-    texto:
-      "Sessão encerrada neste navegador. A sessão no provedor de identidade pode continuar ativa; em computadores compartilhados, feche o navegador.",
-  },
-  logoutSemSessao: { tipo: "informacao", texto: "A sessão profissional já não estava ativa neste navegador." },
   logoutRecusado: {
     tipo: "erro",
     texto:
@@ -53,6 +59,11 @@ const AVISOS = {
   logoutNaoConfirmado: {
     tipo: "erro",
     texto: "Não foi possível confirmar o encerramento. A sessão continua ativa; tente sair novamente.",
+  },
+  logoutSemVinculo: {
+    tipo: "atencao",
+    texto:
+      "A sessão apresentada ainda não estava preparada para o encerramento, que não foi solicitado. A sessão foi verificada novamente; tente sair outra vez.",
   },
   sessaoNaoAtiva: {
     tipo: "atencao",
@@ -96,7 +107,35 @@ const AVISOS = {
     tipo: "erro",
     texto: "Não foi possível confirmar o estado da sessão antes do acesso. Tente novamente.",
   },
+  perfilIndisponivel: {
+    tipo: "erro",
+    texto:
+      "Este navegador não oferece os recursos necessários para preparar o acesso com segurança. Abra o portal diretamente em HTTPS, em um navegador atualizado.",
+  },
+  perfilNaoPreparado: {
+    tipo: "erro",
+    texto:
+      "Não foi possível preparar este navegador para o acesso. Tente novamente; se o problema persistir, limpe os dados deste site no navegador.",
+  },
+  vinculoNaoPreparado: {
+    tipo: "erro",
+    texto: `${SESSAO_ATUAL_NAO_VERIFICADA} As ocorrências não serão apresentadas até que a sessão seja verificada novamente.`,
+  },
 } satisfies Record<string, Aviso>;
+
+function avisoAposLogout(origem: OrigemRevalidacao, resultado: ResultadoSessao): Aviso {
+  const prefixo = origem === "encerrada" ? SESSAO_SOLICITADA_ENCERRADA : SESSAO_JA_INATIVA;
+  const provedor = origem === "encerrada" ? ` ${SESSAO_NO_PROVEDOR}` : "";
+  const tipo: TipoAviso = origem === "encerrada" ? "sucesso" : "informacao";
+  switch (resultado.tipo) {
+    case "autenticada":
+      return { tipo, texto: `${prefixo} ${SESSAO_ATIVA_NO_PERFIL}${provedor}` };
+    case "ausente":
+      return { tipo, texto: `${prefixo} ${SEM_SESSAO_UTILIZAVEL}${provedor}` };
+    default:
+      return { tipo: "atencao", texto: `${prefixo} ${SESSAO_ATUAL_NAO_VERIFICADA}${provedor}` };
+  }
+}
 
 const ONDAS_FOTOGRAFIA = (
   <svg className={entrada.ondasFotografia} viewBox="0 0 904 130" preserveAspectRatio="none" focusable="false">
@@ -170,6 +209,7 @@ export function AreaProfissional({ apresentacao }: Props) {
   const [geracao, setGeracao] = useState(0);
   const [geracaoSuspensa, setGeracaoSuspensa] = useState<number | null>(null);
   const [aviso, setAviso] = useState<Aviso | null>(null);
+  const [vinculo, setVinculo] = useState<string | null>(null);
   const [operacao, setOperacao] = useState<Operacao | "redirecionando" | null>(null);
   const controle = useRef<Controle>({
     geracao: 0,
@@ -177,6 +217,7 @@ export function AreaProfissional({ apresentacao }: Props) {
     verificacao: null,
     operacao: null,
     envio: "ocioso",
+    vinculo: null,
   });
   const areaRef = useRef<HTMLDivElement>(null);
   const secaoSessaoRef = useRef<HTMLElement>(null);
@@ -185,8 +226,16 @@ export function AreaProfissional({ apresentacao }: Props) {
   const formularioRef = useRef<HTMLFormElement>(null);
   const campoCsrfRef = useRef<HTMLInputElement>(null);
 
+  function definirVinculo(novo: string | null): void {
+    controle.current.vinculo = novo;
+    setVinculo(novo);
+  }
+
   function definirSessao(nova: Sessao, mover = false): void {
     controle.current.sessao = nova;
+    if (nova === "anonima" || nova === "indeterminada") {
+      definirVinculo(null);
+    }
     focarTitulo.current = focarTitulo.current || mover;
     setSessao(nova);
   }
@@ -226,6 +275,7 @@ export function AreaProfissional({ apresentacao }: Props) {
   function aplicarSessao(resultado: ResultadoSessao, revalidacao: boolean): void {
     const anterior = controle.current.sessao;
     if (resultado.tipo === "autenticada") {
+      definirVinculo(resultado.csrfToken);
       if (anterior !== "autenticada") {
         definirSessao("autenticada");
       }
@@ -249,8 +299,15 @@ export function AreaProfissional({ apresentacao }: Props) {
             ? AVISOS.sessaoNaoAtivaComReconciliacao
             : AVISOS.sessaoNaoAtiva,
       );
+    } else if (resultado.tipo === "autenticada") {
+      avancarGeracao();
+      definirVinculo(resultado.csrfToken);
     } else {
       avancarGeracao();
+      definirVinculo(null);
+      if (envioInterrompido === "ocioso") {
+        setAviso(AVISOS.vinculoNaoPreparado);
+      }
     }
   }
 
@@ -312,25 +369,40 @@ export function AreaProfissional({ apresentacao }: Props) {
     let redirecionando = false;
     setAviso(null);
     try {
-      const csrf = await obterCsrf(controlador.signal);
+      const marcador = await garantirMarcadorPerfil();
       if (!vigente()) {
         return;
       }
-      if (csrf.tipo !== "obtido") {
-        setAviso(csrf.tipo === "login-em-andamento" ? AVISOS.loginEmAndamento : AVISOS.loginNaoPreparado);
+      if (marcador.tipo !== "preparado") {
+        setAviso(marcador.tipo === "indisponivel" ? AVISOS.perfilIndisponivel : AVISOS.perfilNaoPreparado);
         return;
       }
-      const atual = await consultarSessao(controlador.signal);
+      const preparo = await prepararLogin(controlador.signal);
       if (!vigente()) {
         return;
       }
-      if (atual.tipo === "autenticada") {
-        setAviso(AVISOS.loginComSessaoAtiva);
-        definirSessao("autenticada", true);
+      if (preparo.tipo === "sessao-ja-autenticada") {
+        const atual = await consultarSessao(controlador.signal);
+        if (!vigente()) {
+          return;
+        }
+        if (atual.tipo === "autenticada") {
+          setAviso(AVISOS.loginComSessaoAtiva);
+          definirVinculo(atual.csrfToken);
+          definirSessao("autenticada", true);
+        } else {
+          setAviso(AVISOS.loginSessaoIndeterminada);
+        }
         return;
       }
-      if (atual.tipo === "indeterminada") {
-        setAviso(AVISOS.loginSessaoIndeterminada);
+      if (preparo.tipo !== "obtido") {
+        setAviso(
+          preparo.tipo === "login-em-andamento"
+            ? AVISOS.loginEmAndamento
+            : preparo.tipo === "perfil-nao-preparado"
+              ? AVISOS.perfilNaoPreparado
+              : AVISOS.loginNaoPreparado,
+        );
         return;
       }
       const formulario = formularioRef.current;
@@ -338,7 +410,7 @@ export function AreaProfissional({ apresentacao }: Props) {
       if (formulario === null || campo === null) {
         return;
       }
-      campo.value = csrf.token;
+      campo.value = preparo.token;
       redirecionando = true;
       formulario.submit();
       setOperacao("redirecionando");
@@ -361,6 +433,7 @@ export function AreaProfissional({ apresentacao }: Props) {
     }
     if (resultado.tipo === "autenticada") {
       setAviso(seAtiva);
+      definirVinculo(resultado.csrfToken);
       definirSessao("autenticada", true);
     } else if (resultado.tipo === "ausente") {
       setAviso(AVISOS.sessaoNaoAtiva);
@@ -371,7 +444,23 @@ export function AreaProfissional({ apresentacao }: Props) {
     }
   }
 
+  async function revalidarAposLogout(controlador: AbortController, origem: OrigemRevalidacao): Promise<void> {
+    const geracaoInicial = controle.current.geracao;
+    const resultado = await consultarSessao(controlador.signal);
+    if (controle.current.geracao !== geracaoInicial || controlador.signal.aborted) {
+      return;
+    }
+    setAviso(avisoAposLogout(origem, resultado));
+    if (resultado.tipo === "autenticada") {
+      definirVinculo(resultado.csrfToken);
+      definirSessao("autenticada", true);
+    } else {
+      definirSessao(resultado.tipo === "ausente" ? "anonima" : "indeterminada", true);
+    }
+  }
+
   async function aoSair(): Promise<void> {
+    const vinculo = controle.current.vinculo;
     const controlador = iniciarOperacao("logout");
     if (controlador === undefined) {
       return;
@@ -382,26 +471,20 @@ export function AreaProfissional({ apresentacao }: Props) {
     const geracaoInicial = controle.current.geracao;
     const vigente = () => controle.current.geracao === geracaoInicial && !controlador.signal.aborted;
     try {
-      const csrf = await obterCsrf(controlador.signal);
-      if (!vigente()) {
+      if (vinculo === null) {
+        await reconciliar(AVISOS.logoutSemVinculo);
         return;
       }
-      if (csrf.tipo !== "obtido") {
-        await reconciliar(AVISOS.logoutNaoConfirmado);
-        return;
-      }
-      const resultado = await encerrarSessao(csrf.token, controlador.signal);
+      const resultado = await encerrarSessao(vinculo, controlador.signal);
       if (!vigente()) {
         return;
       }
       switch (resultado.tipo) {
         case "encerrada":
-          setAviso(AVISOS.logoutConcluido);
-          definirSessao("anonima", true);
+          await revalidarAposLogout(controlador, "encerrada");
           return;
         case "sessao-ausente":
-          setAviso(AVISOS.logoutSemSessao);
-          definirSessao("anonima", true);
+          await revalidarAposLogout(controlador, "ausente");
           return;
         case "csrf-recusado":
           await reconciliar(AVISOS.logoutRecusado);
@@ -418,6 +501,20 @@ export function AreaProfissional({ apresentacao }: Props) {
     if (geracaoDaLista === controle.current.geracao && controle.current.sessao === "autenticada") {
       encerrarSessaoApresentada(AVISOS.sessaoNaoAtiva);
     }
+  }
+
+  function aoVinculoInvalidoNaLista(geracaoDaLista: number): void {
+    if (geracaoDaLista === controle.current.geracao && controle.current.sessao === "autenticada") {
+      void verificarSessao(true);
+    }
+  }
+
+  function aoPrepararVinculoNovamente(): void {
+    if (controle.current.verificacao !== null || controle.current.operacao !== null) {
+      return;
+    }
+    setAviso(null);
+    void verificarSessao(true);
   }
 
   function aoEstadoDoEnvioNaLista(geracaoDaLista: number, estado: EstadoEnvio): void {
@@ -615,11 +712,24 @@ export function AreaProfissional({ apresentacao }: Props) {
                 <p className={`${estilos.mensagem} ${estilos.confirmandoSessao}`} role="status" aria-busy="true">
                   Confirmando a sessão antes de apresentar as ocorrências…
                 </p>
+              ) : vinculo === null ? (
+                <section className={estilos.mensagem} aria-labelledby={`${idTitulo}-vinculo`}>
+                  <h2 id={`${idTitulo}-vinculo`}>Sessão não verificada</h2>
+                  <p>
+                    {SESSAO_ATUAL_NAO_VERIFICADA} Nenhuma ocorrência será consultada até que a sessão seja verificada
+                    novamente.
+                  </p>
+                  <button type="button" className={estilos.botaoSecundario} onClick={aoPrepararVinculoNovamente}>
+                    Verificar novamente
+                  </button>
+                </section>
               ) : (
                 <ListaOcorrencias
                   key={geracao}
                   geracao={geracao}
+                  csrfToken={vinculo}
                   aoSessaoAusente={aoSessaoAusenteNaLista}
+                  aoVinculoInvalido={aoVinculoInvalidoNaLista}
                   aoEstadoDoEnvio={aoEstadoDoEnvioNaLista}
                 />
               )}

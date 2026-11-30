@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { COOKIE_TRANSACAO } from "../src/lib/autenticacao/cookies";
+import { criarSessaoDeTeste, iniciarTransacaoDeTeste } from "./helpers/sessao-de-teste";
+import { MARCADOR_PADRAO } from "./helpers/ambiente-autenticacao";
 
 const CAMINHO_CSRF = "/api/profissional/auth/csrf";
 const CAMINHO_CALLBACK = "/api/profissional/auth/callback";
@@ -70,34 +72,37 @@ describe("HEAD nas rotas de autenticação que têm efeitos colaterais", () => {
 
   it("HEAD /csrf não invalida nem substitui o contexto ou a transação existentes", async () => {
     const servico = await servicoGlobal();
-    const contexto = servico.iniciarContexto();
-    const transacao = servico.iniciarTransacao({ state: "s", nonce: "n", codeVerifier: "v" });
+    const contexto = servico.iniciarContexto(MARCADOR_PADRAO);
+    const transacao = iniciarTransacaoDeTeste(servico);
     const rota = await carregar("csrf");
 
     for (const identificador of [contexto.identificador, transacao.identificador]) {
       const resposta = (await rota.HEAD?.(
-        new Request(`${ORIGEM}${CAMINHO_CSRF}`, { method: "HEAD", headers: { cookie: `${COOKIE_TRANSACAO}=${identificador}` } }),
+        new Request(`${ORIGEM}${CAMINHO_CSRF}?finalidade=login`, {
+          method: "HEAD",
+          headers: { cookie: `__Host-aph-perfil=${MARCADOR_PADRAO}; ${COOKIE_TRANSACAO}=${identificador}` },
+        }),
       )) as Response;
       expectarRespostaSemEfeitos(resposta);
     }
 
-    expect(servico.obterContexto(contexto.identificador)).toEqual({ csrfToken: contexto.csrfToken });
-    expect(servico.reivindicarTransacao(transacao.identificador)).toBeDefined();
+    expect(servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)?.csrfToken).toBe(contexto.csrfToken);
+    expect(servico.reivindicarTransacao(transacao.identificador, transacao.marcador)).toBeDefined();
   });
 
   it("HEAD /callback responde 405 sem consumir a transação, sem cookie e sem troca de código", async () => {
     const fetchEspiao = vi.spyOn(globalThis, "fetch");
     const servico = await servicoGlobal();
     const reivindicarTransacao = vi.spyOn(servico, "reivindicarTransacao");
-    const criarSessao = vi.spyOn(servico, "criarSessao");
-    const transacao = servico.iniciarTransacao({ state: "state-ficticio", nonce: "n", codeVerifier: "v" });
+    const criarSessao = vi.spyOn(servico, "instalarSessao");
+    const transacao = iniciarTransacaoDeTeste(servico, { state: "state-ficticio" });
     reivindicarTransacao.mockClear();
     const rota = await carregar("callback");
 
     const resposta = (await rota.HEAD?.(
       new Request(`${ORIGEM}${CAMINHO_CALLBACK}?code=codigo&state=state-ficticio`, {
         method: "HEAD",
-        headers: { cookie: `${COOKIE_TRANSACAO}=${transacao.identificador}` },
+        headers: { cookie: `__Host-aph-perfil=${transacao.marcador}; ${COOKIE_TRANSACAO}=${transacao.identificador}` },
       }),
     )) as Response;
 
@@ -105,14 +110,14 @@ describe("HEAD nas rotas de autenticação que têm efeitos colaterais", () => {
     expect(reivindicarTransacao).not.toHaveBeenCalled();
     expect(criarSessao).not.toHaveBeenCalled();
     expect(fetchEspiao).not.toHaveBeenCalled();
-    expect(servico.reivindicarTransacao(transacao.identificador)).toBeDefined();
+    expect(servico.reivindicarTransacao(transacao.identificador, transacao.marcador)).toBeDefined();
   });
 
   it("HEAD /ocorrencias responde 405 sem ler a sessão, sem renovar tokens e sem consultar a API", async () => {
     vi.stubEnv("BACKEND_API_ORIGIN", "http://127.0.0.1:9");
     const fetchEspiao = vi.spyOn(globalThis, "fetch");
     const servico = await servicoGlobal();
-    const sessao = servico.criarSessao({
+    const sessao = criarSessaoDeTeste(servico, {
       assunto: "profissional-ficticio",
       nivelAutenticacao: 2,
       accessToken: "access-token-ficticio-confidencial",

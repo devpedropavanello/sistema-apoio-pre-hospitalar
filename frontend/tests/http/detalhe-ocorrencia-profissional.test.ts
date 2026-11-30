@@ -8,6 +8,7 @@ import {
   iniciarProvedorOidcHttps,
   type ProvedorOidcHttps,
 } from "./helpers/provedor-oidc-https";
+import { CAMINHO_PREPARACAO_LOGIN, comVinculo, cookiePerfil, novoMarcador, registrarVinculo } from "./helpers/perfil-http";
 import { iniciarServidorNext, type ServidorNext } from "./helpers/servidor-next";
 
 const ORIGEM_PUBLICA = "https://painel.exemplo.test";
@@ -66,26 +67,32 @@ function cookieDe(resposta: Response, nome: string): string {
 }
 
 async function autenticar(base: string, oidc: ProvedorOidcHttps): Promise<string> {
-  const contexto = await fetch(`${base}/api/profissional/auth/csrf`);
+  const perfil = cookiePerfil(novoMarcador());
+  const contexto = await fetch(`${base}${CAMINHO_PREPARACAO_LOGIN}`, { headers: { cookie: perfil } });
   expect(contexto.status).toBe(200);
   const { csrfToken } = (await contexto.json()) as { csrfToken: string };
 
   const login = await fetch(`${base}/api/profissional/auth/login`, {
     method: "POST",
     redirect: "manual",
-    headers: { origin: ORIGEM_PUBLICA, cookie: cookieDe(contexto, COOKIE_TRANSACAO), "x-csrf-token": csrfToken },
+    headers: { origin: ORIGEM_PUBLICA, cookie: `${perfil}; ${cookieDe(contexto, COOKIE_TRANSACAO)}`, "x-csrf-token": csrfToken },
   });
   expect(login.status).toBe(303);
   const autorizacao = new URL(login.headers.get("location") ?? "about:blank");
+  const state = oidc.parametrosAutorizacao(autorizacao).get("state") ?? "";
   const codigo = oidc.emitirCodigo(autorizacao);
-  const parametros = new URLSearchParams({ code: codigo, state: autorizacao.searchParams.get("state") ?? "" });
+  const parametros = new URLSearchParams({ code: codigo, state });
 
   const callback = await fetch(`${base}/api/profissional/auth/callback?${parametros.toString()}`, {
     redirect: "manual",
-    headers: { cookie: cookieDe(login, COOKIE_TRANSACAO) },
+    headers: { cookie: `${perfil}; ${cookieDe(login, COOKIE_TRANSACAO)}` },
   });
   expect(callback.status).toBe(303);
-  return cookieDe(callback, COOKIE_SESSAO);
+  const cookie = `${perfil}; ${cookieDe(callback, COOKIE_SESSAO)}`;
+  const sessao = await fetch(`${base}/api/profissional/auth/sessao`, { headers: comVinculo(cookie) });
+  expect(sessao.status).toBe(200);
+  registrarVinculo(cookie, ((await sessao.json()) as { csrfToken: string }).csrfToken);
+  return cookie;
 }
 
 async function conteudoExposto(resposta: Response): Promise<string> {
@@ -158,7 +165,7 @@ describe("GET /api/profissional/ocorrencias/{id} na composição real do Next.js
     expect(await semSessao.json()).toMatchObject({ autenticado: false, codigo: "SESSAO_AUSENTE" });
     expect(semSessao.headers.get("cache-control")).toBe("no-store");
     expect(forjada.status).toBe(401);
-    expect(forjada.headers.getSetCookie().some((cookie) => cookie.startsWith(`${COOKIE_SESSAO}=;`))).toBe(true);
+    expect(forjada.headers.getSetCookie()).toEqual([]);
     expect(upstream.requisicoes).toHaveLength(consultasAntes);
   });
 
@@ -170,9 +177,9 @@ describe("GET /api/profissional/ocorrencias/{id} na composição real do Next.js
     const consultasAntes = upstream.requisicoes.length;
 
     const recebida = await consultarDetalhe(base, ID_RECEBIDA, {
-      headers: { cookie, "x-role": "CENTRAL", origin: "https://outra.exemplo.test" },
+      headers: comVinculo(cookie, { "x-role": "CENTRAL", origin: "https://outra.exemplo.test" }),
     });
-    const avaliada = await consultarDetalhe(base, ID_AVALIADA, { headers: { cookie } });
+    const avaliada = await consultarDetalhe(base, ID_AVALIADA, { headers: comVinculo(cookie) });
 
     expect(recebida.status).toBe(200);
     expect(avaliada.status).toBe(200);
@@ -215,7 +222,7 @@ describe("GET /api/profissional/ocorrencias/{id} na composição real do Next.js
     try {
       const cookie = await autenticar(base, oidc);
 
-      const resposta = await consultarDetalhe(base, ID_RECEBIDA, { headers: { cookie } });
+      const resposta = await consultarDetalhe(base, ID_RECEBIDA, { headers: comVinculo(cookie) });
 
       expect(resposta.status).toBe(200);
       expect(await resposta.json()).toEqual({ ocorrencia: DETALHE_RECEBIDA, podeAvaliar: false });
@@ -228,7 +235,7 @@ describe("GET /api/profissional/ocorrencias/{id} na composição real do Next.js
     const { base } = exigir(servidor);
     const cookie = await autenticar(base, exigir(provedor));
 
-    const resposta = await consultarDetalhe(base, ID_INEXISTENTE, { headers: { cookie } });
+    const resposta = await consultarDetalhe(base, ID_INEXISTENTE, { headers: comVinculo(cookie) });
     const texto = await resposta.text();
 
     expect(resposta.status).toBe(404);
@@ -251,7 +258,7 @@ describe("GET /api/profissional/ocorrencias/{id} na composição real do Next.js
     const cookie = await autenticar(base, exigir(provedor));
     const consultasAntes = upstream.requisicoes.length;
 
-    const resposta = await consultarDetalhe(base, segmento, { headers: { cookie } });
+    const resposta = await consultarDetalhe(base, segmento, { headers: comVinculo(cookie) });
 
     expect(resposta.status).toBe(status);
     if (status === 400) {
@@ -321,10 +328,10 @@ describe("GET /api/profissional/ocorrencias/{id} na composição real do Next.js
     const consultasAntes = upstream.requisicoes.length;
 
     const retencao = oidc.reterRenovacoes();
-    const detalhe = consultarDetalhe(base, ID_RECEBIDA, { headers: { cookie } });
+    const detalhe = consultarDetalhe(base, ID_RECEBIDA, { headers: comVinculo(cookie) });
     await oidc.aguardarRenovacoes(renovacoesAntes + 1);
-    const listagem = fetch(`${base}${CAMINHO_LISTAGEM}`, { headers: { cookie } });
-    const drenagem = await fetch(`${base}/api/profissional/auth/sessao`, { headers: { cookie } });
+    const listagem = fetch(`${base}${CAMINHO_LISTAGEM}`, { headers: comVinculo(cookie) });
+    const drenagem = await fetch(`${base}/api/profissional/auth/sessao`, { headers: comVinculo(cookie) });
     expect(drenagem.status).toBe(200);
     expect(upstream.requisicoes).toHaveLength(consultasAntes);
     retencao.liberar();
@@ -348,13 +355,13 @@ describe("GET /api/profissional/ocorrencias/{id} na composição real do Next.js
     const oidc = exigir(provedor);
     const upstream = exigir(api);
     const cookie = await autenticar(base, oidc);
-    const csrf = await fetch(`${base}/api/profissional/auth/csrf`, { headers: { cookie } });
+    const csrf = await fetch(`${base}/api/profissional/auth/csrf`, { headers: comVinculo(cookie) });
     const { csrfToken } = (await csrf.json()) as { csrfToken: string };
     const renovacoesAntes = oidc.renovacoesRecebidas.length;
     const consultasAntes = upstream.requisicoes.length;
 
     const retencao = oidc.reterRenovacoes();
-    const pendente = consultarDetalhe(base, ID_RECEBIDA, { headers: { cookie } });
+    const pendente = consultarDetalhe(base, ID_RECEBIDA, { headers: comVinculo(cookie) });
     await oidc.aguardarRenovacoes(renovacoesAntes + 1);
     const logout = await fetch(`${base}/api/profissional/auth/logout`, {
       method: "POST",
@@ -367,7 +374,7 @@ describe("GET /api/profissional/ocorrencias/{id} na composição real do Next.js
     expect(resposta.status).toBe(401);
     expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(upstream.requisicoes).toHaveLength(consultasAntes);
-    const posterior = await consultarDetalhe(base, ID_RECEBIDA, { headers: { cookie } });
+    const posterior = await consultarDetalhe(base, ID_RECEBIDA, { headers: comVinculo(cookie) });
     expect(posterior.status).toBe(401);
     expect(upstream.requisicoes).toHaveLength(consultasAntes);
   });

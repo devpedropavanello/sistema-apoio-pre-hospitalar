@@ -288,6 +288,56 @@ class KeycloakRealmImportacaoRealTest {
     }
 
     @Test
+    void discoveryAnunciaOEndpointParNaRotaCanonicaSobOIssuer() throws Exception {
+        String discovery = obter(identidade.urlPublica(
+                "/realms/" + REALM + "/.well-known/openid-configuration"));
+
+        assertEquals(identidade.issuerEsperado() + "/protocol/openid-connect/ext/par/request",
+                JsonPath.read(discovery, "$.pushed_authorization_request_endpoint"));
+        assertEquals(Boolean.FALSE, JsonPath.read(discovery, "$.require_pushed_authorization_requests"));
+    }
+
+    @Test
+    void clientDoBffImportadoExigePushedAuthorizationRequests() {
+        String json = cliente("pre-hospitalar-bff");
+
+        assertEquals("true", JsonPath.read(json, "$.attributes['require.pushed.authorization.requests']"));
+    }
+
+    @Test
+    void exigenciaDeParNaoSePropagaParaOutrosClientsDoRealmImportado() {
+        List<String> clientIds = JsonPath.read(
+                identidade.kcadm("get", "clients", "-r", REALM, "--fields", "clientId"), "$[*].clientId");
+
+        List<String> exigemPar = clientIds.stream()
+                .filter(clientId -> "true".equals(atributosDe(clientId).get("require.pushed.authorization.requests")))
+                .toList();
+        assertTrue(clientIds.containsAll(List.of("pre-hospitalar-api", "pre-hospitalar-bff", "account")),
+                "Listagem de clients incompleta");
+        assertEquals(List.of("pre-hospitalar-bff"), exigemPar);
+    }
+
+    @Test
+    void realmVersionadoDeclaraParSomenteNoBffEPreservaOsDemaisAtributosDeSeguranca() {
+        String realm = IdentidadeDescartavel.textoDoRealmVersionado();
+        List<Map<String, Object>> atributosDoBff = JsonPath.read(realm,
+                "$.clients[?(@.clientId == 'pre-hospitalar-bff')].attributes");
+
+        assertEquals(1, atributosDoBff.size());
+        assertEquals(Map.of(
+                "pkce.code.challenge.method", "S256",
+                "minimum.acr.value", "2",
+                "require.pushed.authorization.requests", "true",
+                "access.token.lifespan", "300",
+                "access.token.signed.response.alg", "RS256",
+                "id.token.signed.response.alg", "RS256"), atributosDoBff.get(0));
+        assertEquals(List.of("pre-hospitalar-api", "pre-hospitalar-bff"), JsonPath.read(realm, "$.clients[*].clientId"));
+        assertEquals(List.of(), JsonPath.read(realm, "$.clients[?(@.clientId != 'pre-hospitalar-bff')].attributes"));
+        assertFalse(realm.contains("parRequestUriLifespan"), "Política PAR do realm não deve ser alterada");
+        assertEquals(1, realm.split("require\\.pushed\\.authorization\\.requests", -1).length - 1);
+    }
+
+    @Test
     void claimAcrVemDoMapeadorNativoDoKeycloakENenhumMapeadorFixoDefineAcr() {
         String bff = cliente("pre-hospitalar-bff");
         List<String> escopos = JsonPath.read(bff, "$.defaultClientScopes");
@@ -432,6 +482,11 @@ class KeycloakRealmImportacaoRealTest {
 
     private static int tamanho(String jsonArray) {
         return ((List<?>) JsonPath.read(jsonArray, "$")).size();
+    }
+
+    private static Map<String, Object> atributosDe(String clientId) {
+        Map<String, Object> atributos = JsonPath.read(cliente(clientId), "$.attributes");
+        return atributos == null ? Map.of() : atributos;
     }
 
     private static String cliente(String clientId) {

@@ -5,6 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AreaProfissional } from "../src/features/profissional/area-profissional";
 import { nomeDoCartao, padraoDoCartao } from "./helpers/cartao-ocorrencia";
 
+vi.mock("../src/features/profissional/perfil-navegador", () => ({
+  garantirMarcadorPerfil: vi.fn(async () => ({ tipo: "preparado" })),
+}));
+
+
 const SESSAO = "GET /api/profissional/auth/sessao";
 const CSRF = "GET /api/profissional/auth/csrf";
 const ocorrencias = (pagina: number) => `GET /api/profissional/ocorrencias?page=${pagina}&size=20`;
@@ -64,9 +69,8 @@ function json(status: number, corpo: unknown): Response {
   return new Response(JSON.stringify(corpo), { status, headers: { "Content-Type": "application/json" } });
 }
 
-const sessaoAtiva = () => json(200, { autenticado: true });
+const sessaoAtiva = (vinculo: string = TOKEN_CSRF) => json(200, { autenticado: true, csrfToken: vinculo });
 const sessaoAusente = () => json(401, { autenticado: false, codigo: "SESSAO_AUSENTE", mensagem: "x" });
-const csrf = () => json(200, { csrfToken: TOKEN_CSRF });
 const conflito = () => json(409, { codigo: "OCORRENCIA_JA_AVALIADA", mensagem: "x" });
 
 function pagina(page: number, itens: unknown[], totalElementos: number): Response {
@@ -103,7 +107,6 @@ async function aguardarListagem(): Promise<void> {
 
 async function renderizarAutenticado(itens: unknown[] = [ITEM_A, ITEM_B], total = itens.length) {
   programar(SESSAO, sessaoAtiva());
-  programar(CSRF, csrf());
   programar(ocorrencias(0), pagina(0, itens, total));
   render(<AreaProfissional />);
   await aguardarListagem();
@@ -257,7 +260,8 @@ describe("401 fora do contrato na avaliação", () => {
     });
 
     expect(quantas(avaliacao(ID_A))).toBe(1);
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
   });
 });
 
@@ -289,8 +293,7 @@ describe("reconciliação interrompida pela revalidação da sessão", () => {
     expect(avisoDaSessao().textContent).not.toMatch(AFIRMACOES_PROIBIDAS);
     expectSemConteudoDaSessaoAnterior();
 
-    programar(CSRF, csrf());
-    programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
+      programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
     await resolver(sessao, sessaoAtiva());
     await aguardarListagem();
     await resolver(consulta, detalheAvaliada(ID_A, DESCRICAO_TARDIA));
@@ -300,15 +303,15 @@ describe("reconciliação interrompida pela revalidação da sessão", () => {
     expect(screen.getByRole("button", { name: nomeDoCartao(ID_A) })).toBeTruthy();
     expect(quantas(avaliacao(ID_A))).toBe(1);
     expect(quantas(detalhe(ID_A))).toBe(2);
-    expect(quantas(CSRF)).toBe(2);
+    expect(quantas(SESSAO)).toBe(2);
+    expect(quantas(CSRF)).toBe(0);
     expect(document.documentElement.outerHTML).not.toContain(TOKEN_CSRF);
   });
 
   it("a nova geração carrega dados da sessão vigente e uma nova avaliação exige consulta, edição, revisão e confirmação", async () => {
     const consulta = await iniciarReconciliacaoPendente(conflito());
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
-    programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
+      programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
 
     recuperarFoco();
     await aguardarListagem();
@@ -347,8 +350,7 @@ describe("reconciliação interrompida pela revalidação da sessão", () => {
     await confirmar();
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/ainda a apresenta como RECEBIDA/i));
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
-    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
+      programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
     recuperarFoco();
     await aguardarListagem();
@@ -364,8 +366,7 @@ describe("reconciliação interrompida pela revalidação da sessão", () => {
     await confirmar();
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/já havia sido avaliada/i));
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
-    programar(ocorrencias(0), pagina(0, [{ ...ITEM_A, status: "AVALIADA" }], 1));
+      programar(ocorrencias(0), pagina(0, [{ ...ITEM_A, status: "AVALIADA" }], 1));
 
     recuperarFoco();
     await aguardarListagem();
@@ -377,8 +378,7 @@ describe("reconciliação interrompida pela revalidação da sessão", () => {
     await iniciarReconciliacaoPendente(conflito());
     await userEvent.click(within(secaoDetalhe()).getByRole("button", { name: "Fechar detalhe" }));
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
-    programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
+      programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
 
     recuperarFoco();
     await aguardarListagem();
@@ -391,8 +391,7 @@ describe("preparação do envio versus POST iniciado", () => {
   it("revalidação com a revisão aberta e nenhum POST iniciado não afirma possibilidade de registro", async () => {
     await prepararRevisao();
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
-    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
+      programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
     recuperarFoco();
     await aguardarListagem();
@@ -408,8 +407,7 @@ describe("preparação do envio versus POST iniciado", () => {
     await confirmar();
     await waitFor(() => expect(quantas(avaliacao(ID_A))).toBe(1));
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
-    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
+      programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
     recuperarFoco();
     await aguardarListagem();
@@ -429,7 +427,8 @@ describe("preparação do envio versus POST iniciado", () => {
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/validação de segurança/i));
     const envio = chamadas.find((chamada) => chamada.chave === avaliacao(ID_A));
     expect(new Headers(envio?.init.headers).get("x-csrf-token")).toBe(TOKEN_CSRF);
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
   });
 });
 

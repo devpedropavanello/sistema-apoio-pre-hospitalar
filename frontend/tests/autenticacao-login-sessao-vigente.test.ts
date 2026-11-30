@@ -13,6 +13,7 @@ import {
   requisicaoLogout,
   valorDoCookie,
   type AmbienteAutenticacao,
+  MARCADOR_PADRAO,
 } from "./helpers/ambiente-autenticacao";
 
 const CAMINHO_CSRF = "/api/profissional/auth/csrf";
@@ -50,8 +51,8 @@ async function sessaoEContextoNoMesmoNavegador(ambiente: AmbienteAutenticacao) {
 
 function espionarEfeitos(ambiente: AmbienteAutenticacao) {
   return {
-    consumirContexto: vi.spyOn(ambiente.servico, "consumirContexto"),
-    iniciarTransacao: vi.spyOn(ambiente.servico, "iniciarTransacao"),
+    consumirContexto: vi.spyOn(ambiente.servico, "aceitarLogin"),
+    iniciarTransacao: vi.spyOn(ambiente.servico, "aceitarLogin"),
     criarSessao: ambiente.criarSessao,
     invalidarSessao: vi.spyOn(ambiente.servico, "invalidarSessao"),
   };
@@ -102,7 +103,7 @@ describe("POST /api/profissional/auth/login com sessão profissional vigente", (
       expect(efeitos.iniciarTransacao).not.toHaveBeenCalled();
       expect(efeitos.criarSessao).not.toHaveBeenCalled();
       expect(efeitos.invalidarSessao).not.toHaveBeenCalled();
-      expect(ambiente.servico.obterContexto(contexto.identificador)).toEqual({ csrfToken: contexto.csrfToken });
+      expect(ambiente.servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)?.csrfToken).toBe(contexto.csrfToken);
       expect(ambiente.servico.obterSessao(sessao.identificador)).toBe(registro);
       await expectarSessaoVigente(ambiente, sessao.cookie);
     },
@@ -114,7 +115,7 @@ describe("POST /api/profissional/auth/login com sessão profissional vigente", (
 
     const rejeitado = await ambiente.handlers.login(requisicaoLogin({ cookie, token: contexto.csrfToken }));
     const logout = await ambiente.handlers.logout(requisicaoLogout({ cookie, token: sessao.csrfToken }));
-    expect(ambiente.servico.obterContexto(contexto.identificador)).toBeUndefined();
+    expect(ambiente.servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)).toBeUndefined();
     const novoContexto = await prepararContexto(ambiente);
     const aceito = await ambiente.handlers.login(
       requisicaoLogin({ cookie: novoContexto.cookie, token: novoContexto.csrfToken }),
@@ -134,7 +135,7 @@ describe("POST /api/profissional/auth/login com sessão profissional vigente", (
     async (_caso, codigo, status, cookieContexto, token) => {
       const ambiente = criarAmbiente();
       const { sessao, contexto } = await sessaoEContextoNoMesmoNavegador(ambiente);
-      const obterSessao = vi.spyOn(ambiente.servico, "obterSessao");
+      const obterSessao = vi.spyOn(ambiente.servico, "inspecionarSessao");
       const efeitos = espionarEfeitos(ambiente);
 
       const resposta = await ambiente.handlers.login(
@@ -158,7 +159,7 @@ describe("POST /api/profissional/auth/login com sessão profissional vigente", (
   it("rejeita Origin divergente com sessão vigente sem ler a sessão", async () => {
     const ambiente = criarAmbiente();
     const { contexto, cookie } = await sessaoEContextoNoMesmoNavegador(ambiente);
-    const obterSessao = vi.spyOn(ambiente.servico, "obterSessao");
+    const obterSessao = vi.spyOn(ambiente.servico, "inspecionarSessao");
 
     const resposta = await ambiente.handlers.login(
       requisicaoLogin({ cookie, token: contexto.csrfToken, origem: "https://atacante.exemplo.test" }),
@@ -168,7 +169,7 @@ describe("POST /api/profissional/auth/login com sessão profissional vigente", (
     expect(await resposta.json()).toMatchObject({ codigo: "CSRF_INVALIDO" });
     expectarRespostaSemEfeitos(resposta);
     expect(obterSessao).not.toHaveBeenCalled();
-    expect(ambiente.servico.obterContexto(contexto.identificador)).toEqual({ csrfToken: contexto.csrfToken });
+    expect(ambiente.servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)?.csrfToken).toBe(contexto.csrfToken);
   });
 });
 
@@ -205,7 +206,7 @@ describe("POST /api/profissional/auth/login sem sessão profissional vigente", (
     expect(resposta.headers.getSetCookie()).toHaveLength(1);
   });
 
-  it("trata cookie de sessão duplicado como ausência de sessão identificável, como GET /csrf", async () => {
+  it("trata cookie de sessão duplicado como sessão inacessível: o novo login é aceito e supera a sessão anterior", async () => {
     const ambiente = criarAmbiente();
     const sessao = await autenticar(ambiente);
     const contexto = await prepararContexto(ambiente);
@@ -219,7 +220,7 @@ describe("POST /api/profissional/auth/login sem sessão profissional vigente", (
 
     expect(resposta.status).toBe(303);
     expect(valorDoCookie(resposta, NOME_COOKIE_SESSAO)).toBeUndefined();
-    await expectarSessaoVigente(ambiente, sessao.cookie);
+    expect((await ambiente.handlers.sessao(requisicaoGet(CAMINHO_SESSAO, sessao.cookie))).status).toBe(401);
   });
 
   it("permite novo login depois do logout concluído, mesmo com o cookie da sessão encerrada reapresentado", async () => {
@@ -255,7 +256,7 @@ describe("POST /api/profissional/auth/login sem sessão profissional vigente", (
       },
     );
     const contexto = await prepararContexto(ambiente);
-    const iniciarTransacao = vi.spyOn(ambiente.servico, "iniciarTransacao");
+    const iniciarTransacao = vi.spyOn(ambiente.servico, "aceitarLogin");
 
     const retido = ambiente.handlers.login(requisicaoLogin({ cookie: contexto.cookie, token: contexto.csrfToken }));
     await alcancada.promessa;
@@ -263,11 +264,12 @@ describe("POST /api/profissional/auth/login sem sessão profissional vigente", (
       requisicaoLogin({ cookie: contexto.cookie, token: contexto.csrfToken }),
     );
     const destino = new URL(concorrente.headers.get("location") ?? "about:blank");
-    ambiente.provedor.nonceDaUltimaAutorizacao.valor = destino.searchParams.get("nonce") ?? "";
+    const parametros = ambiente.provedor.parametrosAutorizacao(destino);
+    ambiente.provedor.nonceDaUltimaAutorizacao.valor = parametros?.get("nonce") ?? "";
     const callback = await ambiente.handlers.callback(
       requisicaoCallback({
         cookie: `${NOME_COOKIE_TRANSACAO}=${valorDoCookie(concorrente, NOME_COOKIE_TRANSACAO) ?? ""}`,
-        state: destino.searchParams.get("state") ?? "",
+        state: parametros?.get("state") ?? "",
       }),
     );
     const cookieSessao = `${NOME_COOKIE_SESSAO}=${valorDoCookie(callback, NOME_COOKIE_SESSAO) ?? ""}`;
@@ -279,7 +281,7 @@ describe("POST /api/profissional/auth/login sem sessão profissional vigente", (
     expect(tardio.status).toBe(400);
     expect(await tardio.json()).toMatchObject({ codigo: "TRANSACAO_INVALIDA" });
     expectarRespostaSemEfeitos(tardio);
-    expect(iniciarTransacao).toHaveBeenCalledTimes(1);
+    expect(iniciarTransacao.mock.results.filter((resultado) => resultado.value.tipo === "aceito")).toHaveLength(1);
     await expectarSessaoVigente(ambiente, cookieSessao);
     const csrf = await ambiente.handlers.csrf(requisicaoGet(CAMINHO_CSRF, cookieSessao));
     expect(csrf.headers.getSetCookie()).toEqual([]);

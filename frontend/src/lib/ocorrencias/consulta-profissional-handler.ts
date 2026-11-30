@@ -1,14 +1,15 @@
 import "server-only";
 
-import { COOKIE_SESSAO, expirarCookie, lerCookie } from "../autenticacao/cookies";
+import { COOKIE_SESSAO, lerCookie, lerMarcadorPerfil } from "../autenticacao/cookies";
 import type { RenovadorTokens } from "../autenticacao/renovacao";
 import { respostaErro, respostaJson } from "../autenticacao/respostas";
-import type { ServicoSessoes } from "../autenticacao/sessao";
+import type { ServicoSessoes, SessaoProfissional } from "../autenticacao/sessao";
 import { CorpoIlegivelError, lerTextoLimitado } from "./leitura-limitada";
 import { UUID, ehInstanteValido, resolverDestino } from "./registro-handler";
 import { ehStatusOcorrenciaProfissional, type PaginaOcorrenciasProfissional, type ResumoOcorrenciaProfissional } from "./tipos";
 
 const LIMITE_CORPO_BYTES = 64 * 1024;
+const CABECALHO_CSRF = "x-csrf-token";
 const PARAMETROS_PAGINACAO = ["page", "size"] as const;
 const TAMANHO_MINIMO_PAGINA = 1;
 const TAMANHO_MAXIMO_PAGINA = 50;
@@ -59,10 +60,6 @@ function erro(codigo: CodigoErroConsulta): Response {
 
 function erroPaginacao(codigo: string, campo: ParametroPaginacao): Response {
   return respostaJson(400, { codigo, campo, mensagem: MENSAGEM_PAGINACAO_INVALIDA });
-}
-
-function sessaoDesconhecidaNaEntrada(): Response {
-  return respostaErro("SESSAO_AUSENTE", [expirarCookie(COOKIE_SESSAO)]);
 }
 
 function sessaoEncerradaDuranteConsulta(): Response {
@@ -180,14 +177,27 @@ export function criarConsultaOcorrenciasProfissionalHandler(
   }
 
   async function consultar(request: Request): Promise<Response> {
-    const identificador = lerCookie(request, COOKIE_SESSAO);
-    if (identificador === undefined) {
-      return respostaErro("SESSAO_AUSENTE");
+    const autorizacao = servico.autorizarComVinculo(
+      lerCookie(request, COOKIE_SESSAO),
+      lerMarcadorPerfil(request),
+      request.headers.get(CABECALHO_CSRF),
+      true,
+    );
+    switch (autorizacao.tipo) {
+      case "ausente":
+        return respostaErro("SESSAO_AUSENTE");
+      case "vinculo-invalido":
+        return respostaErro("VINCULO_SESSAO_INVALIDO");
     }
-    if (servico.obterSessao(identificador) === undefined) {
-      return sessaoDesconhecidaNaEntrada();
-    }
+    return consultarAutorizada(request, autorizacao.identificador, autorizacao.sessao);
+  }
 
+  async function consultarAutorizada(
+    request: Request,
+    identificador: string,
+    sessao: SessaoProfissional,
+  ): Promise<Response> {
+    const vigente = () => servico.autoridadeVigente(identificador, sessao);
     const destino = resolverDestino(dependencias.obterOrigem());
     if (destino === undefined) {
       return erro("CONSULTA_NAO_CONFIGURADA");
@@ -202,6 +212,9 @@ export function criarConsultaOcorrenciasProfissionalHandler(
         return respostaErro("SERVICO_NAO_CONFIGURADO");
       case "PROVEDOR_INDISPONIVEL":
         return respostaErro("PROVEDOR_INDISPONIVEL");
+    }
+    if (!vigente()) {
+      return sessaoEncerradaDuranteConsulta();
     }
 
     const controlador = new AbortController();
@@ -220,7 +233,8 @@ export function criarConsultaOcorrenciasProfissionalHandler(
         redirect: "error",
         signal: controlador.signal,
       });
-      return await traduzirResposta(resposta, identificador);
+      const traduzida = await traduzirResposta(resposta, identificador);
+      return vigente() ? traduzida : sessaoEncerradaDuranteConsulta();
     } catch (falha) {
       if (expirou) {
         return erro("TEMPO_ESGOTADO");

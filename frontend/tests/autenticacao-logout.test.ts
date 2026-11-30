@@ -14,8 +14,10 @@ import {
   requisicaoLogout,
   valorDoCookie,
   type AmbienteAutenticacao,
+  MARCADOR_PADRAO,
 } from "./helpers/ambiente-autenticacao";
 import { CLIENT_SECRET, ORIGEM_PUBLICA } from "./helpers/provedor-oidc-falso";
+import { criarSessaoDeTeste } from "./helpers/sessao-de-teste";
 
 const CAMINHO_CSRF = "/api/profissional/auth/csrf";
 const CAMINHO_SESSAO = "/api/profissional/auth/sessao";
@@ -28,22 +30,12 @@ const DADOS_SESSAO = {
   refreshToken: "refresh-token-ficticio-confidencial",
 };
 
-function sessaoDireta(ambiente: AmbienteAutenticacao) {
-  const criada = ambiente.servico.criarSessao(DADOS_SESSAO);
-  return { ...criada, cookie: `${NOME_COOKIE_SESSAO}=${criada.identificador}` };
+function sessaoDireta(ambiente: AmbienteAutenticacao, marcador?: string) {
+  return criarSessaoDeTeste(ambiente.servico, DADOS_SESSAO, marcador);
 }
 
-function atributos(linha: string | undefined): string[] {
-  return (linha ?? "").split(";").map((parte) => parte.trim());
-}
-
-function expectarCookieExpirado(resposta: Response, nome: string) {
-  const linha = linhaDoCookie(resposta, nome);
-  expect(linha?.startsWith(`${nome}=;`)).toBe(true);
-  expect(atributos(linha)).toEqual(
-    expect.arrayContaining(["Max-Age=0", "Path=/", "HttpOnly", "Secure", "SameSite=Lax"]),
-  );
-  expect((linha ?? "").toLowerCase()).not.toContain("domain");
+function expectarSemEmissaoDeCookies(resposta: Response) {
+  expect(resposta.headers.getSetCookie()).toEqual([]);
 }
 
 function expectarCabecalhosDeSeguranca(resposta: Response) {
@@ -56,7 +48,7 @@ function ocupacaoDeContextos(ambiente: AmbienteAutenticacao): number {
   let livres = 0;
   while (true) {
     try {
-      ambiente.servico.iniciarContexto();
+      ambiente.servico.iniciarContexto(MARCADOR_PADRAO);
       livres += 1;
     } catch {
       return CAPACIDADE_CONTEXTOS - livres;
@@ -82,26 +74,26 @@ describe("POST /api/profissional/auth/logout — sucesso", () => {
     expect(ambiente.servico.obterSessao(sessao.identificador)).toBeUndefined();
   });
 
-  it("expira os cookies de sessão e de transação com os atributos seguros", async () => {
+  it("não emite cabeçalhos de expiração que possam apagar cookies de uma autenticação posterior", async () => {
     const ambiente = criarAmbiente();
     const sessao = sessaoDireta(ambiente);
 
     const resposta = await ambiente.handlers.logout(requisicaoLogout({ cookie: sessao.cookie, token: sessao.csrfToken }));
 
-    expect(resposta.headers.getSetCookie()).toHaveLength(2);
-    expectarCookieExpirado(resposta, NOME_COOKIE_SESSAO);
-    expectarCookieExpirado(resposta, NOME_COOKIE_TRANSACAO);
+    expect(resposta.status).toBe(204);
+    expectarSemEmissaoDeCookies(resposta);
+    expect(ambiente.servico.obterSessao(sessao.identificador)).toBeUndefined();
     expect(resposta.headers.get("clear-site-data")).toBeNull();
   });
 
   it("remove a sessão do servidor antes de devolver a resposta", async () => {
     const ambiente = criarAmbiente();
     const sessao = sessaoDireta(ambiente);
-    const invalidarSessao = vi.spyOn(ambiente.servico, "invalidarSessao");
+    const encerrarSessao = vi.spyOn(ambiente.servico, "encerrarSessao");
 
     const resposta = await ambiente.handlers.logout(requisicaoLogout({ cookie: sessao.cookie, token: sessao.csrfToken }));
 
-    expect(invalidarSessao).toHaveBeenCalledExactlyOnceWith(sessao.identificador);
+    expect(encerrarSessao).toHaveBeenCalledExactlyOnceWith(sessao.identificador, expect.objectContaining({ csrfToken: sessao.csrfToken }));
     expect(resposta.status).toBe(204);
     const consulta = await ambiente.handlers.sessao(requisicaoGet(CAMINHO_SESSAO, sessao.cookie));
     expect(consulta.status).toBe(401);
@@ -174,7 +166,7 @@ describe("POST /api/profissional/auth/logout — sucesso", () => {
     const ambiente = criarAmbiente();
     const sessao = sessaoDireta(ambiente);
     const outra = sessaoDireta(ambiente);
-    const invalidarSessao = vi.spyOn(ambiente.servico, "invalidarSessao");
+    const invalidarSessao = vi.spyOn(ambiente.servico, "encerrarSessao");
 
     const respostas = await Promise.all([
       ambiente.handlers.logout(requisicaoLogout({ cookie: sessao.cookie, token: sessao.csrfToken })),
@@ -244,7 +236,7 @@ describe("POST /api/profissional/auth/logout — sessão inválida", () => {
     expect(ambiente.servico.obterSessao(segunda.identificador)).toBeDefined();
   });
 
-  it("responde 401 e expira o cookie quando a sessão expirou por inatividade", async () => {
+  it("responde 401 sem emitir cookies quando a sessão expirou por inatividade", async () => {
     const ambiente = criarAmbiente();
     const sessao = sessaoDireta(ambiente);
     ambiente.avancar(INATIVIDADE_SESSAO_MS);
@@ -253,7 +245,7 @@ describe("POST /api/profissional/auth/logout — sessão inválida", () => {
 
     expect(resposta.status).toBe(401);
     expect(await resposta.json()).toMatchObject({ codigo: "SESSAO_AUSENTE" });
-    expectarCookieExpirado(resposta, NOME_COOKIE_SESSAO);
+    expectarSemEmissaoDeCookies(resposta);
   });
 
   it("não aceita o identificador de um contexto pré-login como sessão", async () => {
@@ -265,7 +257,7 @@ describe("POST /api/profissional/auth/logout — sessão inválida", () => {
     );
 
     expect(resposta.status).toBe(401);
-    expect(ambiente.servico.obterContexto(contexto.identificador)).toBeDefined();
+    expect(ambiente.servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)).toBeDefined();
   });
 });
 
@@ -399,7 +391,7 @@ describe("POST /api/profissional/auth/logout — token CSRF", () => {
 
     expect(resposta.status).toBe(403);
     expect(ambiente.servico.obterSessao(sessao.identificador)).toBeDefined();
-    expect(ambiente.servico.obterContexto(contexto.identificador)).toBeDefined();
+    expect(ambiente.servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)).toBeDefined();
   });
 
   it.each([
@@ -486,7 +478,7 @@ describe("POST /api/profissional/auth/logout — falhas", () => {
   it("responde 500 sanitizado e não devolve 204 quando a invalidação local falha", async () => {
     const ambiente = criarAmbiente();
     const sessao = sessaoDireta(ambiente);
-    vi.spyOn(ambiente.servico, "invalidarSessao").mockImplementation(() => {
+    vi.spyOn(ambiente.servico, "encerrarSessao").mockImplementation(() => {
       throw new Error(`falha interna ${sessao.identificador} ${DADOS_SESSAO.accessToken}`);
     });
 
@@ -503,7 +495,7 @@ describe("POST /api/profissional/auth/logout — falhas", () => {
   it("responde 500 quando a leitura da sessão falha", async () => {
     const ambiente = criarAmbiente();
     const sessao = sessaoDireta(ambiente);
-    vi.spyOn(ambiente.servico, "obterSessao").mockImplementation(() => {
+    vi.spyOn(ambiente.servico, "inspecionarSessao").mockImplementation(() => {
       throw new Error("falha de armazenamento");
     });
 
@@ -516,7 +508,9 @@ describe("POST /api/profissional/auth/logout — falhas", () => {
   it("mantém a sessão encerrada quando uma falha ocorre depois da invalidação", async () => {
     const ambiente = criarAmbiente();
     const sessao = sessaoDireta(ambiente);
-    vi.spyOn(ambiente.servico, "cancelarTransacao").mockImplementation(() => {
+    const encerrarOriginal = ambiente.servico.encerrarSessao;
+    vi.spyOn(ambiente.servico, "encerrarSessao").mockImplementation((identificador, registro) => {
+      encerrarOriginal(identificador, registro);
       throw new Error("falha posterior");
     });
 
@@ -530,7 +524,7 @@ describe("POST /api/profissional/auth/logout — falhas", () => {
 });
 
 describe("POST /api/profissional/auth/logout — transação OIDC identificável", () => {
-  it("cancela a transação OIDC pendente identificada pelo cookie", async () => {
+  it("não cancela a transação OIDC de outro perfil, mesmo identificada pelo cookie", async () => {
     const ambiente = criarAmbiente();
     const sessao = sessaoDireta(ambiente);
     const login = await iniciarLogin(ambiente);
@@ -541,27 +535,24 @@ describe("POST /api/profissional/auth/logout — transação OIDC identificável
     const callback = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
 
     expect(resposta.status).toBe(204);
-    expect(ambiente.servico.transacaoPendente(login.identificador)).toBe(false);
-    expect(callback.status).toBe(400);
-    expect(valorDoCookie(callback, NOME_COOKIE_SESSAO)).toBeUndefined();
-    expect(ambiente.provedor.requisicoesToken).toHaveLength(0);
+    expect(ambiente.servico.obterSessao(sessao.identificador)).toBeUndefined();
+    expect(callback.status).toBe(303);
   });
 
-  it("descarta o contexto CSRF pré-login identificado pelo cookie", async () => {
+  it("descarta o contexto CSRF pré-login do perfil da sessão encerrada", async () => {
     const ambiente = criarAmbiente();
-    const sessao = sessaoDireta(ambiente);
+    const sessao = sessaoDireta(ambiente, MARCADOR_PADRAO);
     const contexto = await prepararContexto(ambiente);
 
     await ambiente.handlers.logout(requisicaoLogout({ cookie: `${sessao.cookie}; ${contexto.cookie}`, token: sessao.csrfToken }));
 
-    expect(ambiente.servico.obterContexto(contexto.identificador)).toBeUndefined();
+    expect(ambiente.servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)).toBeUndefined();
   });
 
   it("encerra a sessão sem cancelar transação quando o cookie temporário é ambíguo", async () => {
     const ambiente = criarAmbiente();
     const sessao = sessaoDireta(ambiente);
     const login = await iniciarLogin(ambiente);
-    const cancelarTransacao = vi.spyOn(ambiente.servico, "cancelarTransacao");
     const ambiguo = `${login.cookie}; ${NOME_COOKIE_TRANSACAO}=${"o".repeat(43)}`;
 
     const resposta = await ambiente.handlers.logout(
@@ -570,9 +561,8 @@ describe("POST /api/profissional/auth/logout — transação OIDC identificável
 
     expect(resposta.status).toBe(204);
     expect(ambiente.servico.obterSessao(sessao.identificador)).toBeUndefined();
-    expect(cancelarTransacao).not.toHaveBeenCalled();
-    expect(ambiente.servico.transacaoPendente(login.identificador)).toBe(true);
-    expectarCookieExpirado(resposta, NOME_COOKIE_TRANSACAO);
+    expect(ambiente.servico.transacaoPendente(login.identificador, MARCADOR_PADRAO)).toBe(true);
+    expectarSemEmissaoDeCookies(resposta);
   });
 
   it.each([
@@ -587,7 +577,7 @@ describe("POST /api/profissional/auth/logout — transação OIDC identificável
     const resposta = await ambiente.handlers.logout(requisicaoLogout({ cookie, token: "token-forjado" }));
 
     expect(resposta.status).toBe(status);
-    expect(ambiente.servico.transacaoPendente(login.identificador)).toBe(true);
+    expect(ambiente.servico.transacaoPendente(login.identificador, MARCADOR_PADRAO)).toBe(true);
   });
 });
 
@@ -640,19 +630,23 @@ describe("GET /api/profissional/auth/csrf com sessão autenticada", () => {
     expect(resposta.status).toBe(200);
     expect(await resposta.json()).toEqual({ csrfToken: sessao.csrfToken });
     expect(resposta.headers.getSetCookie()).toEqual([]);
-    expect(ambiente.servico.transacaoPendente(login.identificador)).toBe(true);
+    expect(ambiente.servico.transacaoPendente(login.identificador, MARCADOR_PADRAO)).toBe(true);
     const callback = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
     expect(callback.status).toBe(303);
   });
 
-  it("mantém o fluxo pré-login quando não há sessão vigente", async () => {
+  it("sem sessão vigente, a consulta autenticada responde 401 sem efeitos e a preparação explícita cria o contexto", async () => {
     const ambiente = criarAmbiente();
     const sessao = sessaoDireta(ambiente);
     ambiente.avancar(INATIVIDADE_SESSAO_MS);
 
-    const resposta = await ambiente.handlers.csrf(requisicaoGet(CAMINHO_CSRF, sessao.cookie));
+    const consulta = await ambiente.handlers.csrf(requisicaoGet(CAMINHO_CSRF, sessao.cookie));
+    const resposta = await ambiente.handlers.csrf(requisicaoGet(`${CAMINHO_CSRF}?finalidade=login`, sessao.cookie));
     const { csrfToken } = (await resposta.json()) as { csrfToken: string };
 
+    expect(consulta.status).toBe(401);
+    expect(await consulta.json()).toMatchObject({ codigo: "SESSAO_AUSENTE" });
+    expect(consulta.headers.getSetCookie()).toEqual([]);
     expect(resposta.status).toBe(200);
     expect(csrfToken).not.toBe(sessao.csrfToken);
     expect(valorDoCookie(resposta, NOME_COOKIE_TRANSACAO)).toMatch(IDENTIFICADOR);
@@ -664,7 +658,7 @@ describe("GET /api/profissional/auth/csrf com sessão autenticada", () => {
     const login = await iniciarLogin(ambiente);
 
     const resposta = await ambiente.handlers.csrf(
-      requisicaoGet(CAMINHO_CSRF, `${NOME_COOKIE_SESSAO}=${"d".repeat(43)}; ${login.cookie}`),
+      requisicaoGet(`${CAMINHO_CSRF}?finalidade=login`, `${NOME_COOKIE_SESSAO}=${"d".repeat(43)}; ${login.cookie}`),
     );
 
     expect(resposta.status).toBe(409);
@@ -678,10 +672,12 @@ describe("GET /api/profissional/auth/csrf com sessão autenticada", () => {
     const segunda = sessaoDireta(ambiente);
 
     const resposta = await ambiente.handlers.csrf(requisicaoGet(CAMINHO_CSRF, `${primeira.cookie}; ${segunda.cookie}`));
-    const { csrfToken } = (await resposta.json()) as { csrfToken: string };
+    const texto = await resposta.text();
 
-    expect([primeira.csrfToken, segunda.csrfToken]).not.toContain(csrfToken);
-    expect(valorDoCookie(resposta, NOME_COOKIE_TRANSACAO)).toMatch(IDENTIFICADOR);
+    expect(resposta.status).toBe(401);
+    expect(texto).not.toContain(primeira.csrfToken);
+    expect(texto).not.toContain(segunda.csrfToken);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
   });
 
   it("preserva o contrato de GET /auth/sessao", async () => {
@@ -691,7 +687,7 @@ describe("GET /api/profissional/auth/csrf com sessão autenticada", () => {
     const resposta = await ambiente.handlers.sessao(requisicaoGet(CAMINHO_SESSAO, sessao.cookie));
 
     expect(resposta.status).toBe(200);
-    expect(await resposta.json()).toEqual({ autenticado: true });
+    expect(await resposta.json()).toEqual({ autenticado: true, csrfToken: sessao.csrfToken });
     expect(resposta.headers.getSetCookie()).toEqual([]);
   });
 });

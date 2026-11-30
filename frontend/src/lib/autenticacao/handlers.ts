@@ -5,7 +5,7 @@ import * as client from "openid-client";
 import { lerTextoLimitado } from "../ocorrencias/leitura-limitada";
 import { CapacidadeEsgotadaError } from "./armazenamento";
 import type { ConfiguracaoProfissional } from "./configuracao";
-import { COOKIE_SESSAO, COOKIE_TRANSACAO, expirarCookie, lerCookie, serializarCookie } from "./cookies";
+import { COOKIE_SESSAO, COOKIE_TRANSACAO, lerCookie, lerMarcadorPerfil, serializarCookie } from "./cookies";
 import { compararTokensCsrf, validarOrigem, validarRequisicaoCsrf } from "./csrf";
 import type { ProvedorOidc } from "./oidc";
 import {
@@ -26,11 +26,16 @@ import {
   type TransacaoAutorizacao,
 } from "./sessao";
 
+const FINALIDADE_LOGIN = "login";
+
 const CABECALHO_CSRF = "x-csrf-token";
 const CAMPO_CSRF = "csrfToken";
 const LIMITE_CORPO_LOGIN_BYTES = 4096;
 const NIVEL_NUMERICO = /^\d{1,9}$/;
 const CAMINHO_AREA_PROFISSIONAL = "/profissional";
+const PROMPT_AUTENTICACAO_RECENTE = "login";
+const MAX_AGE_AUTENTICACAO_RECENTE = "0";
+const TOLERANCIA_FUTURO_AUTH_TIME_SEGUNDOS = 5;
 
 export type DependenciasAutenticacao = {
   obterConfiguracao: () => ConfiguracaoProfissional;
@@ -73,6 +78,18 @@ async function lerTokenCsrf(request: Request): Promise<string | undefined> {
 
 function nivelDeAutenticacao(acr: unknown): number | undefined {
   return typeof acr === "string" && NIVEL_NUMERICO.test(acr) ? Number(acr) : undefined;
+}
+
+function autenticacaoRecente(authTime: unknown, iniciadaEm: number, agora: number): boolean {
+  if (typeof authTime !== "number" || !Number.isFinite(authTime) || authTime < 0) {
+    return false;
+  }
+  const segundoDeInicio = Math.floor(iniciadaEm / 1000);
+  const limiteSuperior = Math.min(
+    Math.floor(agora / 1000) + TOLERANCIA_FUTURO_AUTH_TIME_SEGUNDOS,
+    Math.floor((iniciadaEm + DURACAO_TRANSACAO_MS) / 1000),
+  );
+  return authTime >= segundoDeInicio && authTime <= limiteSuperior;
 }
 
 function classificarFalhaOidc(erro: unknown): CodigoErroAutenticacao {
@@ -128,27 +145,53 @@ export function criarHandlersAutenticacaoProfissional(
     }
   }
 
+  function sessaoInspecionada(request: Request, marcador: string | undefined) {
+    const identificador = lerCookie(request, COOKIE_SESSAO);
+    if (identificador === undefined || marcador === undefined) {
+      return undefined;
+    }
+    const sessao = servico.inspecionarSessao(identificador, marcador);
+    return sessao === undefined ? undefined : { identificador, sessao };
+  }
+
+  function finalidadeLogin(request: Request): boolean {
+    const finalidades = new URL(request.url).searchParams.getAll("finalidade");
+    return finalidades.length === 1 && finalidades[0] === FINALIDADE_LOGIN;
+  }
+
   const csrf: HandlerAutenticacao = async (request) => {
     if (lerConfiguracao() === undefined) {
       return respostaErro("SERVICO_NAO_CONFIGURADO");
     }
-    const identificadorSessao = lerCookie(request, COOKIE_SESSAO);
-    const sessaoAtual = identificadorSessao === undefined ? undefined : servico.obterSessao(identificadorSessao);
-    if (sessaoAtual !== undefined) {
-      return respostaJson(200, { csrfToken: sessaoAtual.csrfToken });
+    const marcador = lerMarcadorPerfil(request);
+    if (!finalidadeLogin(request)) {
+      const apresentada = sessaoInspecionada(request, marcador);
+      if (apresentada === undefined || marcador === undefined) {
+        return respostaErro("SESSAO_AUSENTE");
+      }
+      const autorizada = servico.autorizarSessao(apresentada.identificador, marcador);
+      return autorizada === undefined
+        ? respostaErro("SESSAO_AUSENTE")
+        : respostaJson(200, { csrfToken: autorizada.csrfToken });
+    }
+    if (marcador === undefined) {
+      return respostaErro("PERFIL_NAO_PREPARADO");
+    }
+    if (sessaoInspecionada(request, marcador) !== undefined) {
+      return respostaErro("SESSAO_JA_AUTENTICADA");
     }
     const existente = lerCookie(request, COOKIE_TRANSACAO);
     if (existente !== undefined) {
-      const contextoExistente = servico.obterContexto(existente);
+      const contextoExistente = servico.obterContexto(existente, marcador);
       if (contextoExistente !== undefined) {
         return respostaJson(200, { csrfToken: contextoExistente.csrfToken });
       }
-      if (servico.transacaoPendente(existente)) {
+      if (servico.transacaoPendente(existente, marcador)) {
         return respostaErro("LOGIN_EM_ANDAMENTO");
       }
     }
     try {
-      const { identificador, csrfToken } = servico.iniciarContexto();
+      const { identificador, csrfToken } = servico.iniciarContexto(marcador);
       return respostaJson(200, { csrfToken }, [
         serializarCookie(COOKIE_TRANSACAO, identificador, DURACAO_TRANSACAO_MS / 1000),
       ]);
@@ -166,8 +209,12 @@ export function criarHandlersAutenticacaoProfissional(
       return respostaErro("SERVICO_NAO_CONFIGURADO");
     }
 
+    const marcador = lerMarcadorPerfil(request);
     const identificadorContexto = lerCookie(request, COOKIE_TRANSACAO);
-    const contexto = identificadorContexto === undefined ? undefined : servico.obterContexto(identificadorContexto);
+    const contexto =
+      identificadorContexto === undefined || marcador === undefined
+        ? undefined
+        : servico.obterContexto(identificadorContexto, marcador);
     const validacao = validarRequisicaoCsrf(request, {
       origemEsperada: configuracao.origemPublica,
       tokenEsperado: contexto?.csrfToken,
@@ -177,8 +224,10 @@ export function criarHandlersAutenticacaoProfissional(
       const origemInvalida = validacao.motivo === "ORIGEM_AUSENTE" || validacao.motivo === "ORIGEM_DIVERGENTE";
       return respostaErro(!origemInvalida && contexto === undefined ? "TRANSACAO_INVALIDA" : "CSRF_INVALIDO");
     }
-    const identificadorSessao = lerCookie(request, COOKIE_SESSAO);
-    if (identificadorSessao !== undefined && servico.obterSessao(identificadorSessao) !== undefined) {
+    if (identificadorContexto === undefined || contexto === undefined || marcador === undefined) {
+      return respostaErro("TRANSACAO_INVALIDA");
+    }
+    if (sessaoInspecionada(request, marcador) !== undefined) {
       return respostaErro("SESSAO_JA_AUTENTICADA");
     }
 
@@ -190,9 +239,10 @@ export function criarHandlersAutenticacaoProfissional(
     const state = client.randomState();
     const nonce = client.randomNonce();
     const codeVerifier = client.randomPKCECodeVerifier();
+    const iniciadaEm = relogio();
     let destino: URL;
     try {
-      destino = client.buildAuthorizationUrl(configuracaoOidc, {
+      destino = await client.buildAuthorizationUrlWithPAR(configuracaoOidc, {
         redirect_uri: configuracao.urlCallback,
         scope: "openid",
         state,
@@ -200,25 +250,31 @@ export function criarHandlersAutenticacaoProfissional(
         code_challenge: await client.calculatePKCECodeChallenge(codeVerifier),
         code_challenge_method: "S256",
         acr_values: String(configuracao.acrMinimo),
+        prompt: PROMPT_AUTENTICACAO_RECENTE,
+        max_age: MAX_AGE_AUTENTICACAO_RECENTE,
       });
     } catch {
       return respostaErro("PROVEDOR_INDISPONIVEL");
     }
 
-    if (identificadorContexto === undefined || servico.consumirContexto(identificadorContexto) === undefined) {
-      return respostaErro("TRANSACAO_INVALIDA");
-    }
-    try {
-      const transacao = servico.iniciarTransacao({ state, nonce, codeVerifier });
-      return respostaRedirecionamento(destino.href, [
-        serializarCookie(COOKIE_TRANSACAO, transacao.identificador, DURACAO_TRANSACAO_MS / 1000),
-      ]);
-    } catch (erro) {
-      if (erro instanceof CapacidadeEsgotadaError) {
+    const aceite = servico.aceitarLogin({
+      identificadorContexto,
+      contexto,
+      marcador,
+      identificadorSessao: lerCookie(request, COOKIE_SESSAO),
+      dados: { state, nonce, codeVerifier, iniciadaEm },
+    });
+    switch (aceite.tipo) {
+      case "contexto-invalido":
+        return respostaErro("TRANSACAO_INVALIDA");
+      case "sessao-ativa":
+        return respostaErro("SESSAO_JA_AUTENTICADA");
+      case "capacidade":
         return respostaErro("CAPACIDADE_ESGOTADA");
-      }
-      throw erro;
     }
+    return respostaRedirecionamento(destino.href, [
+      serializarCookie(COOKIE_TRANSACAO, aceite.identificador, DURACAO_TRANSACAO_MS / 1000),
+    ]);
   };
 
   async function trocarCodigo(
@@ -227,25 +283,24 @@ export function criarHandlersAutenticacaoProfissional(
     identificadorTransacao: string,
     transacao: TransacaoAutorizacao,
   ): Promise<Response> {
-    const limpeza = [expirarCookie(COOKIE_TRANSACAO)];
     const parametros = new URL(request.url).searchParams;
     const state = parametroUnico(parametros, "state");
     if (state === undefined || !compararTokensCsrf(transacao.state, state)) {
-      return respostaErro("TRANSACAO_INVALIDA", limpeza);
+      return respostaErro("TRANSACAO_INVALIDA");
     }
     if (parametros.has("error")) {
-      return respostaErro("AUTENTICACAO_REJEITADA", limpeza);
+      return respostaErro("AUTENTICACAO_REJEITADA");
     }
     if (parametroUnico(parametros, "code") === undefined) {
-      return respostaErro("TRANSACAO_INVALIDA", limpeza);
+      return respostaErro("TRANSACAO_INVALIDA");
     }
 
     const configuracaoOidc = await lerProvedor(configuracao);
     if (configuracaoOidc === undefined) {
-      return respostaErro("PROVEDOR_INDISPONIVEL", limpeza);
+      return respostaErro("PROVEDOR_INDISPONIVEL");
     }
     if (!servico.reivindicacaoVigente(identificadorTransacao, transacao)) {
-      return respostaErro("TRANSACAO_INVALIDA", limpeza);
+      return respostaErro("TRANSACAO_INVALIDA");
     }
 
     const urlAutorizacao = new URL(configuracao.urlCallback);
@@ -259,7 +314,7 @@ export function criarHandlersAutenticacaoProfissional(
         idTokenExpected: true,
       });
     } catch (erro) {
-      return respostaErro(classificarFalhaOidc(erro), limpeza);
+      return respostaErro(classificarFalhaOidc(erro));
     }
 
     const claims = tokens.claims();
@@ -273,38 +328,36 @@ export function criarHandlersAutenticacaoProfissional(
       !tokens.access_token ||
       tokens.token_type !== "bearer"
     ) {
-      return respostaErro("AUTENTICACAO_REJEITADA", limpeza);
+      return respostaErro("AUTENTICACAO_REJEITADA");
     }
 
     const agora = relogio();
+    if (!autenticacaoRecente(claims.auth_time, transacao.iniciadaEm, agora)) {
+      return respostaErro("AUTENTICACAO_REJEITADA");
+    }
     const prazoAccessToken = avaliarPrazoAccessToken(tokens.expires_in, agora);
     if (!prazoAccessToken.aceito) {
-      return respostaErro("AUTENTICACAO_REJEITADA", limpeza);
+      return respostaErro("AUTENTICACAO_REJEITADA");
     }
     const accessTokenExpiraEm = prazoAccessToken.expiraEm;
     const refreshTokenExpiraEm = tokens.refresh_token ? prazoInformado(tokens.refresh_expires_in, agora) : undefined;
-    if (!servico.concluirTransacao(identificadorTransacao, transacao)) {
-      return respostaErro("TRANSACAO_INVALIDA", limpeza);
+    const instalacao = servico.instalarSessao(identificadorTransacao, transacao, {
+      assunto: claims.sub,
+      nivelAutenticacao: nivel,
+      accessToken: tokens.access_token,
+      ...(accessTokenExpiraEm === undefined ? {} : { accessTokenExpiraEm }),
+      ...(tokens.refresh_token ? { refreshToken: tokens.refresh_token } : {}),
+      ...(refreshTokenExpiraEm === undefined ? {} : { refreshTokenExpiraEm }),
+    });
+    switch (instalacao.tipo) {
+      case "transacao-invalida":
+        return respostaErro("TRANSACAO_INVALIDA");
+      case "capacidade":
+        return respostaErro("CAPACIDADE_ESGOTADA");
     }
-    try {
-      const sessao = servico.criarSessao({
-        assunto: claims.sub,
-        nivelAutenticacao: nivel,
-        accessToken: tokens.access_token,
-        ...(accessTokenExpiraEm === undefined ? {} : { accessTokenExpiraEm }),
-        ...(tokens.refresh_token ? { refreshToken: tokens.refresh_token } : {}),
-        ...(refreshTokenExpiraEm === undefined ? {} : { refreshTokenExpiraEm }),
-      });
-      return respostaRedirecionamento(`${configuracao.origemPublica}${CAMINHO_AREA_PROFISSIONAL}`, [
-        serializarCookie(COOKIE_SESSAO, sessao.identificador, DURACAO_ABSOLUTA_SESSAO_MS / 1000),
-        ...limpeza,
-      ]);
-    } catch (erro) {
-      if (erro instanceof CapacidadeEsgotadaError) {
-        return respostaErro("CAPACIDADE_ESGOTADA", limpeza);
-      }
-      throw erro;
-    }
+    return respostaRedirecionamento(`${configuracao.origemPublica}${CAMINHO_AREA_PROFISSIONAL}`, [
+      serializarCookie(COOKIE_SESSAO, instalacao.identificador, DURACAO_ABSOLUTA_SESSAO_MS / 1000),
+    ]);
   }
 
   const callback: HandlerAutenticacao = async (request) => {
@@ -312,11 +365,14 @@ export function criarHandlersAutenticacaoProfissional(
     if (configuracao === undefined) {
       return respostaErro("SERVICO_NAO_CONFIGURADO");
     }
+    const marcador = lerMarcadorPerfil(request);
     const identificadorTransacao = lerCookie(request, COOKIE_TRANSACAO);
     const transacao =
-      identificadorTransacao === undefined ? undefined : servico.reivindicarTransacao(identificadorTransacao);
+      identificadorTransacao === undefined || marcador === undefined
+        ? undefined
+        : servico.reivindicarTransacao(identificadorTransacao, marcador);
     if (identificadorTransacao === undefined || transacao === undefined) {
-      return respostaErro("TRANSACAO_INVALIDA", [expirarCookie(COOKIE_TRANSACAO)]);
+      return respostaErro("TRANSACAO_INVALIDA");
     }
     try {
       return await trocarCodigo(request, configuracao, identificadorTransacao, transacao);
@@ -326,12 +382,19 @@ export function criarHandlersAutenticacaoProfissional(
   };
 
   const sessao: HandlerAutenticacao = async (request) => {
-    const identificador = lerCookie(request, COOKIE_SESSAO);
-    const registro = identificador === undefined ? undefined : servico.obterSessao(identificador);
-    if (registro === undefined) {
-      return respostaErro("SESSAO_AUSENTE", identificador === undefined ? [] : [expirarCookie(COOKIE_SESSAO)]);
+    const autorizacao = servico.autorizarComVinculo(
+      lerCookie(request, COOKIE_SESSAO),
+      lerMarcadorPerfil(request),
+      request.headers.get(CABECALHO_CSRF),
+      false,
+    );
+    switch (autorizacao.tipo) {
+      case "ausente":
+        return respostaErro("SESSAO_AUSENTE");
+      case "vinculo-invalido":
+        return respostaErro("VINCULO_SESSAO_INVALIDO");
     }
-    return respostaJson(200, { autenticado: true });
+    return respostaJson(200, { autenticado: true, csrfToken: autorizacao.sessao.csrfToken });
   };
 
   const logout: HandlerAutenticacao = async (request) => {
@@ -342,23 +405,17 @@ export function criarHandlersAutenticacaoProfissional(
     if (!validarOrigem(request, configuracao.origemPublica).valido) {
       return respostaErro("CSRF_INVALIDO");
     }
-    const identificador = lerCookie(request, COOKIE_SESSAO);
-    const registro = identificador === undefined ? undefined : servico.obterSessao(identificador);
-    if (identificador === undefined || registro === undefined) {
-      return respostaErro("SESSAO_AUSENTE", identificador === undefined ? [] : [expirarCookie(COOKIE_SESSAO)]);
+    const apresentada = sessaoInspecionada(request, lerMarcadorPerfil(request));
+    if (apresentada === undefined) {
+      return respostaErro("SESSAO_AUSENTE");
     }
-    if (!compararTokensCsrf(registro.csrfToken, request.headers.get(CABECALHO_CSRF))) {
+    if (!compararTokensCsrf(apresentada.sessao.csrfToken, request.headers.get(CABECALHO_CSRF))) {
       return respostaErro("CSRF_INVALIDO");
     }
-    if (!servico.invalidarSessao(identificador)) {
-      return respostaErro("SESSAO_AUSENTE", [expirarCookie(COOKIE_SESSAO)]);
+    if (!servico.encerrarSessao(apresentada.identificador, apresentada.sessao)) {
+      return respostaErro("SESSAO_AUSENTE");
     }
-    const identificadorTransacao = lerCookie(request, COOKIE_TRANSACAO);
-    if (identificadorTransacao !== undefined) {
-      servico.cancelarTransacao(identificadorTransacao);
-      servico.invalidarContexto(identificadorTransacao);
-    }
-    return respostaSemConteudo([expirarCookie(COOKIE_SESSAO), expirarCookie(COOKIE_TRANSACAO)]);
+    return respostaSemConteudo([]);
   };
 
   return {

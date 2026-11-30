@@ -2,14 +2,18 @@ import { describe, expect, it } from "vitest";
 
 import { DURACAO_TRANSACAO_MS } from "../src/lib/autenticacao/sessao";
 import {
+  CAMINHO_PREPARACAO_LOGIN,
   NOME_COOKIE_SESSAO,
   NOME_COOKIE_TRANSACAO,
+  comPerfil,
   criarAmbiente,
   desafioS256,
   iniciarLogin,
   linhaDoCookie,
   requisicaoCallback,
+  requisicaoGet,
   valorDoCookie,
+  MARCADOR_PADRAO,
 } from "./helpers/ambiente-autenticacao";
 import {
   CLIENT_ID,
@@ -20,6 +24,7 @@ import {
   gerarParRs256,
   type OpcoesProvedorFalso,
 } from "./helpers/provedor-oidc-falso";
+import { criarSessaoDeTeste } from "./helpers/sessao-de-teste";
 
 const IDENTIFICADOR = /^[A-Za-z0-9_-]{43}$/;
 
@@ -77,11 +82,9 @@ describe("GET /api/profissional/auth/callback — sucesso", () => {
     );
     expect(linha.toLowerCase()).not.toContain("domain");
 
-    const limpeza = linhaDoCookie(resposta, NOME_COOKIE_TRANSACAO) ?? "";
-    expect(limpeza.split(";").map((parte) => parte.trim())).toEqual(
-      expect.arrayContaining(["Max-Age=0", "HttpOnly", "Secure", "SameSite=Lax", "Path=/"]),
-    );
-    expect(ambiente.servico.reivindicarTransacao(login.identificador)).toBeUndefined();
+    expect(linhaDoCookie(resposta, NOME_COOKIE_TRANSACAO)).toBeUndefined();
+    expect(resposta.headers.getSetCookie()).toHaveLength(1);
+    expect(ambiente.servico.reivindicarTransacao(login.identificador, MARCADOR_PADRAO)).toBeUndefined();
 
     const sessao = ambiente.servico.obterSessao(identificadorSessao);
     expect(sessao).toMatchObject({
@@ -175,7 +178,7 @@ describe("GET /api/profissional/auth/callback — sucesso", () => {
       extras: { returnTo: "https://atacante.exemplo.test/", next: "//atacante.exemplo.test", redirect_uri: "https://atacante.exemplo.test/" },
     });
     const requisicao = new Request(original, {
-      headers: { cookie: login.cookie, host: "atacante.exemplo.test", "x-forwarded-host": "atacante.exemplo.test" },
+      headers: { cookie: comPerfil(login.cookie) ?? "", host: "atacante.exemplo.test", "x-forwarded-host": "atacante.exemplo.test" },
     });
 
     const resposta = await ambiente.handlers.callback(requisicao);
@@ -551,19 +554,20 @@ describe("GET /api/profissional/auth/callback — falhas do provedor", () => {
     expect(ambiente.criarSessao).not.toHaveBeenCalled();
   });
 
-  it("responde 503 e não deixa sessão parcial quando a capacidade de sessões está esgotada", async () => {
+  it("responde 503 antes do PAR e não deixa sessão parcial quando a capacidade de perfis com sessão está esgotada", async () => {
     const ambiente = criarAmbiente();
     for (let i = 0; i < 100; i += 1) {
-      ambiente.servico.criarSessao({ assunto: "s", nivelAutenticacao: 2, accessToken: "a" });
+      criarSessaoDeTeste(ambiente.servico, { assunto: "s", nivelAutenticacao: 2, accessToken: "a" });
     }
     ambiente.criarSessao.mockClear();
-    const login = await iniciarLogin(ambiente);
 
-    const resposta = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
+    const resposta = await ambiente.handlers.csrf(requisicaoGet(CAMINHO_PREPARACAO_LOGIN));
 
     expect(resposta.status).toBe(503);
     expect(await resposta.json()).toMatchObject({ codigo: "CAPACIDADE_ESGOTADA" });
-    expect(valorDoCookie(resposta, NOME_COOKIE_SESSAO)).toBeUndefined();
+    expect(resposta.headers.getSetCookie()).toEqual([]);
+    expect(ambiente.provedor.requisicoesPar).toHaveLength(0);
+    expect(ambiente.criarSessao).not.toHaveBeenCalled();
   });
 
   it("responde 503 quando a autenticação profissional não está configurada", async () => {

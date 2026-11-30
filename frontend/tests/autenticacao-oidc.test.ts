@@ -28,6 +28,7 @@ const METADADOS_VALIDOS: client.ServerMetadata = {
   authorization_endpoint: `${ISSUER}/protocol/openid-connect/auth`,
   token_endpoint: `${ISSUER}/protocol/openid-connect/token`,
   jwks_uri: `${ISSUER}/protocol/openid-connect/certs`,
+  pushed_authorization_request_endpoint: `${ISSUER}/protocol/openid-connect/ext/par/request`,
   response_types_supported: ["code", "none", "id_token"],
   code_challenge_methods_supported: ["plain", "S256"],
   id_token_signing_alg_values_supported: ["PS256", "RS256", "ES256"],
@@ -169,6 +170,33 @@ describe("integração inicial OIDC", () => {
     ["com endpoint de autorização em HTTP", { authorization_endpoint: "http://identidade.exemplo.test/auth" }],
     ["com endpoint de token em HTTP", { token_endpoint: "http://identidade.exemplo.test/token" }],
     ["com jwks_uri em HTTP", { jwks_uri: "http://identidade.exemplo.test/certs" }],
+    ["sem endpoint PAR", { pushed_authorization_request_endpoint: undefined }],
+    ["com endpoint PAR vazio", { pushed_authorization_request_endpoint: "" }],
+    ["com endpoint PAR malformado", { pushed_authorization_request_endpoint: "nao e uma url" }],
+    [
+      "com endpoint PAR em HTTP",
+      { pushed_authorization_request_endpoint: "http://identidade.exemplo.test/realms/pre-hospitalar/protocol/openid-connect/ext/par/request" },
+    ],
+    [
+      "com endpoint PAR em outro host",
+      { pushed_authorization_request_endpoint: "https://outro.exemplo.test/realms/pre-hospitalar/protocol/openid-connect/ext/par/request" },
+    ],
+    [
+      "com endpoint PAR em outro realm",
+      { pushed_authorization_request_endpoint: "https://identidade.exemplo.test/realms/outro/protocol/openid-connect/ext/par/request" },
+    ],
+    [
+      "com endpoint PAR em realm de prefixo semelhante",
+      { pushed_authorization_request_endpoint: `${ISSUER}-falso/protocol/openid-connect/ext/par/request` },
+    ],
+    [
+      "com endpoint PAR que sai do issuer por segmentos relativos",
+      { pushed_authorization_request_endpoint: `${ISSUER}/../outro/protocol/openid-connect/ext/par/request` },
+    ],
+    [
+      "com endpoint PAR com credenciais embutidas",
+      { pushed_authorization_request_endpoint: `https://usuario@identidade.exemplo.test/realms/pre-hospitalar/par` },
+    ],
   ])("rejeita provedor %s", async (_descricao, alteracoes) => {
     const { descobrir } = descobridorFalso({ ...METADADOS_VALIDOS, ...alteracoes } as client.ServerMetadata);
     const provedor = criarProvedorOidc(CONFIGURACAO, { descobrir });
@@ -176,6 +204,62 @@ describe("integração inicial OIDC", () => {
     const erro = await falhaDe(provedor.obterConfiguracao());
 
     expect(erro).toBeInstanceOf(ProvedorOidcIndisponivelError);
+  });
+
+  it.each([
+    ["em outra rota sob o issuer", `${ISSUER}/protocol/openid-connect/token`],
+    ["em rota mais curta sob o issuer", `${ISSUER}/protocol/openid-connect/ext/par`],
+    ["em rota mais longa sob o issuer", `${ISSUER}/protocol/openid-connect/ext/par/request/extra`],
+    ["com barra final", `${ISSUER}/protocol/openid-connect/ext/par/request/`],
+    ["com rota em maiúsculas", `${ISSUER}/PROTOCOL/openid-connect/ext/par/request`],
+    ["com query", `${ISSUER}/protocol/openid-connect/ext/par/request?destino=outro`],
+    ["com query vazia", `${ISSUER}/protocol/openid-connect/ext/par/request?`],
+    ["com fragmento", `${ISSUER}/protocol/openid-connect/ext/par/request#fragmento`],
+    ["com separador codificado", `${ISSUER}/protocol%2Fopenid-connect/ext/par/request`],
+    ["com segmento relativo normalizável", `${ISSUER}/protocol/./openid-connect/ext/par/request`],
+    ["com segmento relativo que retorna ao issuer", `${ISSUER}/outro/../protocol/openid-connect/ext/par/request`],
+    [
+      "com credenciais embutidas na rota canônica",
+      "https://usuario:senha@identidade.exemplo.test/realms/pre-hospitalar/protocol/openid-connect/ext/par/request",
+    ],
+    [
+      "em porta divergente",
+      "https://identidade.exemplo.test:8443/realms/pre-hospitalar/protocol/openid-connect/ext/par/request",
+    ],
+    [
+      "em HTTP na rota canônica",
+      "http://identidade.exemplo.test/realms/pre-hospitalar/protocol/openid-connect/ext/par/request",
+    ],
+  ])("rejeita endpoint PAR %s", async (_descricao, endpoint) => {
+    const { descobrir } = descobridorFalso({ ...METADADOS_VALIDOS, pushed_authorization_request_endpoint: endpoint });
+    const provedor = criarProvedorOidc(CONFIGURACAO, { descobrir });
+
+    const erro = await falhaDe(provedor.obterConfiguracao());
+
+    expect(erro).toBeInstanceOf(ProvedorOidcIndisponivelError);
+  });
+
+  it.each([
+    ["na porta padrão", "https://identidade.exemplo.test/realms/pre-hospitalar"],
+    ["em porta explícita", "https://identidade.exemplo.test:8443/realms/pre-hospitalar"],
+    ["com caminho-base", "https://idp.exemplo.test/auth/realms/pre-hospitalar"],
+    ["em outra origem com porta e caminho-base", "https://kc.exemplo.test:28743/base/realms/pre-hospitalar"],
+  ])("aceita endpoint PAR canônico de issuer %s", async (_descricao, issuer) => {
+    const { descobrir } = descobridorFalso({
+      ...METADADOS_VALIDOS,
+      issuer,
+      authorization_endpoint: `${issuer}/protocol/openid-connect/auth`,
+      token_endpoint: `${issuer}/protocol/openid-connect/token`,
+      jwks_uri: `${issuer}/protocol/openid-connect/certs`,
+      pushed_authorization_request_endpoint: `${issuer}/protocol/openid-connect/ext/par/request`,
+    });
+    const provedor = criarProvedorOidc({ ...CONFIGURACAO, issuer }, { descobrir });
+
+    const configuracao = await provedor.obterConfiguracao();
+
+    expect(configuracao.serverMetadata().pushed_authorization_request_endpoint).toBe(
+      `${issuer}/protocol/openid-connect/ext/par/request`,
+    );
   });
 
   it.each([
@@ -189,6 +273,51 @@ describe("integração inicial OIDC", () => {
     await falhaDe(provedor.obterConfiguracao());
 
     expect(chamadas).toHaveLength(2);
+  });
+});
+
+describe("resposta do endpoint PAR obtida pelo fetch padrão", () => {
+  const ENDPOINT_PAR = `${ISSUER}/protocol/openid-connect/ext/par/request`;
+  const PARAMETROS = {
+    redirect_uri: CONFIGURACAO.urlCallback,
+    scope: "openid",
+    code_challenge: "a".repeat(43),
+    code_challenge_method: "S256",
+  };
+
+  function respostaPar(corpo: unknown): Response {
+    return new Response(JSON.stringify(corpo), { status: 201, headers: { "content-type": "application/json" } });
+  }
+
+  it("aceita validade inteira positiva e usa redirecionamento manual", async () => {
+    const fetchEspiao = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(respostaPar({ request_uri: "urn:ietf:params:oauth:request_uri:valido", expires_in: 60 }));
+    const { descobrir } = descobridorFalso();
+    const configuracao = await criarProvedorOidc(CONFIGURACAO, { descobrir }).obterConfiguracao();
+
+    const destino = await client.buildAuthorizationUrlWithPAR(configuracao, PARAMETROS);
+
+    expect(destino.searchParams.get("request_uri")).toBe("urn:ietf:params:oauth:request_uri:valido");
+    expect(fetchEspiao).toHaveBeenCalledTimes(1);
+    expect(fetchEspiao.mock.calls[0]?.[0]).toBe(ENDPOINT_PAR);
+    expect(fetchEspiao.mock.calls[0]?.[1]).toMatchObject({ redirect: "manual", method: "POST" });
+  });
+
+  it.each([
+    ["zero", 0],
+    ["texto numérico", "60"],
+    ["fracionário", 0.5],
+  ])("rejeita validade %s sem expor a resposta", async (_descricao, validade) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      respostaPar({ request_uri: "urn:ietf:params:oauth:request_uri:sem-validade", expires_in: validade }),
+    );
+    const { descobrir } = descobridorFalso();
+    const configuracao = await criarProvedorOidc(CONFIGURACAO, { descobrir }).obterConfiguracao();
+
+    const erro = await falhaDe(client.buildAuthorizationUrlWithPAR(configuracao, PARAMETROS));
+
+    expect(`${erro.message}${erro.stack}`).not.toContain("sem-validade");
   });
 });
 

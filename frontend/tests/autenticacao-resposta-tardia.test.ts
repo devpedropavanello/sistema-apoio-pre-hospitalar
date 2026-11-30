@@ -7,8 +7,9 @@ import { ANTECEDENCIA_RENOVACAO_MS, criarRenovadorTokens } from "../src/lib/aute
 import { criarServicoSessoes } from "../src/lib/autenticacao/sessao";
 import { criarConsultaOcorrenciasProfissionalHandler } from "../src/lib/ocorrencias/consulta-profissional-handler";
 import {
+  CAMINHO_PREPARACAO_LOGIN,
   NOME_COOKIE_SESSAO,
-  NOME_COOKIE_TRANSACAO,
+  comPerfil,
   requisicaoCallback,
   requisicaoGet,
   requisicaoLogin,
@@ -26,7 +27,6 @@ import {
 import { iniciarUpstream, responderJson, type UpstreamDescartavel } from "./helpers/upstream";
 
 const VALIDADE_ACCESS_TOKEN_MS = 300_000;
-const CAMINHO_CSRF = "/api/profissional/auth/csrf";
 const CAMINHO_SESSAO = "/api/profissional/auth/sessao";
 const PAGINA = {
   itens: [{ id: "9c634733-8067-4ad6-9ddc-a792a1b95b0f", status: "RECEBIDA", registradaEm: "2026-10-20T15:00:00.123456Z" }],
@@ -50,6 +50,7 @@ function adiar<T>(): Adiado<T> {
 
 class Navegador {
   readonly cookies = new Map<string, string>();
+  vinculo: string | undefined;
 
   cabecalho(): string {
     return [...this.cookies].map(([nome, valor]) => `${nome}=${valor}`).join("; ");
@@ -69,6 +70,10 @@ class Navegador {
     }
     return resposta;
   }
+}
+
+function linhasDeCookie(resposta: Response): string[] {
+  return resposta.headers.getSetCookie().map((linha) => linha.slice(0, linha.indexOf("=")));
 }
 
 function respostaJsonProvedor(corpo: unknown, status: number): Response {
@@ -116,6 +121,7 @@ async function cenario() {
         exp: agoraSegundos + 300,
         nonce: nonceAutorizado,
         acr: "2",
+        auth_time: Math.floor(agora / 1000),
       }),
     });
   }
@@ -154,23 +160,24 @@ async function cenario() {
   });
 
   async function autenticar(navegador: Navegador) {
-    const contexto = navegador.aplicar(await handlers.csrf(requisicaoGet(CAMINHO_CSRF, navegador.cabecalho())));
+    const contexto = navegador.aplicar(await handlers.csrf(requisicaoGet(CAMINHO_PREPARACAO_LOGIN, navegador.cabecalho())));
     const { csrfToken: tokenContexto } = (await contexto.json()) as { csrfToken: string };
     const login = navegador.aplicar(
       await handlers.login(requisicaoLogin({ cookie: navegador.cabecalho(), token: tokenContexto })),
     );
     expect(login.status).toBe(303);
-    const autorizacao = new URL(login.headers.get("location") ?? "about:blank");
-    nonceAutorizado = autorizacao.searchParams.get("nonce") ?? "";
+    const parametros = provedor.parametrosAutorizacao(new URL(login.headers.get("location") ?? "about:blank"));
+    nonceAutorizado = parametros?.get("nonce") ?? "";
     const callback = navegador.aplicar(
       await handlers.callback(
-        requisicaoCallback({ cookie: navegador.cabecalho(), state: autorizacao.searchParams.get("state") ?? "" }),
+        requisicaoCallback({ cookie: navegador.cabecalho(), state: parametros?.get("state") ?? "" }),
       ),
     );
     expect(callback.status).toBe(303);
-    expect(navegador.cookies.has(NOME_COOKIE_TRANSACAO)).toBe(false);
-    const csrf = await handlers.csrf(requisicaoGet(CAMINHO_CSRF, navegador.cabecalho()));
-    const { csrfToken } = (await csrf.json()) as { csrfToken: string };
+    expect(linhasDeCookie(callback)).toEqual([NOME_COOKIE_SESSAO]);
+    const sessao = await handlers.sessao(requisicaoGet(CAMINHO_SESSAO, navegador.cabecalho()));
+    const { csrfToken } = (await sessao.json()) as { csrfToken: string };
+    navegador.vinculo = csrfToken;
     return { identificador: navegador.cookies.get(NOME_COOKIE_SESSAO) ?? "", csrfToken };
   }
 
@@ -194,7 +201,10 @@ async function cenario() {
     consultar: (navegador: Navegador) =>
       consulta(
         new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias?page=0&size=20`, {
-          headers: { cookie: navegador.cabecalho() },
+          headers: {
+            cookie: comPerfil(navegador.cabecalho()) ?? "",
+            ...(navegador.vinculo === undefined ? {} : { "x-csrf-token": navegador.vinculo }),
+          },
         }),
       ),
     sair: async (navegador: Navegador, csrfToken: string) =>
@@ -220,7 +230,7 @@ async function expectarNovaSessaoPreservada(
 
   const sessao = await ambiente.consultarSessao(navegador);
   expect(sessao.status).toBe(200);
-  expect(await sessao.json()).toEqual({ autenticado: true });
+  expect(await sessao.json()).toEqual({ autenticado: true, csrfToken: (nova.registro as { csrfToken: string }).csrfToken });
 
   const consultasAntes = ambiente.upstream.requisicoes.length;
   const consulta = navegador.aplicar(await ambiente.consultar(navegador));
@@ -250,7 +260,7 @@ describe("respostas tardias de uma sessão encerrada não afetam a nova autentic
     await vi.waitFor(() => expect(ambiente.renovacoesRecebidas()).toHaveLength(1));
     const logout = await ambiente.sair(navegador, anterior.csrfToken);
     expect(logout.status).toBe(204);
-    expect(navegador.cookies.has(NOME_COOKIE_SESSAO)).toBe(false);
+    expect(logout.headers.getSetCookie()).toEqual([]);
     expect(ambiente.servico.obterSessao(anterior.identificador)).toBeUndefined();
 
     const nova = await ambiente.autenticar(navegador);
@@ -287,7 +297,7 @@ describe("respostas tardias de uma sessão encerrada não afetam a nova autentic
 
   it.each([
     ["rejeição invalid_grant", 401, () => respostaJsonProvedor({ error: "invalid_grant" }, 400)],
-    ["falha indeterminada 5xx", 503, () => new Response("erro", { status: 502 })],
+    ["falha indeterminada 5xx", 401, () => new Response("erro", { status: 502 })],
   ])("refresh tardio com %s responde %s sem expirar o cookie da nova sessão", async (_caso, status, falha) => {
     const ambiente = await cenario();
     const navegador = new Navegador();
@@ -341,11 +351,11 @@ describe("respostas tardias de uma sessão encerrada não afetam a nova autentic
     expect(ambiente.renovacoesRecebidas()).toHaveLength(0);
   });
 
-  it("consulta iniciada com cookie de sessão já encerrada continua expirando esse cookie na resposta", async () => {
+  it("consulta iniciada com cookie de sessão já encerrada responde 401 sem emitir cookies e sem consultar a API", async () => {
     const ambiente = await cenario();
     const navegador = new Navegador();
     const anterior = await ambiente.autenticar(navegador);
-    const cookieRetido = navegador.cabecalho();
+    const cookieRetido = `${NOME_COOKIE_SESSAO}=${anterior.identificador}`;
     expect((await ambiente.sair(navegador, anterior.csrfToken)).status).toBe(204);
     const retido = new Navegador();
     retido.cookies.set(NOME_COOKIE_SESSAO, anterior.identificador);
@@ -354,8 +364,9 @@ describe("respostas tardias de uma sessão encerrada não afetam a nova autentic
     const resposta = retido.aplicar(await ambiente.consultar(retido));
 
     expect(resposta.status).toBe(401);
-    expect(resposta.headers.getSetCookie()).toEqual([expect.stringMatching(new RegExp(`^${NOME_COOKIE_SESSAO}=;`))]);
-    expect(retido.cookies.size).toBe(0);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
+    expect(retido.cabecalho()).toBe(cookieRetido);
+    expect(ambiente.servico.obterSessao(anterior.identificador)).toBeUndefined();
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
 });

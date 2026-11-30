@@ -80,6 +80,7 @@
       "attributes": {
         "pkce.code.challenge.method": "S256",
         "minimum.acr.value": "2",
+        "require.pushed.authorization.requests": "true",
         "access.token.lifespan": "300",
         "access.token.signed.response.alg": "RS256",
         "id.token.signed.response.alg": "RS256"
