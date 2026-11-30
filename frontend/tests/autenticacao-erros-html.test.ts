@@ -18,6 +18,7 @@ import {
   requisicaoGet,
   requisicaoLogin,
   requisicaoLogout,
+  MARCADOR_PADRAO,
 } from "./helpers/ambiente-autenticacao";
 import { ORIGEM_PUBLICA } from "./helpers/provedor-oidc-falso";
 
@@ -328,7 +329,7 @@ describe("POST /api/profissional/auth/login — erros de navegação", () => {
     expect(await resposta.text()).toContain("SESSAO_JA_AUTENTICADA");
     expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(resposta.headers.get("location")).toBeNull();
-    expect(ambiente.servico.obterContexto(contexto.identificador)?.csrfToken).toBe(contexto.csrfToken);
+    expect(ambiente.servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)?.csrfToken).toBe(contexto.csrfToken);
   });
 
   it("responde HTML 503 quando a configuração está ausente", async () => {
@@ -380,7 +381,7 @@ describe("POST /api/profissional/auth/login — erros de navegação", () => {
 });
 
 describe("GET /api/profissional/auth/callback — erros de navegação", () => {
-  it("responde HTML sem refletir code, state, URL ou mensagens do provedor e preserva a limpeza do cookie", async () => {
+  it("responde HTML sem refletir code, state, URL ou mensagens do provedor e sem emitir cookies", async () => {
     const ambiente = criarAmbiente();
     const login = await iniciarLogin(ambiente);
     const descricao = "<script>alert('provedor')</script> detalhe-bruto-do-provedor";
@@ -414,9 +415,7 @@ describe("GET /api/profissional/auth/callback — erros de navegação", () => {
     ]) {
       expect(texto).not.toContain(refletido);
     }
-    expect(resposta.headers.getSetCookie()).toEqual([
-      `${NOME_COOKIE_TRANSACAO}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`,
-    ]);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
   });
 
   it("preserva a invalidação da transação: a resposta HTML não permite reutilizá-la", async () => {
@@ -449,10 +448,10 @@ describe("GET /api/profissional/auth/callback — erros de navegação", () => {
       codigo: "TRANSACAO_INVALIDA",
       mensagem: "A transação de autenticação é inválida, expirou ou já foi utilizada.",
     });
-    expect(resposta.headers.getSetCookie()).toHaveLength(1);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
   });
 
-  it.each(ACCEPTS_MALFORMADOS)("callback preserva o JSON e a limpeza do cookie com Accept malformado: %s", async (_caso, accept) => {
+  it.each(ACCEPTS_MALFORMADOS)("callback preserva o JSON sem emitir cookies com Accept malformado: %s", async (_caso, accept) => {
     const ambiente = criarAmbiente();
     const login = await iniciarLogin(ambiente);
 
@@ -468,9 +467,7 @@ describe("GET /api/profissional/auth/callback — erros de navegação", () => {
       codigo: "TRANSACAO_INVALIDA",
       mensagem: "A transação de autenticação é inválida, expirou ou já foi utilizada.",
     });
-    expect(resposta.headers.getSetCookie()).toEqual([
-      `${NOME_COOKIE_TRANSACAO}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`,
-    ]);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
   });
 
   it("callback responde HTML quando text/html tem qualidade válida e superior à de application/json", async () => {
@@ -487,7 +484,7 @@ describe("GET /api/profissional/auth/callback — erros de navegação", () => {
     expect(resposta.status).toBe(400);
     expect(resposta.headers.get("content-type")).toBe("text/html; charset=utf-8");
     expect(await resposta.text()).toContain("TRANSACAO_INVALIDA");
-    expect(resposta.headers.getSetCookie()).toHaveLength(1);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
   });
 
   it("mantém o redirecionamento 303 de sucesso para a área profissional", async () => {
@@ -513,7 +510,6 @@ describe("negociação com valores entre aspas nos handlers de login e callback"
     codigo: "TRANSACAO_INVALIDA",
     mensagem: "A transação de autenticação é inválida, expirou ou já foi utilizada.",
   };
-  const COOKIE_TRANSACAO_EXPIRADO = `${NOME_COOKIE_TRANSACAO}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`;
   const VALORES_QUE_NAO_PODEM_SER_REFLETIDOS = ["note", "a,text/html", "a;q=1", "q=0.9", "application/json", "application/xml"];
 
   it("login responde JSON quando o text/html está somente dentro de um parâmetro entre aspas", async () => {
@@ -559,7 +555,7 @@ describe("negociação com valores entre aspas nos handlers de login e callback"
     }
   });
 
-  it("callback responde JSON e limpa o cookie quando o text/html está somente dentro de aspas", async () => {
+  it("callback responde JSON sem emitir cookies quando o text/html está somente dentro de aspas", async () => {
     const ambiente = criarAmbiente();
     const login = await iniciarLogin(ambiente);
 
@@ -571,11 +567,11 @@ describe("negociação com valores entre aspas nos handlers de login e callback"
     expect(resposta.headers.get("content-type")).toBe("application/json; charset=utf-8");
     expectarCabecalhosDeSeguranca(resposta);
     expect(resposta.headers.get("content-security-policy")).toBeNull();
-    expect(resposta.headers.getSetCookie()).toEqual([COOKIE_TRANSACAO_EXPIRADO]);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(await resposta.json()).toEqual(JSON_TRANSACAO);
   });
 
-  it("callback responde HTML e limpa o cookie quando o q dentro de aspas é ignorado", async () => {
+  it("callback responde HTML sem emitir cookies quando o q dentro de aspas é ignorado", async () => {
     const ambiente = criarAmbiente();
     const login = await iniciarLogin(ambiente);
 
@@ -588,7 +584,7 @@ describe("negociação com valores entre aspas nos handlers de login e callback"
     expect(resposta.headers.get("content-type")).toBe("text/html; charset=utf-8");
     expectarCabecalhosDeSeguranca(resposta);
     expect(resposta.headers.get("content-security-policy")).toContain("default-src 'none'");
-    expect(resposta.headers.getSetCookie()).toEqual([COOKIE_TRANSACAO_EXPIRADO]);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
     expectarDocumentoHtml(texto);
     expect(texto).toContain("TRANSACAO_INVALIDA");
     for (const valor of VALORES_QUE_NAO_PODEM_SER_REFLETIDOS) {
@@ -599,8 +595,8 @@ describe("negociação com valores entre aspas nos handlers de login e callback"
   it("aspas sem fechamento preservam o JSON no login e no callback", async () => {
     const accept = 'text/html, application/xml;note="a';
     const ambiente = criarAmbiente();
-    const contexto = await prepararContexto(ambiente);
     const login = await iniciarLogin(ambiente);
+    const contexto = await prepararContexto(ambiente);
 
     const respostaLogin = await ambiente.handlers.login(
       comAccept(requisicaoLogin({ cookie: contexto.cookie, token: "token-forjado", via: "formulario" }), accept),
@@ -614,7 +610,7 @@ describe("negociação com valores entre aspas nos handlers de login e callback"
     expect(await respostaLogin.json()).toEqual(JSON_CSRF);
     expect(respostaCallback.status).toBe(400);
     expect(respostaCallback.headers.get("content-type")).toBe("application/json; charset=utf-8");
-    expect(respostaCallback.headers.getSetCookie()).toEqual([COOKIE_TRANSACAO_EXPIRADO]);
+    expect(respostaCallback.headers.getSetCookie()).toEqual([]);
     expect(await respostaCallback.json()).toEqual(JSON_TRANSACAO);
   });
 });

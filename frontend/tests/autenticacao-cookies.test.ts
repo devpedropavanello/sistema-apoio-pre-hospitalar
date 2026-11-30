@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   COOKIE_SESSAO,
   COOKIE_TRANSACAO,
-  expirarCookie,
   lerCookie,
   serializarCookie,
 } from "../src/lib/autenticacao/cookies";
@@ -23,12 +22,6 @@ describe("cookies do BFF profissional", () => {
 
     expect(linha).toBe("__Host-aph-sessao=valor; Max-Age=3600; Path=/; HttpOnly; Secure; SameSite=Lax");
     expect(linha.toLowerCase()).not.toContain("domain");
-  });
-
-  it("expira o cookie com os mesmos atributos", () => {
-    expect(expirarCookie(COOKIE_TRANSACAO)).toBe(
-      "__Host-aph-transacao=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax",
-    );
   });
 
   it("lê o valor do cookie pelo nome exato", () => {

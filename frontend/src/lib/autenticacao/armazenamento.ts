@@ -93,6 +93,37 @@ export class ArmazenamentoEmMemoria<T> {
     return true;
   }
 
+  inspecionar(identificador: string): T | undefined {
+    this.#descartarExpirados(this.#relogio());
+    return this.#localizar(identificador)?.valor;
+  }
+
+  algum(predicado: (valor: T) => boolean): boolean {
+    this.#descartarExpirados(this.#relogio());
+    for (const registro of this.#registros.values()) {
+      if (predicado(registro.valor)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  removerSe(predicado: (valor: T) => boolean): number {
+    let removidos = 0;
+    for (const [chave, registro] of this.#registros) {
+      if (predicado(registro.valor)) {
+        this.#registros.delete(chave);
+        removidos += 1;
+      }
+    }
+    return removidos;
+  }
+
+  possuiVaga(): boolean {
+    this.#descartarExpirados(this.#relogio());
+    return this.#registros.size < this.#capacidade;
+  }
+
   vigente(identificador: string, esperado: T): boolean {
     this.#descartarExpirados(this.#relogio());
     return this.#localizar(identificador)?.valor === esperado;

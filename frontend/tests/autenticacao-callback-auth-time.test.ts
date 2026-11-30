@@ -3,11 +3,10 @@ import { describe, expect, it } from "vitest";
 import { DURACAO_TRANSACAO_MS } from "../src/lib/autenticacao/sessao";
 import {
   NOME_COOKIE_SESSAO,
-  NOME_COOKIE_TRANSACAO,
   criarAmbiente,
   iniciarLogin,
-  linhaDoCookie,
   requisicaoCallback,
+  superarTransacao,
   valorDoCookie,
 } from "./helpers/ambiente-autenticacao";
 
@@ -33,7 +32,7 @@ async function expectarRejeicaoSemSessao(
   expect(await resposta.json()).toMatchObject({ codigo: "AUTENTICACAO_REJEITADA" });
   expect(ambiente.criarSessao).not.toHaveBeenCalled();
   expect(valorDoCookie(resposta, NOME_COOKIE_SESSAO)).toBeUndefined();
-  expect(linhaDoCookie(resposta, NOME_COOKIE_TRANSACAO)).toContain("Max-Age=0");
+  expect(resposta.headers.getSetCookie()).toEqual([]);
   const repeticao = await concluirCallback(ambiente, login);
   expect(repeticao.status).toBe(400);
   expect(await repeticao.json()).toMatchObject({ codigo: "TRANSACAO_INVALIDA" });
@@ -224,7 +223,7 @@ describe("GET /api/profissional/auth/callback — autenticação recente (auth_t
 
     const pendente = concluirCallback(ambiente, login);
     await troca;
-    expect(ambiente.servico.cancelarTransacao(login.identificador)).toBe(true);
+    expect((await superarTransacao(ambiente)).resposta.status).toBe(303);
     liberar();
     const resposta = await pendente;
 

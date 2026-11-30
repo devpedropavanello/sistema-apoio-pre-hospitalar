@@ -8,12 +8,12 @@ import {
   iniciarProvedorOidcHttps,
   type ProvedorOidcHttps,
 } from "./helpers/provedor-oidc-https";
+import { CAMINHO_PREPARACAO_LOGIN, COOKIE_PERFIL, novoMarcador } from "./helpers/perfil-http";
 import { iniciarServidorNext, type ServidorNext } from "./helpers/servidor-next";
 
 const ORIGEM_PUBLICA = "https://painel.exemplo.test";
 const COOKIE_TRANSACAO = "__Host-aph-transacao";
 const COOKIE_SESSAO = "__Host-aph-sessao";
-const CAMINHO_CSRF = "/api/profissional/auth/csrf";
 const CAMINHO_LOGIN = "/api/profissional/auth/login";
 const CAMINHO_CALLBACK = "/api/profissional/auth/callback";
 const CAMINHO_SESSAO = "/api/profissional/auth/sessao";
@@ -50,7 +50,7 @@ async function registrar(resposta: Response): Promise<Response> {
 }
 
 class Navegador {
-  readonly cookies = new Map<string, string>();
+  readonly cookies = new Map<string, string>([[COOKIE_PERFIL, novoMarcador()]]);
 
   async requisitar(caminho: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
@@ -155,7 +155,7 @@ describe("interface profissional na composição real do Next.js", () => {
     const oidc = exigir(provedor);
     const navegador = new Navegador();
 
-    const contexto = await navegador.requisitar(CAMINHO_CSRF);
+    const contexto = await navegador.requisitar(CAMINHO_PREPARACAO_LOGIN);
     const { csrfToken } = (await contexto.json()) as { csrfToken: string };
     const login = await navegador.requisitar(CAMINHO_LOGIN, formularioLogin(csrfToken));
     expect(login.status).toBe(303);
@@ -180,30 +180,31 @@ describe("interface profissional na composição real do Next.js", () => {
     expect(linhaSessao.split(";").map((parte) => parte.trim())).toEqual(
       expect.arrayContaining(["Path=/", "HttpOnly", "Secure", "SameSite=Lax"]),
     );
-    expect(navegador.cookies.has(COOKIE_TRANSACAO)).toBe(false);
+    expect(callback.headers.getSetCookie()).toEqual([linhaSessao]);
 
     const destino = await navegador.requisitar("/profissional", { headers: { accept: ACCEPT_NAVEGACAO } });
     expect(destino.status).toBe(200);
-    expect((await navegador.requisitar(CAMINHO_SESSAO)).status).toBe(200);
-    const listagem = await navegador.requisitar(CAMINHO_OCORRENCIAS);
+    const sessao = await navegador.requisitar(CAMINHO_SESSAO);
+    expect(sessao.status).toBe(200);
+    const { csrfToken: tokenSessao } = (await sessao.json()) as { csrfToken: string };
+    expect((await navegador.requisitar(CAMINHO_OCORRENCIAS)).status).toBe(403);
+    const listagem = await navegador.requisitar(CAMINHO_OCORRENCIAS, { headers: { "x-csrf-token": tokenSessao } });
     expect(listagem.status).toBe(200);
     expect(await listagem.json()).toEqual(PAGINA);
 
-    const csrfSessao = await navegador.requisitar(CAMINHO_CSRF);
-    const { csrfToken: tokenSessao } = (await csrfSessao.json()) as { csrfToken: string };
     const logout = await navegador.requisitar(CAMINHO_LOGOUT, {
       method: "POST",
       headers: { origin: ORIGEM_PUBLICA, "x-csrf-token": tokenSessao },
     });
     expect(logout.status).toBe(204);
-    expect(navegador.cookies.size).toBe(0);
+    expect(logout.headers.getSetCookie()).toEqual([]);
     expect((await navegador.requisitar(CAMINHO_SESSAO)).status).toBe(401);
-    expect((await navegador.requisitar(CAMINHO_OCORRENCIAS)).status).toBe(401);
+    expect((await navegador.requisitar(CAMINHO_OCORRENCIAS, { headers: { "x-csrf-token": tokenSessao } })).status).toBe(401);
   });
 
   it("erro de login em navegação HTML preserva status, código, cabeçalhos de segurança e não reflete o token", async () => {
     const navegador = new Navegador();
-    await navegador.requisitar(CAMINHO_CSRF);
+    await navegador.requisitar(CAMINHO_PREPARACAO_LOGIN);
 
     const resposta = await navegador.requisitar(CAMINHO_LOGIN, formularioLogin("token-forjado-pela-navegacao"));
     const html = await resposta.text();
@@ -223,7 +224,7 @@ describe("interface profissional na composição real do Next.js", () => {
     ["*/*", "*/*"],
   ])("erro de login com Accept %s mantém o JSON legado", async (_caso, accept) => {
     const navegador = new Navegador();
-    await navegador.requisitar(CAMINHO_CSRF);
+    await navegador.requisitar(CAMINHO_PREPARACAO_LOGIN);
 
     const resposta = await navegador.requisitar(CAMINHO_LOGIN, formularioLogin("token-forjado", accept));
 
@@ -232,7 +233,7 @@ describe("interface profissional na composição real do Next.js", () => {
     expect(await resposta.json()).toMatchObject({ codigo: "CSRF_INVALIDO" });
   });
 
-  it("erro do callback em navegação HTML preserva a expiração do cookie e não reflete parâmetros OIDC", async () => {
+  it("erro do callback em navegação HTML não emite cookies e não reflete parâmetros OIDC", async () => {
     const consulta = new URLSearchParams({
       code: "codigo-sintetico-refletido",
       state: "state-sintetico-refletido",
@@ -251,7 +252,7 @@ describe("interface profissional na composição real do Next.js", () => {
     expect(resposta.status).toBe(400);
     expect(resposta.headers.get("content-type")).toBe("text/html; charset=utf-8");
     expectarCabecalhosDeSeguranca(resposta);
-    expect(resposta.headers.getSetCookie()).toEqual([`${COOKIE_TRANSACAO}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`]);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(html).toContain("TRANSACAO_INVALIDA");
     for (const refletido of ["codigo-sintetico-refletido", "state-sintetico-refletido", "access_denied", "descricao-bruta-do-provedor", CAMINHO_CALLBACK]) {
       expect(html).not.toContain(refletido);
@@ -305,6 +306,18 @@ describe("interface profissional na composição real do Next.js", () => {
       for (const sensivel of sensiveis) {
         expect(exposto).not.toContain(sensivel);
       }
+    }
+  });
+
+  it("nenhuma resposta observada escreve o marcador de perfil, e os cookies publicados permanecem HttpOnly", () => {
+    const linhasSetCookie = respostasObservadas.flatMap((exposto) =>
+      exposto.split("\n").filter((linha) => linha.toLowerCase().startsWith("set-cookie:")),
+    );
+
+    expect(linhasSetCookie.length).toBeGreaterThan(0);
+    expect(linhasSetCookie.some((linha) => linha.includes(`${COOKIE_PERFIL}=`))).toBe(false);
+    for (const linha of linhasSetCookie) {
+      expect(linha).toContain("HttpOnly");
     }
   });
 });

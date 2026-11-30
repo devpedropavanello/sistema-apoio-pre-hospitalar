@@ -5,7 +5,6 @@ import {
   NOME_COOKIE_SESSAO,
   criarAmbiente,
   iniciarLogin,
-  linhaDoCookie,
   requisicaoCallback,
   requisicaoGet,
   valorDoCookie,
@@ -34,7 +33,7 @@ describe("GET /api/profissional/auth/sessao", () => {
     const texto = await resposta.text();
 
     expect(resposta.status).toBe(200);
-    expect(JSON.parse(texto)).toEqual({ autenticado: true });
+    expect(JSON.parse(texto)).toEqual({ autenticado: true, csrfToken: ambiente.servico.obterSessao(identificador)?.csrfToken });
     for (const sensivel of [
       "access-token-ficticio",
       "refresh-token-ficticio",
@@ -152,27 +151,17 @@ describe("GET /api/profissional/auth/sessao", () => {
   });
 });
 
-describe("GET /api/profissional/auth/sessao — expiração do cookie de sessão inválida", () => {
-  function atributos(linha: string | undefined): string[] {
-    return (linha ?? "").split(";").map((parte) => parte.trim());
-  }
-
-  it("expira o cookie quando o identificador não corresponde a nenhuma sessão", async () => {
+describe("GET /api/profissional/auth/sessao — cookie de sessão inválida", () => {
+  it("responde 401 sem emitir cookies quando o identificador não corresponde a nenhuma sessão", async () => {
     const ambiente = criarAmbiente();
 
     const resposta = await consultar(ambiente, `${NOME_COOKIE_SESSAO}=${"d".repeat(43)}`);
-    const linha = linhaDoCookie(resposta, NOME_COOKIE_SESSAO);
 
     expect(resposta.status).toBe(401);
-    expect(linha?.startsWith(`${NOME_COOKIE_SESSAO}=;`)).toBe(true);
-    expect(atributos(linha)).toEqual(
-      expect.arrayContaining(["Max-Age=0", "HttpOnly", "Secure", "SameSite=Lax", "Path=/"]),
-    );
-    expect(linha?.toLowerCase()).not.toContain("domain");
-    expect(resposta.headers.getSetCookie()).toHaveLength(1);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
   });
 
-  it("expira o cookie de uma sessão que expirou por inatividade, sem revelar dados da sessão", async () => {
+  it("responde 401 sem emitir cookies para uma sessão que expirou por inatividade, sem revelar dados da sessão", async () => {
     const ambiente = criarAmbiente();
     const { cookie, identificador } = await autenticar(ambiente);
     ambiente.avancar(INATIVIDADE_SESSAO_MS);
@@ -181,7 +170,7 @@ describe("GET /api/profissional/auth/sessao — expiração do cookie de sessão
     const texto = await resposta.text();
 
     expect(resposta.status).toBe(401);
-    expect(atributos(linhaDoCookie(resposta, NOME_COOKIE_SESSAO))).toContain("Max-Age=0");
+    expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(JSON.parse(texto)).toEqual({
       autenticado: false,
       codigo: "SESSAO_AUSENTE",
@@ -190,13 +179,13 @@ describe("GET /api/profissional/auth/sessao — expiração do cookie de sessão
     expect(texto).not.toContain(identificador);
   });
 
-  it("expira o cookie de valor malformado", async () => {
+  it("responde 401 sem emitir cookies para valor malformado", async () => {
     const ambiente = criarAmbiente();
 
     const resposta = await consultar(ambiente, `${NOME_COOKIE_SESSAO}=invalido`);
 
     expect(resposta.status).toBe(401);
-    expect(atributos(linhaDoCookie(resposta, NOME_COOKIE_SESSAO))).toContain("Max-Age=0");
+    expect(resposta.headers.getSetCookie()).toEqual([]);
   });
 
   it("não emite Set-Cookie quando a requisição não traz cookie de sessão", async () => {

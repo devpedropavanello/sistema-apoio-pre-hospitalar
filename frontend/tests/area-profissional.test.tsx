@@ -6,8 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AreaProfissional } from "../src/features/profissional/area-profissional";
 import { abreviacaoVisivel, nomeDoCartao } from "./helpers/cartao-ocorrencia";
 
+vi.mock("../src/features/profissional/perfil-navegador", () => ({
+  garantirMarcadorPerfil: vi.fn(async () => ({ tipo: "preparado" })),
+}));
+
+
 const SESSAO = "GET /api/profissional/auth/sessao";
 const CSRF = "GET /api/profissional/auth/csrf";
+const PREPARO = "GET /api/profissional/auth/csrf?finalidade=login";
 const LOGOUT = "POST /api/profissional/auth/logout";
 const LOGIN = "POST /api/profissional/auth/login";
 const ocorrencias = (pagina: number) => `GET /api/profissional/ocorrencias?page=${pagina}&size=20`;
@@ -61,7 +67,7 @@ function json(status: number, corpo: unknown): Response {
   return new Response(JSON.stringify(corpo), { status, headers: { "Content-Type": "application/json" } });
 }
 
-const sessaoAtiva = () => json(200, { autenticado: true });
+const sessaoAtiva = (vinculo: string = TOKEN_CSRF) => json(200, { autenticado: true, csrfToken: vinculo });
 const sessaoAusente = () => json(401, { autenticado: false, codigo: "SESSAO_AUSENTE", mensagem: "x" });
 const csrf = () => json(200, { csrfToken: TOKEN_CSRF });
 
@@ -93,7 +99,6 @@ function avisoDaSessao(): HTMLElement {
 
 async function renderizarAutenticado(primeira: Entrega = pagina(0, [ITEM_A], 1)) {
   programar(SESSAO, sessaoAtiva());
-  programar(CSRF, csrf());
   programar(ocorrencias(0), primeira);
   const resultado = render(<AreaProfissional />);
   await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
@@ -173,6 +178,7 @@ describe("estado da sessão na entrada", () => {
     expect(campo?.type).toBe("hidden");
     expect(campo?.value).toBe("");
     expect(quantas(CSRF)).toBe(0);
+    expect(quantas(PREPARO)).toBe(0);
   });
 
   it("com sessão (200) apresenta a sessão ativa e consulta a primeira página", async () => {
@@ -197,7 +203,6 @@ describe("estado da sessão na entrada", () => {
     expect(screen.queryByRole("button", { name: "Acessar o sistema" })).toBeNull();
 
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [], 0));
     await userEvent.click(screen.getByRole("button", { name: "Verificar novamente" }));
 
@@ -244,8 +249,7 @@ describe("entrada profissional", () => {
     ["Espaço", " "],
   ])("aciona o acesso pelo teclado (%s) com uma única submissão nativa", async (_tecla, sequencia) => {
     await renderizarAnonimo();
-    programar(CSRF, csrf());
-    programar(SESSAO, sessaoAusente());
+    programar(PREPARO, csrf());
 
     screen.getByRole("button", { name: "Acessar o sistema" }).focus();
     await userEvent.keyboard(sequencia);
@@ -266,7 +270,7 @@ describe("entrada profissional", () => {
 
   it("o encerramento oculta o portal sem carregar a fotografia e devolve o foco ao título de acesso", async () => {
     await renderizarAutenticado();
-    const tokenPendente = adiar(CSRF);
+    const logoutPendente = adiar(LOGOUT);
 
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
 
@@ -275,8 +279,8 @@ describe("entrada profissional", () => {
     expect(fotografia()).toBeNull();
     expect(screen.queryByTestId("lista-ocorrencias")).toBeNull();
 
-    programar(LOGOUT, new Response(null, { status: 204 }));
-    await resolver(tokenPendente, csrf());
+    programar(SESSAO, sessaoAusente());
+    await resolver(logoutPendente, new Response(null, { status: 204 }));
 
     await screen.findByRole("button", { name: "Acessar o sistema" });
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "Acesso profissional" }));
@@ -300,10 +304,9 @@ describe("entrada profissional", () => {
 });
 
 describe("login por navegação nativa", () => {
-  it("obtém o CSRF, confirma a ausência de sessão e submete o formulário nativo uma única vez", async () => {
+  it("prepara o perfil, obtém o CSRF pela preparação explícita de login e submete o formulário nativo uma única vez", async () => {
     await renderizarAnonimo();
-    programar(CSRF, csrf());
-    programar(SESSAO, sessaoAusente());
+    programar(PREPARO, csrf());
 
     await userEvent.click(screen.getByRole("button", { name: "Acessar o sistema" }));
 
@@ -312,15 +315,14 @@ describe("login por navegação nativa", () => {
     expect(formulario?.getAttribute("action")).toBe("/api/profissional/auth/login");
     expect(formulario?.getAttribute("method")).toBe("post");
     expect(camposSubmetidos).toEqual([[["csrfToken", TOKEN_CSRF]]]);
-    expect(chamadas.map((chamada) => chamada.chave)).toEqual([SESSAO, CSRF, SESSAO]);
+    expect(chamadas.map((chamada) => chamada.chave)).toEqual([SESSAO, PREPARO]);
     expect(quantas(LOGIN)).toBe(0);
     expect(screen.getByRole("button", { name: "Redirecionando…" }).getAttribute("aria-disabled")).toBe("true");
   });
 
   it("impede acionamentos duplicados", async () => {
     await renderizarAnonimo();
-    const pendente = adiar(CSRF);
-    programar(SESSAO, sessaoAusente());
+    const pendente = adiar(PREPARO);
     const usuario = userEvent.setup();
 
     await usuario.click(screen.getByRole("button", { name: "Acessar o sistema" }));
@@ -329,14 +331,14 @@ describe("login por navegação nativa", () => {
     await resolver(pendente, csrf());
 
     await waitFor(() => expect(submissoes).toHaveLength(1));
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(PREPARO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
   });
 
   it("não inicia login quando a sessão já está autenticada", async () => {
     await renderizarAnonimo();
-    programar(CSRF, csrf());
+    programar(PREPARO, erro(409, "SESSAO_JA_AUTENTICADA"));
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
     await userEvent.click(screen.getByRole("button", { name: "Acessar o sistema" }));
@@ -344,15 +346,18 @@ describe("login por navegação nativa", () => {
     expect(await screen.findByRole("heading", { level: 2, name: "Sessão profissional ativa" })).toBeTruthy();
     expect(avisoDaSessao().textContent).toMatch(/já existe uma sessão profissional ativa/i);
     expect(submissoes).toHaveLength(0);
+    await waitFor(() => expect(quantas(ocorrencias(0))).toBe(1));
+    expect(new Headers(chamadas.find((chamada) => chamada.chave === ocorrencias(0))?.init.headers).get("x-csrf-token")).toBe(TOKEN_CSRF);
   });
 
   it.each([
     ["login em andamento (409)", () => erro(409, "LOGIN_EM_ANDAMENTO"), /login em andamento/i],
     ["indisponibilidade (503)", () => erro(503, "SERVICO_NAO_CONFIGURADO"), /não foi possível preparar o acesso/i],
     ["falha de rede", () => new TypeError("Failed to fetch"), /não foi possível preparar o acesso/i],
+    ["perfil não preparado (409)", () => erro(409, "PERFIL_NAO_PREPARADO"), /não foi possível preparar este navegador/i],
   ])("informa %s ao obter o CSRF e permite nova tentativa", async (_caso, entrega, mensagem) => {
     await renderizarAnonimo();
-    programar(CSRF, entrega());
+    programar(PREPARO, entrega());
 
     await userEvent.click(screen.getByRole("button", { name: "Acessar o sistema" }));
 
@@ -361,9 +366,9 @@ describe("login por navegação nativa", () => {
     expect(screen.getByRole("button", { name: "Acessar o sistema" }).getAttribute("aria-disabled")).toBe("false");
   });
 
-  it("não submete quando a sessão fica indeterminada antes do login", async () => {
+  it("não submete quando a preparação aponta sessão autenticada que não pode ser confirmada", async () => {
     await renderizarAnonimo();
-    programar(CSRF, csrf());
+    programar(PREPARO, erro(409, "SESSAO_JA_AUTENTICADA"));
     programar(SESSAO, erro(503, "PROVEDOR_INDISPONIVEL"));
 
     await userEvent.click(screen.getByRole("button", { name: "Acessar o sistema" }));
@@ -374,7 +379,7 @@ describe("login por navegação nativa", () => {
 
   it("descarta a preparação do login quando a interface é desmontada", async () => {
     const { unmount } = await renderizarAnonimo();
-    const pendente = adiar(CSRF);
+    const pendente = adiar(PREPARO);
 
     await userEvent.click(screen.getByRole("button", { name: "Acessar o sistema" }));
     unmount();
@@ -564,7 +569,6 @@ describe("listagem de ocorrências", () => {
     ["sessão indeterminada", () => new TypeError("Failed to fetch"), /não foi possível confirmar a sessão/i, () => titulo("Sessão profissional ativa")],
   ])("503 PROVEDOR_INDISPONIVEL consulta a sessão uma única vez: %s", async (_caso, entrega, mensagem, estado) => {
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), erro(503, "PROVEDOR_INDISPONIVEL"));
     programar(SESSAO, entrega());
     render(<AreaProfissional />);
@@ -614,7 +618,7 @@ describe("portal autenticado da central", () => {
 
     expect(screen.getByRole("main")).toBe(principal);
     expect(avisoDaSessao()).toBe(regiao);
-    expect(regiao.textContent).toMatch(/sessão encerrada neste navegador/i);
+    expect(regiao.textContent).toMatch(/a sessão que você solicitou encerrar foi encerrada/i);
     expect(screen.queryByRole("navigation", { name: "Navegação profissional" })).toBeNull();
     expect(screen.getByRole("navigation", { name: "Área pública" })).toBeTruthy();
   });
@@ -678,7 +682,6 @@ describe("revalidação da sessão", () => {
       document.dispatchEvent(new Event("visibilitychange"));
       window.dispatchEvent(new Event("focus"));
     });
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
     await resolver(pendente, sessaoAtiva());
 
@@ -710,63 +713,73 @@ describe("revalidação da sessão", () => {
     expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
   });
 
-  it("falha de comunicação na revalidação não encerra a sessão apresentada", async () => {
+  it("falha de comunicação na revalidação não encerra a sessão apresentada, mas descarta o vínculo até nova verificação explícita", async () => {
     await renderizarAutenticado();
     const pendente = adiar(SESSAO);
 
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-    programar(CSRF, csrf());
-    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
     await act(async () => {
       pendente.rejeitar(new TypeError("Failed to fetch"));
     });
 
     expect(titulo("Sessão profissional ativa")).toBeTruthy();
+    const verificar = await screen.findByRole("button", { name: "Verificar novamente" });
+    expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
+    expect(avisoDaSessao().textContent).toMatch(/não foi possível verificar a sessão atual/i);
+    expect(quantas(ocorrencias(0))).toBe(1);
+
+    programar(SESSAO, sessaoAtiva());
+    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
+    await userEvent.click(verificar);
+
     expect(await screen.findByRole("list", { name: /^Ocorrências da página/ })).toBeTruthy();
+    expect(quantas(ocorrencias(0))).toBe(2);
   });
 });
 
 describe("logout local", () => {
   it("oculta os resultados imediatamente, envia o CSRF da sessão e confirma o encerramento local com 204", async () => {
     await renderizarAutenticado();
-    const tokenPendente = adiar(CSRF);
+    const logoutPendente = adiar(LOGOUT);
 
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
 
     expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
     expect(titulo("Encerrando a sessão").closest("section")?.getAttribute("aria-busy")).toBe("true");
-    programar(LOGOUT, new Response(null, { status: 204 }));
-    await resolver(tokenPendente, csrf());
+    programar(SESSAO, sessaoAusente());
+    await resolver(logoutPendente, new Response(null, { status: 204 }));
 
     await screen.findByRole("button", { name: "Acessar o sistema" });
     const acesso = screen.getByRole("heading", { level: 1, name: "Acesso profissional" });
     const logout = chamadas.find((chamada) => chamada.chave === LOGOUT);
     expect(new Headers(logout?.init.headers).get("x-csrf-token")).toBe(TOKEN_CSRF);
     expect(logout?.init.body).toBeUndefined();
-    expect(avisoDaSessao().textContent).toMatch(/sessão encerrada neste navegador/i);
+    expect(quantas(CSRF)).toBe(0);
+    expect(avisoDaSessao().textContent).toMatch(/não há sessão profissional utilizável neste perfil/i);
+    expect(avisoDaSessao().textContent).toMatch(/a sessão que você solicitou encerrar foi encerrada/i);
     expect(avisoDaSessao().textContent).toMatch(/provedor de identidade pode continuar ativa/i);
     expect(document.activeElement).toBe(acesso);
   });
 
   it("401 apresenta a área não autenticada", async () => {
     await renderizarAutenticado();
-    programar(CSRF, csrf());
     programar(LOGOUT, sessaoAusente());
+    programar(SESSAO, sessaoAusente());
 
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
 
     expect(await screen.findByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
     expect(avisoDaSessao().textContent).toMatch(/já não estava ativa/i);
+    expect(avisoDaSessao().textContent).toMatch(/não há sessão profissional utilizável neste perfil/i);
+    expect(quantas(LOGOUT)).toBe(1);
   });
 
   it("403 (CSRF inválido) verifica a sessão, restaura a área autenticada e permite nova tentativa sem repetir o POST", async () => {
     await renderizarAutenticado();
-    programar(CSRF, csrf());
     programar(LOGOUT, erro(403, "CSRF_INVALIDO"));
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
@@ -783,10 +796,8 @@ describe("logout local", () => {
     ["falha de rede", () => new TypeError("Failed to fetch")],
   ])("%s não declara logout concluído e reconcilia com a sessão ainda presente", async (_caso, entrega) => {
     await renderizarAutenticado();
-    programar(CSRF, csrf());
     programar(LOGOUT, entrega());
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
 
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
@@ -799,7 +810,6 @@ describe("logout local", () => {
 
   it("falha do logout com sessão ausente na reconciliação apresenta a área não autenticada", async () => {
     await renderizarAutenticado();
-    programar(CSRF, csrf());
     programar(LOGOUT, erro(500, "ERRO_INTERNO"));
     programar(SESSAO, sessaoAusente());
 
@@ -811,7 +821,6 @@ describe("logout local", () => {
 
   it("falha da reconciliação preserva o estado indeterminado", async () => {
     await renderizarAutenticado();
-    programar(CSRF, csrf());
     programar(LOGOUT, new TypeError("Failed to fetch"));
     programar(SESSAO, new TypeError("Failed to fetch"));
 
@@ -822,37 +831,137 @@ describe("logout local", () => {
     expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
   });
 
-  it("falha ao obter o CSRF não envia o logout e reconcilia a sessão", async () => {
-    await renderizarAutenticado();
-    programar(CSRF, erro(503, "SERVICO_NAO_CONFIGURADO"));
-    programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
-    programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
-
-    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
-
-    await waitFor(() => expect(avisoDaSessao().textContent).toMatch(/não foi possível confirmar o encerramento/i));
-    expect(quantas(LOGOUT)).toBe(0);
-  });
-
   it("clique duplo envia um único logout", async () => {
     await renderizarAutenticado();
-    const pendente = adiar(CSRF);
-    programar(LOGOUT, new Response(null, { status: 204 }));
+    const pendente = adiar(LOGOUT);
     const botao = screen.getByRole("button", { name: "Encerrar sessão" });
 
     await userEvent.dblClick(botao);
-    await resolver(pendente, csrf());
+    programar(SESSAO, sessaoAusente());
+    await resolver(pendente, new Response(null, { status: 204 }));
 
     await screen.findByRole("button", { name: "Acessar o sistema" });
-    expect(quantas(CSRF)).toBe(2);
+    expect(quantas(CSRF)).toBe(0);
     expect(quantas(LOGOUT)).toBe(1);
   });
 });
 
+describe("logout vinculado à sessão de origem da interface", () => {
+  const TOKEN_CSRF_B = "csrf-token-secreto-da-sessao-posterior";
+
+  function vinculoDaUltimaListagem(): string | null {
+    return new Headers(chamadas.findLast((chamada) => chamada.chave === ocorrencias(0))?.init.headers).get("x-csrf-token");
+  }
+
+  function tokenDoLogout(indice: number): string | null {
+    const logout = chamadas.filter((chamada) => chamada.chave === LOGOUT)[indice];
+    return new Headers(logout?.init.headers).get("x-csrf-token");
+  }
+
+  it("interface de A com o cookie de B: envia o CSRF de A sem obter outro, não repete o POST e revalida", async () => {
+    await renderizarAutenticado();
+    programar(LOGOUT, erro(403, "CSRF_INVALIDO"));
+    programar(SESSAO, sessaoAtiva(TOKEN_CSRF_B));
+    programar(ocorrencias(0), pagina(0, [ITEM_B], 1));
+
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
+
+    await waitFor(() => expect(quantas(LOGOUT)).toBe(1));
+    expect(tokenDoLogout(0)).toBe(TOKEN_CSRF);
+    expect(await screen.findByText(ID_B)).toBeTruthy();
+    expect(quantas(LOGOUT)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
+    expect(vinculoDaUltimaListagem()).toBe(TOKEN_CSRF_B);
+    expect(avisoDaSessao().textContent).toMatch(/recusado pela validação de segurança/i);
+    expect(titulo("Sessão profissional ativa")).toBeTruthy();
+  });
+
+  it("após a revalidação, o logout explícito de B usa o vínculo estabelecido para B", async () => {
+    await renderizarAutenticado();
+    programar(LOGOUT, erro(403, "CSRF_INVALIDO"));
+    programar(SESSAO, sessaoAtiva(TOKEN_CSRF_B));
+    programar(ocorrencias(0), pagina(0, [ITEM_B], 1));
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
+    await screen.findByText(ID_B);
+    await waitFor(() => expect(screen.getByTestId("lista-ocorrencias").getAttribute("aria-busy")).toBe("false"));
+    programar(LOGOUT, new Response(null, { status: 204 }));
+    programar(SESSAO, sessaoAusente());
+
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
+
+    await screen.findByRole("button", { name: "Acessar o sistema" });
+    expect(tokenDoLogout(1)).toBe(TOKEN_CSRF_B);
+    expect(quantas(LOGOUT)).toBe(2);
+    expect(quantas(CSRF)).toBe(0);
+  });
+
+  it("sessão alterada entre a revalidação pendente e o clique: usa o vínculo da interface apresentada", async () => {
+    await renderizarAutenticado();
+    const revalidacao = adiar(SESSAO);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    programar(LOGOUT, erro(403, "CSRF_INVALIDO"));
+    programar(SESSAO, sessaoAtiva(TOKEN_CSRF_B));
+    programar(ocorrencias(0), pagina(0, [ITEM_B], 1));
+
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
+    await waitFor(() => expect(quantas(LOGOUT)).toBe(1));
+    expect(tokenDoLogout(0)).toBe(TOKEN_CSRF);
+    expect(await screen.findByText(ID_B)).toBeTruthy();
+    await resolver(revalidacao, sessaoAtiva());
+
+    expect(quantas(LOGOUT)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
+    expect(vinculoDaUltimaListagem()).toBe(TOKEN_CSRF_B);
+    expect(screen.getByText(ID_B)).toBeTruthy();
+  });
+
+  it("sem vínculo (a preparação na retomada falhou) não envia o logout, revalida e permite nova ação explícita", async () => {
+    await renderizarAutenticado();
+    programar(SESSAO, new TypeError("Failed to fetch"));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await screen.findByRole("button", { name: "Verificar novamente" });
+    programar(SESSAO, sessaoAtiva(TOKEN_CSRF_B));
+    programar(ocorrencias(0), pagina(0, [ITEM_B], 1));
+
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
+
+    expect(await screen.findByText(ID_B)).toBeTruthy();
+    expect(quantas(LOGOUT)).toBe(0);
+    expect(quantas(CSRF)).toBe(0);
+    expect(avisoDaSessao().textContent).toMatch(/não estava preparada para o encerramento/i);
+    expect(avisoDaSessao().textContent).not.toMatch(/foi encerrada/i);
+
+    programar(LOGOUT, new Response(null, { status: 204 }));
+    programar(SESSAO, sessaoAusente());
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
+    await screen.findByRole("button", { name: "Acessar o sistema" });
+    expect(tokenDoLogout(0)).toBe(TOKEN_CSRF_B);
+    expect(quantas(LOGOUT)).toBe(1);
+  });
+
+  it.each([
+    ["503 da consulta", () => erro(503, "SERVICO_INDISPONIVEL")],
+    ["403 por ausência de papel autorizado", () => erro(403, "ACESSO_NEGADO")],
+  ])("%s não impede o logout com o vínculo já estabelecido", async (_caso, entrega) => {
+    await renderizarAutenticado(entrega());
+    programar(LOGOUT, new Response(null, { status: 204 }));
+    programar(SESSAO, sessaoAusente());
+
+    await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
+
+    await screen.findByRole("button", { name: "Acessar o sistema" });
+    expect(tokenDoLogout(0)).toBe(TOKEN_CSRF);
+    expect(quantas(CSRF)).toBe(0);
+  });
+});
+
 async function sairComSucesso(): Promise<void> {
-  programar(CSRF, csrf());
   programar(LOGOUT, new Response(null, { status: 204 }));
+  programar(SESSAO, sessaoAusente());
   await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
   await screen.findByRole("button", { name: "Acessar o sistema" });
 }
@@ -870,7 +979,7 @@ describe("respostas obsoletas", () => {
     expect(sinal?.aborted).toBe(true);
     expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
     expect(screen.queryByText(ID_B)).toBeNull();
-    expect(avisoDaSessao().textContent).toMatch(/sessão encerrada neste navegador/i);
+    expect(avisoDaSessao().textContent).toMatch(/a sessão que você solicitou encerrar foi encerrada/i);
   });
 
   it("401 tardio de uma geração anterior não encerra a sessão restabelecida", async () => {
@@ -880,7 +989,6 @@ describe("respostas obsoletas", () => {
     await sairComSucesso();
 
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     programar(ocorrencias(0), pagina(0, [ITEM_A], 1));
     act(() => {
       window.dispatchEvent(new Event("focus"));
@@ -898,9 +1006,10 @@ describe("respostas obsoletas", () => {
     await userEvent.click(screen.getByRole("button", { name: "Atualizar lista" }));
     await sairComSucesso();
 
+    expect(quantas(SESSAO)).toBe(2);
     await resolver(tardia, erro(503, "PROVEDOR_INDISPONIVEL"));
 
-    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(SESSAO)).toBe(2);
     expect(screen.getByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
   });
 
@@ -910,7 +1019,6 @@ describe("respostas obsoletas", () => {
     await userEvent.click(screen.getByRole("button", { name: "Próxima" }));
     await sairComSucesso();
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     const atual = adiar(ocorrencias(0));
     act(() => {
       window.dispatchEvent(new Event("focus"));
@@ -955,8 +1063,7 @@ describe("respostas obsoletas", () => {
     await act(async () => undefined);
     expect(titulo("Verificando a sessão")).toBeTruthy();
 
-    adiar(CSRF);
-    programar(CSRF, csrf());
+    adiar(ocorrencias(0));
     const consultaVigente = adiar(ocorrencias(0));
     await resolver(sessaoVigente, sessaoAtiva());
     await act(async () => undefined);
@@ -969,7 +1076,6 @@ describe("respostas obsoletas", () => {
 
   it("desmontagem aborta as consultas pendentes e descarta seus resultados", async () => {
     programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrf());
     const consulta = adiar(ocorrencias(0));
     const { unmount } = render(<AreaProfissional />);
     await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
@@ -985,17 +1091,16 @@ describe("respostas obsoletas", () => {
 });
 
 function montarEmStrictMode(vigente: Entrega) {
-  adiar(SESSAO);
+  const vinculoDescartado = adiar(SESSAO);
   programar(SESSAO, sessaoAtiva());
-  const vinculoDescartado = adiar(CSRF);
-  programar(CSRF, csrf());
+  const consultaDescartada = adiar(ocorrencias(0));
   programar(ocorrencias(0), vigente);
   const resultado = render(
     <StrictMode>
       <AreaProfissional />
     </StrictMode>,
   );
-  return { ...resultado, vinculoDescartado };
+  return { ...resultado, vinculoDescartado, consultaDescartada };
 }
 
 async function renderizarAutenticadoEmStrictMode(vigente: Entrega = pagina(0, [ITEM_A], 1)) {
@@ -1006,10 +1111,9 @@ async function renderizarAutenticadoEmStrictMode(vigente: Entrega = pagina(0, [I
 }
 
 function prepararNovaListagemEmStrictMode(vigente: Entrega): Adiada {
-  const vinculoDescartado = adiar(CSRF);
-  programar(CSRF, csrf());
+  const consultaDescartada = adiar(ocorrencias(0));
   programar(ocorrencias(0), vigente);
-  return vinculoDescartado;
+  return consultaDescartada;
 }
 
 function expectarListagemVigenteIntacta(): void {
@@ -1021,12 +1125,15 @@ function expectarListagemVigenteIntacta(): void {
 }
 
 describe("StrictMode e geração do ciclo de sessão", () => {
-  it("monta e remonta os efeitos descartando a primeira verificação e a primeira aquisição do vínculo", async () => {
+  it("monta e remonta os efeitos descartando a primeira verificação e a primeira consulta da listagem", async () => {
     await renderizarAutenticadoEmStrictMode();
 
     expect(quantas(SESSAO)).toBe(2);
-    expect(quantas(CSRF)).toBe(2);
-    expect(quantas(ocorrencias(0))).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
+    expect(quantas(ocorrencias(0))).toBe(2);
+    expect(
+      chamadas.filter((chamada) => chamada.chave === ocorrencias(0)).map((chamada) => new Headers(chamada.init.headers).get("x-csrf-token")),
+    ).toEqual([TOKEN_CSRF, TOKEN_CSRF]);
     expectarListagemVigenteIntacta();
   });
 
@@ -1057,18 +1164,20 @@ describe("StrictMode e geração do ciclo de sessão", () => {
   });
 
   it.each([
-    ["200 com outro token", (tardia: Adiada) => resolver(tardia, json(200, { csrfToken: "csrf-tardio-descartado" }))],
-    ["409 LOGIN_EM_ANDAMENTO", (tardia: Adiada) => resolver(tardia, erro(409, "LOGIN_EM_ANDAMENTO"))],
-    ["503 SERVICO_NAO_CONFIGURADO", (tardia: Adiada) => resolver(tardia, erro(503, "SERVICO_NAO_CONFIGURADO"))],
+    ["200 com outro vínculo", (tardia: Adiada) => resolver(tardia, sessaoAtiva("csrf-tardio-descartado"))],
+    ["401 SESSAO_AUSENTE", (tardia: Adiada) => resolver(tardia, sessaoAusente())],
+    ["503 PROVEDOR_INDISPONIVEL", (tardia: Adiada) => resolver(tardia, erro(503, "PROVEDOR_INDISPONIVEL"))],
     ["rejeição da Promise", (tardia: Adiada) => act(async () => tardia.rejeitar(new TypeError("Failed to fetch")))],
-  ])("%s tardio do vínculo descartado pela remontagem não altera a listagem vigente", async (_caso, entregar) => {
-    const { vinculoDescartado } = await renderizarAutenticadoEmStrictMode();
+  ])("%s tardio da preparação descartada pela remontagem não altera a listagem vigente", async (_caso, entregar) => {
+    const { vinculoDescartado, consultaDescartada } = await renderizarAutenticadoEmStrictMode();
 
     await entregar(vinculoDescartado);
+    await resolver(consultaDescartada, pagina(0, [ITEM_B], 1));
 
     expectarListagemVigenteIntacta();
     expect(screen.queryByText(ID_B)).toBeNull();
     expect(quantas(SESSAO)).toBe(2);
+    expect(quantas(ocorrencias(0))).toBe(2);
   });
 
   it("logout durante a listagem e nova sessão: o 401 tardio é descartado e o 401 vigente é processado", async () => {
@@ -1109,14 +1218,14 @@ describe("StrictMode e geração do ciclo de sessão", () => {
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-    expect(quantas(SESSAO)).toBe(4);
+    expect(quantas(SESSAO)).toBe(5);
 
     await resolver(anterior, sessaoAtiva());
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
     expect(screen.getByRole("button", { name: "Acessar o sistema" })).toBeTruthy();
-    expect(quantas(SESSAO)).toBe(4);
+    expect(quantas(SESSAO)).toBe(5);
 
     prepararNovaListagemEmStrictMode(pagina(0, [ITEM_B], 1));
     await resolver(vigente, sessaoAtiva());
@@ -1153,8 +1262,8 @@ describe("StrictMode e geração do ciclo de sessão", () => {
 describe("confidencialidade na interface", () => {
   it("não expõe o token CSRF nem persiste credenciais no navegador", async () => {
     await renderizarAutenticado();
-    programar(CSRF, csrf());
     programar(LOGOUT, new Response(null, { status: 204 }));
+    programar(SESSAO, sessaoAusente());
 
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
     await screen.findByRole("button", { name: "Acessar o sistema" });

@@ -3,15 +3,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CAPACIDADE_TRANSACOES, DURACAO_TRANSACAO_MS, criarServicoSessoes } from "../src/lib/autenticacao/sessao";
 import {
   NOME_COOKIE_SESSAO,
-  NOME_COOKIE_TRANSACAO,
   criarAmbiente,
   iniciarLogin,
   requisicaoCallback,
   requisicaoLogout,
+  superarTransacao,
   valorDoCookie,
   type AmbienteAutenticacao,
+  MARCADOR_PADRAO,
 } from "./helpers/ambiente-autenticacao";
 import { gerarParRs256, type OpcoesProvedorFalso } from "./helpers/provedor-oidc-falso";
+import { criarSessaoDeTeste, iniciarTransacaoDeTeste } from "./helpers/sessao-de-teste";
 
 const MINUTO = 60_000;
 const DADOS_TRANSACAO = { state: "state-ficticio", nonce: "nonce-ficticio", codeVerifier: "verificador-ficticio", iniciadaEm: 0 };
@@ -51,39 +53,22 @@ function servicoComRelogio() {
   };
 }
 
-function capacidadeLivreDeTransacoes(ambiente: AmbienteAutenticacao): number {
-  const criadas: string[] = [];
-  try {
-    while (true) {
-      criadas.push(ambiente.servico.iniciarTransacao(DADOS_TRANSACAO).identificador);
-    }
-  } catch {
-    for (const identificador of criadas) {
-      ambiente.servico.cancelarTransacao(identificador);
-    }
-    return criadas.length;
-  }
-}
-
 function sessaoParaLogout(ambiente: AmbienteAutenticacao) {
-  const criada = ambiente.servico.criarSessao({ assunto: "sessao-do-logout", nivelAutenticacao: 2, accessToken: "a" });
+  const criada = criarSessaoDeTeste(ambiente.servico, { assunto: "sessao-do-logout", nivelAutenticacao: 2, accessToken: "a" });
   ambiente.criarSessao.mockClear();
-  return { ...criada, cookie: `${NOME_COOKIE_SESSAO}=${criada.identificador}` };
+  return criada;
 }
 
-async function logoutComTransacao(ambiente: AmbienteAutenticacao, cookieTransacao: string) {
-  const sessao = sessaoParaLogout(ambiente);
-  const resposta = await ambiente.handlers.logout(
-    requisicaoLogout({ cookie: `${sessao.cookie}; ${cookieTransacao}`, token: sessao.csrfToken }),
-  );
-  expect(resposta.status).toBe(204);
-  return resposta;
+async function cancelarPorSupersessao(ambiente: AmbienteAutenticacao) {
+  const posterior = await superarTransacao(ambiente);
+  expect(posterior.resposta.status).toBe(303);
+  return posterior;
 }
 
 function expectarCallbackSemSessao(ambiente: AmbienteAutenticacao, resposta: Response) {
   expect(resposta.status).toBe(400);
   expect(valorDoCookie(resposta, NOME_COOKIE_SESSAO)).toBeUndefined();
-  expect(resposta.headers.getSetCookie().some((linha) => linha.startsWith(`${NOME_COOKIE_TRANSACAO}=;`))).toBe(true);
+  expect(resposta.headers.getSetCookie()).toEqual([]);
   expect(ambiente.criarSessao).not.toHaveBeenCalled();
 }
 
@@ -103,51 +88,52 @@ afterEach(() => {
 describe("serviço — reivindicação cancelável de transações", () => {
   it("entrega a transação a uma única reivindicação, com os dados originais", () => {
     const { servico } = servicoComRelogio();
-    const { identificador, csrfToken } = servico.iniciarTransacao(DADOS_TRANSACAO);
+    const { identificador, marcador } = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
 
-    const primeira = servico.reivindicarTransacao(identificador);
-    const segunda = servico.reivindicarTransacao(identificador);
+    const primeira = servico.reivindicarTransacao(identificador, marcador);
+    const segunda = servico.reivindicarTransacao(identificador, marcador);
 
-    expect(primeira).toMatchObject({ ...DADOS_TRANSACAO, csrfToken });
+    expect(primeira).toMatchObject(DADOS_TRANSACAO);
     expect(segunda).toBeUndefined();
   });
 
   it("mantém a transação reivindicada identificável até a conclusão", () => {
     const { servico } = servicoComRelogio();
-    const { identificador } = servico.iniciarTransacao(DADOS_TRANSACAO);
-    const reivindicada = servico.reivindicarTransacao(identificador);
+    const { identificador, marcador } = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
+    const reivindicada = servico.reivindicarTransacao(identificador, marcador);
     if (reivindicada === undefined) throw new Error("reivindicação ausente");
 
-    expect(servico.transacaoPendente(identificador)).toBe(true);
+    expect(servico.transacaoPendente(identificador, marcador)).toBe(true);
     expect(servico.reivindicacaoVigente(identificador, reivindicada)).toBe(true);
     expect(servico.concluirTransacao(identificador, reivindicada)).toBe(true);
-    expect(servico.transacaoPendente(identificador)).toBe(false);
+    expect(servico.transacaoPendente(identificador, marcador)).toBe(false);
     expect(servico.concluirTransacao(identificador, reivindicada)).toBe(false);
-    expect(servico.reivindicarTransacao(identificador)).toBeUndefined();
+    expect(servico.reivindicarTransacao(identificador, marcador)).toBeUndefined();
   });
 
-  it("cancela transação pendente ou reivindicada e nunca a restaura", () => {
+  it("supersessão no mesmo perfil cancela transação pendente ou reivindicada e nunca a restaura", () => {
     const { servico } = servicoComRelogio();
-    const pendente = servico.iniciarTransacao(DADOS_TRANSACAO);
-    const emProcessamento = servico.iniciarTransacao(DADOS_TRANSACAO);
-    const reivindicada = servico.reivindicarTransacao(emProcessamento.identificador);
+    const pendente = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
+    const emProcessamento = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
+    const reivindicada = servico.reivindicarTransacao(emProcessamento.identificador, emProcessamento.marcador);
     if (reivindicada === undefined) throw new Error("reivindicação ausente");
 
-    expect(servico.cancelarTransacao(pendente.identificador)).toBe(true);
-    expect(servico.cancelarTransacao(emProcessamento.identificador)).toBe(true);
-    expect(servico.cancelarTransacao(emProcessamento.identificador)).toBe(false);
+    const posteriorPendente = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO, pendente.marcador);
+    const posteriorEmProcessamento = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO, emProcessamento.marcador);
 
-    expect(servico.reivindicarTransacao(pendente.identificador)).toBeUndefined();
+    expect(servico.reivindicarTransacao(pendente.identificador, pendente.marcador)).toBeUndefined();
     expect(servico.reivindicacaoVigente(emProcessamento.identificador, reivindicada)).toBe(false);
     expect(servico.concluirTransacao(emProcessamento.identificador, reivindicada)).toBe(false);
-    expect(servico.transacaoPendente(emProcessamento.identificador)).toBe(false);
+    expect(servico.transacaoPendente(emProcessamento.identificador, emProcessamento.marcador)).toBe(false);
+    expect(servico.transacaoPendente(posteriorPendente.identificador, pendente.marcador)).toBe(true);
+    expect(servico.transacaoPendente(posteriorEmProcessamento.identificador, emProcessamento.marcador)).toBe(true);
   });
 
   it("não prolonga o prazo de cinco minutos ao reivindicar", () => {
     const { servico, avancar } = servicoComRelogio();
-    const { identificador } = servico.iniciarTransacao(DADOS_TRANSACAO);
+    const { identificador, marcador } = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
     avancar(4 * MINUTO);
-    const reivindicada = servico.reivindicarTransacao(identificador);
+    const reivindicada = servico.reivindicarTransacao(identificador, marcador);
     if (reivindicada === undefined) throw new Error("reivindicação ausente");
 
     avancar(DURACAO_TRANSACAO_MS - 4 * MINUTO - 1);
@@ -160,52 +146,66 @@ describe("serviço — reivindicação cancelável de transações", () => {
 
   it("mantém a capacidade limitada contando transações reivindicadas", () => {
     const { servico } = servicoComRelogio();
-    const primeira = servico.iniciarTransacao(DADOS_TRANSACAO);
-    servico.reivindicarTransacao(primeira.identificador);
+    const primeira = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
+    const reivindicada = servico.reivindicarTransacao(primeira.identificador, primeira.marcador);
+    if (reivindicada === undefined) throw new Error("reivindicação ausente");
     for (let i = 1; i < CAPACIDADE_TRANSACOES; i += 1) {
-      servico.iniciarTransacao(DADOS_TRANSACAO);
+      iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
     }
 
-    expect(() => servico.iniciarTransacao(DADOS_TRANSACAO)).toThrow();
-    servico.cancelarTransacao(primeira.identificador);
-    expect(() => servico.iniciarTransacao(DADOS_TRANSACAO)).not.toThrow();
+    expect(() => iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO)).toThrow();
+    servico.concluirTransacao(primeira.identificador, reivindicada);
+    expect(() => iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO)).not.toThrow();
   });
 
   it("não aceita reivindicação de outra transação para concluir", () => {
     const { servico } = servicoComRelogio();
-    const primeira = servico.iniciarTransacao(DADOS_TRANSACAO);
-    const segunda = servico.iniciarTransacao(DADOS_TRANSACAO);
-    const reivindicadaPrimeira = servico.reivindicarTransacao(primeira.identificador);
-    servico.reivindicarTransacao(segunda.identificador);
+    const primeira = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
+    const segunda = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
+    const reivindicadaPrimeira = servico.reivindicarTransacao(primeira.identificador, primeira.marcador);
+    servico.reivindicarTransacao(segunda.identificador, segunda.marcador);
     if (reivindicadaPrimeira === undefined) throw new Error("reivindicação ausente");
 
     expect(servico.concluirTransacao(segunda.identificador, reivindicadaPrimeira)).toBe(false);
-    expect(servico.transacaoPendente(segunda.identificador)).toBe(true);
+    expect(servico.transacaoPendente(segunda.identificador, segunda.marcador)).toBe(true);
   });
 
   it("não aceita identificadores de sessão ou contexto como transação", () => {
     const { servico } = servicoComRelogio();
-    const sessao = servico.criarSessao({ assunto: "s", nivelAutenticacao: 2, accessToken: "a" });
-    const contexto = servico.iniciarContexto();
+    const sessao = criarSessaoDeTeste(servico, { assunto: "s", nivelAutenticacao: 2, accessToken: "a" });
+    const contexto = servico.iniciarContexto(MARCADOR_PADRAO);
 
-    expect(servico.reivindicarTransacao(sessao.identificador)).toBeUndefined();
-    expect(servico.reivindicarTransacao(contexto.identificador)).toBeUndefined();
-    expect(servico.cancelarTransacao(sessao.identificador)).toBe(false);
+    expect(servico.reivindicarTransacao(sessao.identificador, MARCADOR_PADRAO)).toBeUndefined();
+    expect(servico.reivindicarTransacao(contexto.identificador, MARCADOR_PADRAO)).toBeUndefined();
     expect(servico.obterSessao(sessao.identificador)).toBeDefined();
-    expect(servico.obterContexto(contexto.identificador)).toBeDefined();
+    expect(servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)).toBeDefined();
   });
 });
 
 describe("callback — corridas com cancelamento da transação", () => {
-  it("rejeita callback de transação cancelada antes da chegada", async () => {
+  it("rejeita callback de transação superada antes da chegada", async () => {
     const ambiente = criarAmbiente();
     const login = await iniciarLogin(ambiente);
-    await logoutComTransacao(ambiente, login.cookie);
+    await cancelarPorSupersessao(ambiente);
 
     const resposta = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
 
     expectarCallbackSemSessao(ambiente, resposta);
     expect(ambiente.provedor.requisicoesToken).toHaveLength(0);
+  });
+
+  it("logout de sessão de outro perfil, mesmo com o cookie da transação, não cancela a transação alheia", async () => {
+    const ambiente = criarAmbiente();
+    const login = await iniciarLogin(ambiente);
+    const outra = sessaoParaLogout(ambiente);
+
+    const logout = await ambiente.handlers.logout(
+      requisicaoLogout({ cookie: `${outra.cookie}; ${login.cookie}`, token: outra.csrfToken, marcador: null }),
+    );
+    const resposta = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
+
+    expect(logout.status).toBe(204);
+    expect(resposta.status).toBe(303);
   });
 
   it("não troca o código nem publica sessão quando cancelada durante a descoberta", async () => {
@@ -226,8 +226,9 @@ describe("callback — corridas com cancelamento da transação", () => {
     reterDescoberta = true;
     const callback = ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
     await descoberta.alcancada;
+    reterDescoberta = false;
 
-    await logoutComTransacao(ambiente, login.cookie);
+    await cancelarPorSupersessao(ambiente);
     descoberta.liberar();
 
     expectarCallbackSemSessao(ambiente, await callback);
@@ -237,12 +238,12 @@ describe("callback — corridas com cancelamento da transação", () => {
   it("não publica sessão quando cancelada durante a troca do código", async () => {
     const { ambiente, login, callback, liberar } = await cenarioRetido((reter) => ({ retencaoToken: reter }));
 
-    await logoutComTransacao(ambiente, login.cookie);
+    await cancelarPorSupersessao(ambiente);
     liberar();
 
     expectarCallbackSemSessao(ambiente, await callback);
     expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
-    expect(ambiente.servico.transacaoPendente(login.identificador)).toBe(false);
+    expect(ambiente.servico.transacaoPendente(login.identificador, MARCADOR_PADRAO)).toBe(false);
   });
 
   it("descarta os tokens recebidos depois do cancelamento, durante a validação do ID token", async () => {
@@ -263,7 +264,7 @@ describe("callback — corridas com cancelamento da transação", () => {
     await controle.alcancada;
 
     expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
-    await logoutComTransacao(ambiente, login.cookie);
+    await cancelarPorSupersessao(ambiente);
     controle.liberar();
 
     expectarCallbackSemSessao(ambiente, await callback);
@@ -272,15 +273,15 @@ describe("callback — corridas com cancelamento da transação", () => {
   it("não publica sessão quando o cancelamento ocorre após o retorno do provedor e antes da publicação", async () => {
     const ambiente = criarAmbiente();
     const login = await iniciarLogin(ambiente);
-    const concluirOriginal = ambiente.servico.concluirTransacao.bind(ambiente.servico);
+    const instalarOriginal = ambiente.servico.instalarSessao;
     let cancelamentoAntesDaPublicacao = false;
-    vi.spyOn(ambiente.servico, "concluirTransacao").mockImplementation((identificador, reivindicada) => {
+    vi.spyOn(ambiente.servico, "instalarSessao").mockImplementation((identificador, reivindicada, dados) => {
       if (!cancelamentoAntesDaPublicacao) {
         cancelamentoAntesDaPublicacao = true;
         expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
-        ambiente.servico.cancelarTransacao(identificador);
+        iniciarTransacaoDeTeste(ambiente.servico, {}, MARCADOR_PADRAO);
       }
-      return concluirOriginal(identificador, reivindicada);
+      return instalarOriginal(identificador, reivindicada, dados);
     });
 
     const resposta = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
@@ -306,7 +307,6 @@ describe("callback — corridas com cancelamento da transação", () => {
   it("conclui normalmente, libera o registro e rejeita replay", async () => {
     const ambiente = criarAmbiente();
     const login = await iniciarLogin(ambiente);
-    const livresAntes = capacidadeLivreDeTransacoes(ambiente);
 
     const primeiro = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
     const replay = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
@@ -314,33 +314,30 @@ describe("callback — corridas com cancelamento da transação", () => {
     expect(primeiro.status).toBe(303);
     expect(valorDoCookie(primeiro, NOME_COOKIE_SESSAO)).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(replay.status).toBe(400);
-    expect(ambiente.servico.transacaoPendente(login.identificador)).toBe(false);
-    expect(capacidadeLivreDeTransacoes(ambiente)).toBe(livresAntes + 1);
+    expect(ambiente.servico.transacaoPendente(login.identificador, MARCADOR_PADRAO)).toBe(false);
   });
 
   it("libera o registro quando o callback falha após a reivindicação", async () => {
     const ambiente = criarAmbiente({ respostaToken: () => new Response("erro interno", { status: 500 }) });
     const login = await iniciarLogin(ambiente);
-    const livresAntes = capacidadeLivreDeTransacoes(ambiente);
 
     const resposta = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
 
     expect(resposta.status).toBe(503);
-    expect(ambiente.servico.transacaoPendente(login.identificador)).toBe(false);
-    expect(capacidadeLivreDeTransacoes(ambiente)).toBe(livresAntes + 1);
+    expect(ambiente.servico.transacaoPendente(login.identificador, MARCADOR_PADRAO)).toBe(false);
   });
 
   it("libera o registro quando o callback lança erro inesperado após a reivindicação", async () => {
     const ambiente = criarAmbiente();
     const login = await iniciarLogin(ambiente);
-    vi.spyOn(ambiente.servico, "criarSessao").mockImplementation(() => {
+    vi.spyOn(ambiente.servico, "instalarSessao").mockImplementation(() => {
       throw new Error("falha inesperada");
     });
 
     const resposta = await ambiente.handlers.callback(requisicaoCallback({ cookie: login.cookie, state: login.state }));
 
     expect(resposta.status).toBe(500);
-    expect(ambiente.servico.transacaoPendente(login.identificador)).toBe(false);
+    expect(ambiente.servico.transacaoPendente(login.identificador, MARCADOR_PADRAO)).toBe(false);
   });
 
   it("rejeita callback cuja transação expira durante o processamento", async () => {
@@ -350,7 +347,7 @@ describe("callback — corridas com cancelamento da transação", () => {
     liberar();
 
     expectarCallbackSemSessao(ambiente, await callback);
-    expect(ambiente.servico.transacaoPendente(login.identificador)).toBe(false);
+    expect(ambiente.servico.transacaoPendente(login.identificador, MARCADOR_PADRAO)).toBe(false);
   });
 
   it.each([
@@ -359,7 +356,6 @@ describe("callback — corridas com cancelamento da transação", () => {
   ])("consome a transação e libera o registro com %s", async (_caso, callbackExtra, opcoesProvedor) => {
     const ambiente = criarAmbiente(opcoesProvedor);
     const login = await iniciarLogin(ambiente);
-    const livresAntes = capacidadeLivreDeTransacoes(ambiente);
 
     const resposta = await ambiente.handlers.callback(
       requisicaoCallback({ cookie: login.cookie, state: login.state, ...callbackExtra }),
@@ -369,7 +365,7 @@ describe("callback — corridas com cancelamento da transação", () => {
     expect([400, 401]).toContain(resposta.status);
     expect(repeticao.status).toBe(400);
     expect(ambiente.criarSessao).not.toHaveBeenCalled();
-    expect(capacidadeLivreDeTransacoes(ambiente)).toBe(livresAntes + 1);
+    expect(ambiente.servico.transacaoPendente(login.identificador, MARCADOR_PADRAO)).toBe(false);
   });
 
   it("logout de outra sessão sem o cookie da transação não interfere no callback", async () => {

@@ -12,8 +12,11 @@ import {
   requisicaoLogout,
   valorDoCookie,
   type AmbienteAutenticacao,
+  MARCADOR_PADRAO,
+  novoMarcador,
 } from "./helpers/ambiente-autenticacao";
 import { PREFIXO_REQUEST_URI } from "./helpers/provedor-oidc-falso";
+import { criarSessaoDeTeste, iniciarTransacaoDeTeste } from "./helpers/sessao-de-teste";
 
 type ControlePar = {
   respostaPar: (corpo: URLSearchParams) => Promise<Response>;
@@ -74,18 +77,30 @@ function parControlado(): ControlePar {
 }
 
 function sessaoParaLogout(ambiente: AmbienteAutenticacao) {
-  const criada = ambiente.servico.criarSessao({ assunto: "sessao-vigente", nivelAutenticacao: 2, accessToken: "a" });
+  const criada = criarSessaoDeTeste(
+    ambiente.servico,
+    { assunto: "sessao-vigente", nivelAutenticacao: 2, accessToken: "a" },
+    MARCADOR_PADRAO,
+  );
   ambiente.criarSessao.mockClear();
-  return { ...criada, cookie: `${NOME_COOKIE_SESSAO}=${criada.identificador}` };
+  return criada;
+}
+
+function cancelarContextosPorOutroLogin(ambiente: AmbienteAutenticacao) {
+  iniciarTransacaoDeTeste(ambiente.servico, {}, MARCADOR_PADRAO);
+}
+
+function aceites(espiao: { mock: { results: Array<{ value: unknown }> } }): number {
+  return espiao.mock.results.filter((resultado) => (resultado.value as { tipo?: string } | undefined)?.tipo === "aceito").length;
 }
 
 async function corpoJson(resposta: Response): Promise<Record<string, unknown>> {
   return (await resposta.json()) as Record<string, unknown>;
 }
 
-function transacaoDaResposta(ambiente: AmbienteAutenticacao, resposta: Response) {
+function transacaoDaResposta(ambiente: AmbienteAutenticacao, resposta: Response, marcador: string = MARCADOR_PADRAO) {
   const identificador = valorDoCookie(resposta, NOME_COOKIE_TRANSACAO);
-  return identificador === undefined ? undefined : ambiente.servico.reivindicarTransacao(identificador);
+  return identificador === undefined ? undefined : ambiente.servico.reivindicarTransacao(identificador, marcador);
 }
 
 describe("POST /api/profissional/auth/login — concorrência durante a solicitação PAR", () => {
@@ -110,7 +125,7 @@ describe("POST /api/profissional/auth/login — concorrência durante a solicita
     expect(await corpoJson(recusadas[0] as Response)).toMatchObject({ codigo: "TRANSACAO_INVALIDA" });
     expect(transacaoDaResposta(ambiente, aceitas[0] as Response)).toBeDefined();
     expect(valorDoCookie(recusadas[0] as Response, NOME_COOKIE_TRANSACAO)).toBeUndefined();
-    expect(ambiente.servico.obterContexto(contexto.identificador)).toBeUndefined();
+    expect(ambiente.servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)).toBeUndefined();
     expect(ambiente.criarSessao).not.toHaveBeenCalled();
   });
 
@@ -118,7 +133,7 @@ describe("POST /api/profissional/auth/login — concorrência durante a solicita
     const par = parControlado();
     const ambiente = criarAmbiente({ respostaPar: par.respostaPar });
     const contexto = await prepararContexto(ambiente);
-    const iniciarTransacao = vi.spyOn(ambiente.servico, "iniciarTransacao");
+    const iniciarTransacao = vi.spyOn(ambiente.servico, "aceitarLogin");
 
     const pendente = ambiente.handlers.login(
       requisicaoLogin({ cookie: contexto.cookie, token: contexto.csrfToken }),
@@ -131,16 +146,16 @@ describe("POST /api/profissional/auth/login — concorrência durante a solicita
     expect(resposta.status).toBe(400);
     expect(await corpoJson(resposta)).toMatchObject({ codigo: "TRANSACAO_INVALIDA" });
     expect(resposta.headers.get("location")).toBeNull();
-    expect(iniciarTransacao).not.toHaveBeenCalled();
+    expect(aceites(iniciarTransacao)).toBe(0);
     expect(ambiente.criarSessao).not.toHaveBeenCalled();
   });
 
   it("não publica transação quando o logout cancela o contexto durante o PAR, sem restaurar a sessão encerrada", async () => {
     const par = parControlado();
     const ambiente = criarAmbiente({ respostaPar: par.respostaPar });
-    const contexto = await prepararContexto(ambiente);
     const sessao = sessaoParaLogout(ambiente);
-    const iniciarTransacao = vi.spyOn(ambiente.servico, "iniciarTransacao");
+    const contexto = await prepararContexto(ambiente);
+    const iniciarTransacao = vi.spyOn(ambiente.servico, "aceitarLogin");
 
     const pendente = ambiente.handlers.login(
       requisicaoLogin({ cookie: contexto.cookie, token: contexto.csrfToken }),
@@ -155,9 +170,9 @@ describe("POST /api/profissional/auth/login — concorrência durante a solicita
     expect(logout.status).toBe(204);
     expect(resposta.status).toBe(400);
     expect(await corpoJson(resposta)).toMatchObject({ codigo: "TRANSACAO_INVALIDA" });
-    expect(iniciarTransacao).not.toHaveBeenCalled();
+    expect(aceites(iniciarTransacao)).toBe(0);
     expect(ambiente.servico.obterSessao(sessao.identificador)).toBeUndefined();
-    expect(ambiente.servico.obterContexto(contexto.identificador)).toBeUndefined();
+    expect(ambiente.servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)).toBeUndefined();
     expect(ambiente.criarSessao).not.toHaveBeenCalled();
   });
 
@@ -170,7 +185,7 @@ describe("POST /api/profissional/auth/login — concorrência durante a solicita
       requisicaoLogin({ cookie: anterior.cookie, token: anterior.csrfToken }),
     );
     await par.chegada(0);
-    ambiente.servico.invalidarContexto(anterior.identificador);
+    ambiente.avancar(DURACAO_TRANSACAO_MS);
     const seguinte = await prepararContexto(ambiente);
     par.liberar(0);
     const resposta = await pendente;
@@ -178,26 +193,32 @@ describe("POST /api/profissional/auth/login — concorrência durante a solicita
     expect(resposta.status).toBe(400);
     expect(await corpoJson(resposta)).toMatchObject({ codigo: "TRANSACAO_INVALIDA" });
     expect(seguinte.identificador).not.toBe(anterior.identificador);
-    expect(ambiente.servico.obterContexto(seguinte.identificador)).toEqual({ csrfToken: seguinte.csrfToken });
+    expect(ambiente.servico.obterContexto(seguinte.identificador, MARCADOR_PADRAO)?.csrfToken).toBe(seguinte.csrfToken);
   });
 
   it("preserva perfis de navegador independentes com solicitações PAR simultâneas", async () => {
     const par = parControlado();
     const ambiente = criarAmbiente({ respostaPar: par.respostaPar });
-    const primeiro = await prepararContexto(ambiente);
-    const segundo = await prepararContexto(ambiente);
+    const marcadorUm = novoMarcador();
+    const marcadorDois = novoMarcador();
+    const primeiro = await prepararContexto(ambiente, marcadorUm);
+    const segundo = await prepararContexto(ambiente, marcadorDois);
 
-    const umPendente = ambiente.handlers.login(requisicaoLogin({ cookie: primeiro.cookie, token: primeiro.csrfToken }));
+    const umPendente = ambiente.handlers.login(
+      requisicaoLogin({ cookie: primeiro.cookie, token: primeiro.csrfToken, marcador: marcadorUm }),
+    );
     const parametrosDoPrimeiro = await par.chegada(0);
-    const doisPendente = ambiente.handlers.login(requisicaoLogin({ cookie: segundo.cookie, token: segundo.csrfToken }));
+    const doisPendente = ambiente.handlers.login(
+      requisicaoLogin({ cookie: segundo.cookie, token: segundo.csrfToken, marcador: marcadorDois }),
+    );
     const parametrosDoSegundo = await par.chegada(1);
     par.liberar(1);
     par.liberar(0);
     const [um, dois] = await Promise.all([umPendente, doisPendente]);
 
     expect([um.status, dois.status]).toEqual([303, 303]);
-    const transacaoUm = transacaoDaResposta(ambiente, um);
-    const transacaoDois = transacaoDaResposta(ambiente, dois);
+    const transacaoUm = transacaoDaResposta(ambiente, um, marcadorUm);
+    const transacaoDois = transacaoDaResposta(ambiente, dois, marcadorDois);
     expect(transacaoUm).toBeDefined();
     expect(transacaoDois).toBeDefined();
     expect(transacaoUm?.state).not.toBe(transacaoDois?.state);
@@ -268,7 +289,7 @@ describe("POST /api/profissional/auth/login — concorrência durante a solicita
       requisicaoLogin({ cookie: contexto.cookie, token: contexto.csrfToken }),
     );
     await par.chegada(0);
-    ambiente.servico.invalidarContexto(contexto.identificador);
+    cancelarContextosPorOutroLogin(ambiente);
     par.liberar(0);
     const login = await pendente;
 
@@ -287,8 +308,8 @@ describe("POST /api/profissional/auth/login — concorrência durante a solicita
   it("distingue indisponibilidade do provedor de restauração de identidade quando o PAR falha após o logout", async () => {
     const par = parControlado();
     const ambiente = criarAmbiente({ respostaPar: par.respostaPar });
-    const contexto = await prepararContexto(ambiente);
     const sessao = sessaoParaLogout(ambiente);
+    const contexto = await prepararContexto(ambiente);
 
     const pendente = ambiente.handlers.login(
       requisicaoLogin({ cookie: contexto.cookie, token: contexto.csrfToken }),

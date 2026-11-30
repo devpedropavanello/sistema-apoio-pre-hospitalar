@@ -2,10 +2,10 @@ import "server-only";
 
 import { Buffer } from "node:buffer";
 
-import { COOKIE_SESSAO, expirarCookie, lerCookie } from "../autenticacao/cookies";
+import { COOKIE_SESSAO, lerCookie, lerMarcadorPerfil } from "../autenticacao/cookies";
 import type { RenovadorTokens } from "../autenticacao/renovacao";
 import { respostaErro, respostaJson } from "../autenticacao/respostas";
-import type { ServicoSessoes } from "../autenticacao/sessao";
+import type { ServicoSessoes, SessaoProfissional } from "../autenticacao/sessao";
 import { CorpoIlegivelError, lerTextoLimitado } from "./leitura-limitada";
 import { UUID, ehInstanteValido, resolverDestino } from "./registro-handler";
 import {
@@ -16,6 +16,7 @@ import {
 } from "./tipos";
 
 const LIMITE_CORPO_BYTES = 64 * 1024;
+const CABECALHO_CSRF = "x-csrf-token";
 const TAMANHO_MAXIMO_DESCRICAO = 4000;
 const TAMANHO_MAXIMO_ENDERECO = 500;
 const LATITUDE_MAXIMA = 90;
@@ -208,14 +209,28 @@ export function criarDetalheOcorrenciaProfissionalHandler(
   }
 
   async function consultar(request: Request, contexto: ContextoRotaDetalhe): Promise<Response> {
-    const identificador = lerCookie(request, COOKIE_SESSAO);
-    if (identificador === undefined) {
-      return respostaErro("SESSAO_AUSENTE");
+    const autorizacao = servico.autorizarComVinculo(
+      lerCookie(request, COOKIE_SESSAO),
+      lerMarcadorPerfil(request),
+      request.headers.get(CABECALHO_CSRF),
+      true,
+    );
+    switch (autorizacao.tipo) {
+      case "ausente":
+        return respostaErro("SESSAO_AUSENTE");
+      case "vinculo-invalido":
+        return respostaErro("VINCULO_SESSAO_INVALIDO");
     }
-    if (servico.obterSessao(identificador) === undefined) {
-      return respostaErro("SESSAO_AUSENTE", [expirarCookie(COOKIE_SESSAO)]);
-    }
+    return consultarAutorizada(request, contexto, autorizacao.identificador, autorizacao.sessao);
+  }
 
+  async function consultarAutorizada(
+    request: Request,
+    contexto: ContextoRotaDetalhe,
+    identificador: string,
+    sessao: SessaoProfissional,
+  ): Promise<Response> {
+    const vigente = () => servico.autoridadeVigente(identificador, sessao);
     const { id } = await contexto.params;
     if (typeof id !== "string" || !UUID.test(id)) {
       return erroIdentificador();
@@ -236,6 +251,9 @@ export function criarDetalheOcorrenciaProfissionalHandler(
       case "PROVEDOR_INDISPONIVEL":
         return respostaErro("PROVEDOR_INDISPONIVEL");
     }
+    if (!vigente()) {
+      return respostaErro("SESSAO_AUSENTE");
+    }
 
     const controlador = new AbortController();
     let expirou = false;
@@ -253,7 +271,8 @@ export function criarDetalheOcorrenciaProfissionalHandler(
         redirect: "error",
         signal: controlador.signal,
       });
-      return await traduzirResposta(resposta, identificador, id, acesso.accessToken);
+      const traduzida = await traduzirResposta(resposta, identificador, id, acesso.accessToken);
+      return vigente() ? traduzida : respostaErro("SESSAO_AUSENTE");
     } catch (falha) {
       if (expirou) {
         return erro("TEMPO_ESGOTADO");

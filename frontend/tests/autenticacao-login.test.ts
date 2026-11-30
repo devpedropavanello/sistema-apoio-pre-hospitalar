@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { criarProvedorOidc, type ProvedorOidc } from "../src/lib/autenticacao/oidc";
 import { CAPACIDADE_TRANSACOES, DURACAO_TRANSACAO_MS } from "../src/lib/autenticacao/sessao";
 import {
+  CAMINHO_PREPARACAO_LOGIN,
+  comPerfil,
   ENDPOINT_AUTORIZACAO,
   NOME_COOKIE_SESSAO,
   NOME_COOKIE_TRANSACAO,
@@ -15,6 +17,7 @@ import {
   requisicaoGet,
   requisicaoLogin,
   valorDoCookie,
+  MARCADOR_PADRAO,
 } from "./helpers/ambiente-autenticacao";
 import {
   CLIENT_SECRET,
@@ -25,6 +28,7 @@ import {
   URL_CALLBACK,
   type OpcoesProvedorFalso,
 } from "./helpers/provedor-oidc-falso";
+import { iniciarTransacaoDeTeste } from "./helpers/sessao-de-teste";
 
 const IDENTIFICADOR = /^[A-Za-z0-9_-]{43}$/;
 
@@ -36,7 +40,7 @@ describe("GET /api/profissional/auth/csrf", () => {
   it("cria contexto temporário com cookie opaco e devolve somente o token CSRF", async () => {
     const ambiente = criarAmbiente();
 
-    const resposta = await ambiente.handlers.csrf(requisicaoGet("/api/profissional/auth/csrf"));
+    const resposta = await ambiente.handlers.csrf(requisicaoGet(CAMINHO_PREPARACAO_LOGIN));
     const texto = await resposta.text();
     const corpo = JSON.parse(texto) as Record<string, unknown>;
     const identificador = valorDoCookie(resposta, NOME_COOKIE_TRANSACAO) ?? "";
@@ -79,7 +83,7 @@ describe("GET /api/profissional/auth/csrf", () => {
       expect((await prepararContexto(ambiente)).resposta.status).toBe(200);
     }
 
-    const resposta = await ambiente.handlers.csrf(requisicaoGet("/api/profissional/auth/csrf"));
+    const resposta = await ambiente.handlers.csrf(requisicaoGet(CAMINHO_PREPARACAO_LOGIN));
 
     expect(resposta.status).toBe(503);
     expect(resposta.headers.get("cache-control")).toBe("no-store");
@@ -107,7 +111,7 @@ describe("GET /api/profissional/auth/csrf", () => {
       },
     );
 
-    const resposta = await ambiente.handlers.csrf(requisicaoGet("/api/profissional/auth/csrf"));
+    const resposta = await ambiente.handlers.csrf(requisicaoGet(CAMINHO_PREPARACAO_LOGIN));
 
     expect(resposta.status).toBe(503);
     expect(await corpoJson(resposta)).toMatchObject({ codigo: "SERVICO_NAO_CONFIGURADO" });
@@ -189,7 +193,7 @@ describe("POST /api/profissional/auth/login", () => {
     const ambiente = criarAmbiente();
 
     const login = await iniciarLogin(ambiente);
-    const transacao = ambiente.servico.reivindicarTransacao(login.identificador);
+    const transacao = ambiente.servico.reivindicarTransacao(login.identificador, MARCADOR_PADRAO);
 
     expect(transacao?.state).toBe(login.state);
     expect(transacao?.nonce).toBe(login.nonce);
@@ -212,7 +216,7 @@ describe("POST /api/profissional/auth/login", () => {
 
     const login = await iniciarLogin(ambiente);
 
-    expect(ambiente.servico.reivindicarTransacao(login.identificador)?.iniciadaEm).toBe(inicio);
+    expect(ambiente.servico.reivindicarTransacao(login.identificador, MARCADOR_PADRAO)?.iniciadaEm).toBe(inicio);
   });
 
   it("vincula a transação a um novo cookie, diferente do contexto, com atributos seguros", async () => {
@@ -388,7 +392,7 @@ describe("POST /api/profissional/auth/login", () => {
     const contexto = await prepararContexto(ambiente);
     const requisicao = new Request("https://interno.exemplo.test/api/profissional/auth/login", {
       method: "POST",
-      headers: { origin: CONFIGURACAO.origemPublica, cookie: contexto.cookie, "x-csrf-token": contexto.csrfToken },
+      headers: { origin: CONFIGURACAO.origemPublica, cookie: comPerfil(contexto.cookie) ?? "", "x-csrf-token": contexto.csrfToken },
     });
 
     const resposta = await ambiente.handlers.login(requisicao);
@@ -422,20 +426,32 @@ describe("POST /api/profissional/auth/login", () => {
     expect(nova.status).toBe(303);
   });
 
-  it("responde 503 quando a capacidade de transações está esgotada", async () => {
+  it("responde 503 antes do PAR quando a capacidade de perfis com transação pendente está esgotada", async () => {
+    const ambiente = criarAmbiente();
+    for (let i = 0; i < CAPACIDADE_TRANSACOES; i += 1) {
+      iniciarTransacaoDeTeste(ambiente.servico);
+    }
+
+    const resposta = await ambiente.handlers.csrf(requisicaoGet(CAMINHO_PREPARACAO_LOGIN));
+
+    expect(resposta.status).toBe(503);
+    expect(await corpoJson(resposta)).toMatchObject({ codigo: "CAPACIDADE_ESGOTADA" });
+    expect(resposta.headers.getSetCookie()).toEqual([]);
+    expect(ambiente.provedor.requisicoesPar).toHaveLength(0);
+  });
+
+  it("aceita o login de perfil já admitido mesmo com as demais vagas ocupadas por transações pendentes", async () => {
     const ambiente = criarAmbiente();
     const contexto = await prepararContexto(ambiente);
-    for (let i = 0; i < CAPACIDADE_TRANSACOES; i += 1) {
-      ambiente.servico.iniciarTransacao({ state: "s", nonce: "n", codeVerifier: "v", iniciadaEm: 0 });
+    for (let i = 1; i < CAPACIDADE_TRANSACOES; i += 1) {
+      iniciarTransacaoDeTeste(ambiente.servico);
     }
 
     const resposta = await ambiente.handlers.login(
       requisicaoLogin({ cookie: contexto.cookie, token: contexto.csrfToken }),
     );
 
-    expect(resposta.status).toBe(503);
-    expect(await corpoJson(resposta)).toMatchObject({ codigo: "CAPACIDADE_ESGOTADA" });
-    expect(resposta.headers.get("location")).toBeNull();
+    expect(resposta.status).toBe(303);
   });
 
   it("responde 503 quando a autenticação profissional não está configurada", async () => {
@@ -463,7 +479,7 @@ describe("POST /api/profissional/auth/login — falhas do PAR", () => {
   async function loginComPar(respostaPar: () => Response | Promise<Response>) {
     const ambiente = criarAmbiente({ respostaPar });
     const contexto = await prepararContexto(ambiente);
-    const iniciarTransacao = vi.spyOn(ambiente.servico, "iniciarTransacao");
+    const iniciarTransacao = vi.spyOn(ambiente.servico, "aceitarLogin");
     const resposta = await ambiente.handlers.login(
       requisicaoLogin({ cookie: contexto.cookie, token: contexto.csrfToken }),
     );
@@ -605,7 +621,7 @@ describe("POST /api/profissional/auth/login — resposta PAR validada pelo prove
       respostaPar: () => respostaJsonPar({ request_uri: `${PREFIXO_REQUEST_URI}sem-validade-util`, ...campos }),
     });
     const contexto = await prepararContexto(ambiente);
-    const iniciarTransacao = vi.spyOn(ambiente.servico, "iniciarTransacao");
+    const iniciarTransacao = vi.spyOn(ambiente.servico, "aceitarLogin");
 
     const resposta = await ambiente.handlers.login(
       requisicaoLogin({ cookie: contexto.cookie, token: contexto.csrfToken }),
@@ -621,7 +637,7 @@ describe("POST /api/profissional/auth/login — resposta PAR validada pelo prove
     expect(iniciarTransacao).not.toHaveBeenCalled();
     expect(ambiente.provedor.requisicoesPar).toHaveLength(1);
     expect(ambiente.provedor.urlsConsultadas).not.toContain(ENDPOINT_AUTORIZACAO);
-    expect(ambiente.servico.obterContexto(contexto.identificador)).toEqual({ csrfToken: contexto.csrfToken });
+    expect(ambiente.servico.obterContexto(contexto.identificador, MARCADOR_PADRAO)?.csrfToken).toBe(contexto.csrfToken);
   });
 
   it("permite nova tentativa com o mesmo contexto depois de uma resposta PAR sem validade útil", async () => {

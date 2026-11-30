@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   NOME_COOKIE_SESSAO,
-  NOME_COOKIE_TRANSACAO,
   criarAmbiente,
   iniciarLogin,
   requisicaoCallback,
@@ -39,7 +38,7 @@ function expectarSemSessao(ambiente: ReturnType<typeof ambienteComJwks>, respost
   expect(valorDoCookie(resposta, NOME_COOKIE_SESSAO)).toBeUndefined();
   expect(resposta.headers.get("location")).toBeNull();
   expect(resposta.headers.get("cache-control")).toBe("no-store");
-  expect(resposta.headers.getSetCookie().some((cookie) => cookie.startsWith(`${NOME_COOKIE_TRANSACAO}=;`))).toBe(true);
+  expect(resposta.headers.getSetCookie()).toEqual([]);
 }
 
 describe("GET /api/profissional/auth/callback — falhas do JWKS", () => {

@@ -81,6 +81,8 @@ export type OpcoesProvedorFalso = {
   camposToken?: Record<string, unknown>;
   respostaJwks?: () => Response | Promise<Response>;
   respostaPar?: (corpo: URLSearchParams, sinal: AbortSignal | undefined) => Response | Promise<Response>;
+  parIndisponivel?: { valor: boolean };
+  retencaoPar?: () => Promise<void>;
   authTime?: () => unknown;
 };
 
@@ -131,8 +133,15 @@ export function criarProvedorFalso(opcoes: OpcoesProvedorFalso = {}): ProvedorFa
         autorizacao: new Headers(init.headers).get("authorization"),
         redirecionamento: init.redirect,
       });
+      await opcoes.retencaoPar?.();
       if (opcoes.respostaPar) {
         return opcoes.respostaPar(corpo, init.signal ?? undefined);
+      }
+      if (opcoes.parIndisponivel?.valor) {
+        return new Response(JSON.stringify({ error: "temporarily_unavailable" }), {
+          status: 503,
+          headers: { "content-type": "application/json" },
+        });
       }
       const requestUri = `${PREFIXO_REQUEST_URI}${randomBytes(16).toString("hex")}`;
       solicitacoesEnviadas.set(requestUri, corpo);

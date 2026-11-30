@@ -115,7 +115,11 @@ export function criarRenovadorTokens(dependencias: DependenciasRenovacao): Renov
     try {
       tokens = await client.refreshTokenGrant(configuracaoOidc, refreshToken);
     } catch (erro) {
-      return encerrar(identificador, concessaoRejeitada(erro) ? SESSAO_ENCERRADA : INDETERMINADO);
+      const vigente = servico.sessaoVigente(identificador, sessao);
+      return encerrar(identificador, !vigente || concessaoRejeitada(erro) ? SESSAO_ENCERRADA : INDETERMINADO);
+    }
+    if (!servico.sessaoVigente(identificador, sessao)) {
+      return encerrar(identificador, SESSAO_ENCERRADA);
     }
 
     const credenciais = credenciaisRenovadas(tokens, sessao, relogio());

@@ -11,9 +11,10 @@ import {
   requisicaoGet,
   requisicaoLogin,
   valorDoCookie,
+  MARCADOR_PADRAO,
 } from "./helpers/ambiente-autenticacao";
 
-const CAMINHO_CSRF = "/api/profissional/auth/csrf";
+const CAMINHO_CSRF = "/api/profissional/auth/csrf?finalidade=login";
 
 async function corpoJson(resposta: Response): Promise<Record<string, unknown>> {
   return (await resposta.json()) as Record<string, unknown>;
@@ -23,7 +24,7 @@ function ocupacaoDeContextos(ambiente: ReturnType<typeof criarAmbiente>): number
   let ocupadas = 0;
   while (true) {
     try {
-      ambiente.servico.iniciarContexto();
+      ambiente.servico.iniciarContexto(MARCADOR_PADRAO);
       ocupadas += 1;
     } catch {
       return CAPACIDADE_CONTEXTOS - ocupadas;

@@ -16,6 +16,7 @@ import {
   gerarParRs256,
   type OpcoesProvedorFalso,
 } from "./helpers/provedor-oidc-falso";
+import { comVinculo, criarSessaoDeTeste } from "./helpers/sessao-de-teste";
 import {
   iniciarUpstream,
   origemSemServidor,
@@ -125,7 +126,7 @@ async function cenario(
   const listagem = criarConsultaOcorrenciasProfissionalHandler(dependencias);
 
   function criarSessao(dados: Partial<DadosSessaoProfissional> = {}) {
-    const criada = servico.criarSessao({
+    const criada = criarSessaoDeTeste(servico, {
       assunto: "profissional-ficticio",
       nivelAutenticacao: 2,
       accessToken: TOKEN_REGULADOR,
@@ -133,13 +134,13 @@ async function cenario(
       refreshToken: REFRESH_ATUAL,
       ...dados,
     });
-    return { ...criada, cookie: `${COOKIE_SESSAO}=${criada.identificador}` };
+    return criada;
   }
 
   function consultar(id: string, headers: Record<string, string> = {}, consulta = ""): Promise<Response> {
     const request = new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias/${encodeURIComponent(id)}${consulta}`, {
       method: "GET",
-      headers,
+      headers: comVinculo(headers),
     });
     return detalhe(request, { params: Promise.resolve({ id }) });
   }
@@ -189,14 +190,14 @@ describe("GET /api/profissional/ocorrencias/{id} — sessão", () => {
   it.each([
     ["forjado", `${COOKIE_SESSAO}=${"d".repeat(43)}`],
     ["malformado", `${COOKIE_SESSAO}=invalido`],
-  ])("responde 401 e expira o cookie %s sem consultar a API", async (_caso, cookie) => {
+  ])("responde 401 sem emitir cookies para o cookie %s e sem consultar a API", async (_caso, cookie) => {
     const ambiente = await cenario();
     ambiente.criarSessao();
 
     const resposta = await ambiente.consultar(ID, { cookie });
 
     expect(resposta.status).toBe(401);
-    expect(cookieExpirado(resposta)).toBe(true);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
 
@@ -218,12 +219,12 @@ describe("GET /api/profissional/ocorrencias/{id} — sessão", () => {
     const resposta = await ambiente.consultar(ID, { cookie });
 
     expect(resposta.status).toBe(401);
-    expect(cookieExpirado(resposta)).toBe(true);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(ambiente.provedor.urlsConsultadas).toEqual([]);
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
 
-  it("responde 401 e expira o cookie de sessão já invalidada pelo logout", async () => {
+  it("responde 401 sem emitir cookies para a sessão já invalidada pelo logout", async () => {
     const ambiente = await cenario();
     const { cookie, identificador } = ambiente.criarSessao();
     ambiente.servico.invalidarSessao(identificador);
@@ -231,7 +232,7 @@ describe("GET /api/profissional/ocorrencias/{id} — sessão", () => {
     const resposta = await ambiente.consultar(ID, { cookie });
 
     expect(resposta.status).toBe(401);
-    expect(cookieExpirado(resposta)).toBe(true);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
 
@@ -324,7 +325,7 @@ describe("GET /api/profissional/ocorrencias/{id} — consulta autenticada", () =
 
   it("encaminha GET fixo para /api/v1/ocorrencias/{id} com o Bearer da sessão e sem dados do navegador", async () => {
     const ambiente = await cenario();
-    const { cookie } = ambiente.criarSessao();
+    const { cookie, csrfToken } = ambiente.criarSessao();
 
     await ambiente.consultar(
       ID,
@@ -337,7 +338,7 @@ describe("GET /api/profissional/ocorrencias/{id} — consulta autenticada", () =
         "x-authorities": "REGULADOR",
         "x-forwarded-host": "api.invalid",
         "x-forwarded-for": "10.0.0.1",
-        "x-csrf-token": "csrf",
+        "x-csrf-token": csrfToken,
       },
       "?origem=http://api.invalid&podeAvaliar=true",
     );
@@ -603,7 +604,7 @@ describe("GET /api/profissional/ocorrencias/{id} — respostas da API", () => {
 
     const posterior = await ambiente.consultar(ID, { cookie });
     expect(posterior.status).toBe(401);
-    expect(cookieExpirado(posterior)).toBe(true);
+    expect(posterior.headers.getSetCookie()).toEqual([]);
     expect(ambiente.upstream.requisicoes).toHaveLength(1);
   });
 
@@ -1006,7 +1007,7 @@ describe("GET /api/profissional/ocorrencias/{id} — configuração e renovaçã
   it("falha inesperada na leitura dos parâmetros responde 500 sanitizado", async () => {
     const ambiente = await cenario();
     const { cookie } = ambiente.criarSessao();
-    const request = new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias/${ID}`, { headers: { cookie } });
+    const request = new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias/${ID}`, { headers: comVinculo({ cookie }) });
 
     const resposta = await ambiente.detalhe(request, { params: Promise.reject(new Error("detalhe interno")) });
 
@@ -1029,7 +1030,7 @@ describe("GET /api/profissional/ocorrencias/{id} — concorrência com a listage
     responderJson(resposta, 200, requisicao.caminho.startsWith(`/api/v1/ocorrencias/`) ? DETALHE : PAGINA);
 
   function requisicaoListagem(cookie: string): Request {
-    return new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias`, { headers: { cookie } });
+    return new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias`, { headers: comVinculo({ cookie }) });
   }
 
   it("detalhe e listagem simultâneos da mesma sessão compartilham uma única renovação", async () => {
@@ -1120,7 +1121,7 @@ describe("GET /api/profissional/ocorrencias/{id} — concorrência com a listage
     expect(ambiente.upstream.requisicoes.map((recebida) => recebida.headers.authorization)).toEqual([`Bearer ${TOKEN_CENTRAL}`]);
   });
 
-  it("consulta que já obteve o token antes do logout conclui com os dados autorizados", async () => {
+  it("consulta cuja resposta chega após o logout não expõe os dados", async () => {
     let liberarApi!: () => void;
     const ambiente = await cenario((_requisicao, resposta) => {
       liberarApi = () => responderJson(resposta, 200, DETALHE);
@@ -1133,7 +1134,8 @@ describe("GET /api/profissional/ocorrencias/{id} — concorrência com a listage
     liberarApi();
     const resposta = await pendente;
 
-    expect(resposta.status).toBe(200);
+    expect(resposta.status).toBe(401);
+    expect(await resposta.text()).not.toContain(DETALHE.descricao);
     expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(ambiente.servico.obterSessao(identificador)).toBeUndefined();
     const posterior = await ambiente.consultar(ID, { cookie });

@@ -5,8 +5,9 @@ import type { ConfiguracaoProfissional } from "../src/lib/autenticacao/configura
 import { criarRenovadorTokens } from "../src/lib/autenticacao/renovacao";
 import { criarServicoSessoes, type DadosSessaoProfissional } from "../src/lib/autenticacao/sessao";
 import { criarConsultaOcorrenciasProfissionalHandler } from "../src/lib/ocorrencias/consulta-profissional-handler";
-import { criarAmbiente, iniciarLogin, requisicaoCallback, valorDoCookie } from "./helpers/ambiente-autenticacao";
+import { comPerfil, criarAmbiente, iniciarLogin, requisicaoCallback, valorDoCookie } from "./helpers/ambiente-autenticacao";
 import { CONFIGURACAO, ORIGEM_PUBLICA, criarProvedorFalso, type OpcoesProvedorFalso } from "./helpers/provedor-oidc-falso";
+import { comVinculo, criarSessaoDeTeste } from "./helpers/sessao-de-teste";
 import {
   iniciarUpstream,
   origemSemServidor,
@@ -158,7 +159,7 @@ async function cenario(
   });
 
   function criarSessao(dados: Partial<DadosSessaoProfissional> = {}) {
-    const criada = servico.criarSessao({
+    const criada = criarSessaoDeTeste(servico, {
       assunto: "profissional-ficticio",
       nivelAutenticacao: 2,
       accessToken: ACCESS_ATUAL,
@@ -166,7 +167,7 @@ async function cenario(
       refreshToken: REFRESH_ATUAL,
       ...dados,
     });
-    return { ...criada, cookie: `${COOKIE_SESSAO}=${criada.identificador}` };
+    return criada;
   }
 
   return {
@@ -182,7 +183,7 @@ async function cenario(
 }
 
 function requisicao(consulta = "", headers: Record<string, string> = {}): Request {
-  return new Request(`${ORIGEM_PUBLICA}${CAMINHO}${consulta}`, { method: "GET", headers });
+  return new Request(`${ORIGEM_PUBLICA}${CAMINHO}${consulta}`, { method: "GET", headers: comVinculo(headers) });
 }
 
 function cookieExpirado(resposta: Response): boolean {
@@ -211,14 +212,14 @@ describe("GET /api/profissional/ocorrencias — sessão", () => {
   it.each([
     ["forjado", `${COOKIE_SESSAO}=${"d".repeat(43)}`],
     ["malformado", `${COOKIE_SESSAO}=invalido`],
-  ])("responde 401 e expira o cookie %s sem consultar a API", async (_caso, cookie) => {
+  ])("responde 401 sem emitir cookies para o cookie %s e sem consultar a API", async (_caso, cookie) => {
     const ambiente = await cenario();
     ambiente.criarSessao();
 
     const resposta = await ambiente.handler(requisicao("", { cookie }));
 
     expect(resposta.status).toBe(401);
-    expect(cookieExpirado(resposta)).toBe(true);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
 
@@ -273,7 +274,7 @@ describe("GET /api/profissional/ocorrencias — consulta autenticada", () => {
 
   it("encaminha GET fixo para /api/v1/ocorrencias com o Bearer da sessão e sem cabeçalhos do navegador", async () => {
     const ambiente = await cenario();
-    const { cookie } = ambiente.criarSessao();
+    const { cookie, csrfToken } = ambiente.criarSessao();
 
     await ambiente.handler(
       requisicao("", {
@@ -285,7 +286,7 @@ describe("GET /api/profissional/ocorrencias — consulta autenticada", () => {
         "x-user": "admin",
         "x-authorities": "REGULADOR",
         "x-forwarded-for": "10.0.0.1",
-        "x-csrf-token": "csrf",
+        "x-csrf-token": csrfToken,
       }),
     );
 
@@ -533,7 +534,7 @@ describe("GET /api/profissional/ocorrencias — respostas da API", () => {
 
     const posterior = await ambiente.handler(requisicao("", { cookie }));
     expect(posterior.status).toBe(401);
-    expect(cookieExpirado(posterior)).toBe(true);
+    expect(posterior.headers.getSetCookie()).toEqual([]);
     expect(ambiente.upstream.requisicoes).toHaveLength(1);
   });
 
@@ -864,7 +865,7 @@ describe("GET /api/profissional/ocorrencias — configuração e renovação", (
     const repetida = await ambiente.handler(requisicao("", { cookie }));
 
     expect(repetida.status).toBe(401);
-    expect(cookieExpirado(repetida)).toBe(true);
+    expect(repetida.headers.getSetCookie()).toEqual([]);
     expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
@@ -936,11 +937,12 @@ describe("GET /api/profissional/ocorrencias — sessão criada pelo login OIDC",
       obterOrigem: () => upstream.origem,
       timeoutMs: 2000,
     });
-    const cookie = `${COOKIE_SESSAO}=${identificador}`;
+    const cookie = comPerfil(`${COOKIE_SESSAO}=${identificador}`) ?? "";
+    const vinculo = ambiente.servico.obterSessao(identificador)?.csrfToken ?? "";
 
-    const inicial = await handler(requisicao("", { cookie }));
+    const inicial = await handler(requisicao("", { cookie, "x-csrf-token": vinculo }));
     ambiente.avancar(CINCO_MINUTOS - 30_000);
-    const renovada = await handler(requisicao("", { cookie }));
+    const renovada = await handler(requisicao("", { cookie, "x-csrf-token": vinculo }));
 
     expect([inicial.status, renovada.status]).toEqual([200, 200]);
     expect(upstream.requisicoes[0]?.headers.authorization).toBe("Bearer access-token-ficticio-confidencial");
@@ -1026,7 +1028,7 @@ describe("GET /api/profissional/ocorrencias — corridas entre renovação e 401
     ]);
     const posterior = await ambiente.handler(requisicao("", { cookie }));
     expect(posterior.status).toBe(401);
-    expect(cookieExpirado(posterior)).toBe(true);
+    expect(posterior.headers.getSetCookie()).toEqual([]);
     expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
   });
 });

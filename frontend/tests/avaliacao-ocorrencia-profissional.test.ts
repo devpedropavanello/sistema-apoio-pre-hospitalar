@@ -7,6 +7,7 @@ import { criarAvaliacaoOcorrenciaProfissionalHandler } from "../src/lib/ocorrenc
 import { criarConsultaOcorrenciasProfissionalHandler } from "../src/lib/ocorrencias/consulta-profissional-handler";
 import { criarDetalheOcorrenciaProfissionalHandler } from "../src/lib/ocorrencias/detalhe-profissional-handler";
 import { CONFIGURACAO, ORIGEM_PUBLICA, criarProvedorFalso, type OpcoesProvedorFalso } from "./helpers/provedor-oidc-falso";
+import { comVinculo, criarSessaoDeTeste } from "./helpers/sessao-de-teste";
 import {
   iniciarUpstream,
   origemSemServidor,
@@ -127,7 +128,7 @@ async function cenario(
   const listagem = criarConsultaOcorrenciasProfissionalHandler(dependencias);
 
   function criarSessao(dados: Partial<DadosSessaoProfissional> = {}) {
-    const criada = servico.criarSessao({
+    const criada = criarSessaoDeTeste(servico, {
       assunto: "profissional-ficticio",
       nivelAutenticacao: 2,
       accessToken: ACCESS_ATUAL,
@@ -135,7 +136,7 @@ async function cenario(
       refreshToken: REFRESH_ATUAL,
       ...dados,
     });
-    return { ...criada, cookie: `${COOKIE_SESSAO}=${criada.identificador}` };
+    return criada;
   }
 
   function avaliar(id: string, opcoesRequisicao: OpcoesAvaliacao = {}): Promise<Response> {
@@ -184,12 +185,6 @@ async function cenario(
       agora += ms;
     },
   };
-}
-
-function cookieExpirado(resposta: Response): boolean {
-  return resposta.headers
-    .getSetCookie()
-    .some((linha) => linha.startsWith(`${COOKIE_SESSAO}=;`) && linha.includes("Max-Age=0"));
 }
 
 function cabecalhosDeSeguranca(resposta: Response): void {
@@ -300,14 +295,14 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao — sessão e CSRF",
   it.each([
     ["forjado", `${COOKIE_SESSAO}=${"d".repeat(43)}`],
     ["malformado", `${COOKIE_SESSAO}=invalido`],
-  ])("responde 401 e expira o cookie %s sem enviar a avaliação", async (_caso, cookie) => {
+  ])("responde 401 sem emitir cookies para o cookie %s e sem enviar a avaliação", async (_caso, cookie) => {
     const ambiente = await cenario();
     const sessao = ambiente.criarSessao();
 
     const resposta = await ambiente.avaliar(ID, { cookie, csrf: sessao.csrfToken });
 
     expect(resposta.status).toBe(401);
-    expect(cookieExpirado(resposta)).toBe(true);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
 
@@ -329,7 +324,7 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao — sessão e CSRF",
     const resposta = await ambiente.avaliarComSessao(sessao);
 
     expect(resposta.status).toBe(401);
-    expect(cookieExpirado(resposta)).toBe(true);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(ambiente.provedor.urlsConsultadas).toEqual([]);
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
@@ -342,7 +337,7 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao — sessão e CSRF",
     const resposta = await ambiente.avaliarComSessao(sessao);
 
     expect(resposta.status).toBe(401);
-    expect(cookieExpirado(resposta)).toBe(true);
+    expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
 
@@ -387,7 +382,7 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao — sessão e CSRF",
   it("token CSRF do contexto pré-login responde 403", async () => {
     const ambiente = await cenario();
     const sessao = ambiente.criarSessao();
-    const contexto = ambiente.servico.iniciarContexto();
+    const contexto = ambiente.servico.iniciarContexto(sessao.marcador);
 
     const resposta = await ambiente.avaliar(ID, { cookie: sessao.cookie, csrf: contexto.csrfToken });
 
@@ -1267,11 +1262,11 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao — concorrência", 
     const avaliacao = ambiente.avaliarComSessao(sessao);
     await vi.waitFor(() => expect(ambiente.provedor.requisicoesToken).toHaveLength(1));
     const detalhe = ambiente.detalhe(
-      new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias/${ID}`, { headers: { cookie: sessao.cookie } }),
+      new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias/${ID}`, { headers: comVinculo({ cookie: sessao.cookie }) }),
       { params: Promise.resolve({ id: ID }) },
     );
     const listagem = ambiente.listagem(
-      new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias`, { headers: { cookie: sessao.cookie } }),
+      new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias`, { headers: comVinculo({ cookie: sessao.cookie }) }),
     );
     retida.liberar(tokensRenovados());
     const respostas = await Promise.all([avaliacao, detalhe, listagem]);
@@ -1369,7 +1364,7 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao — concorrência", 
     ]);
   });
 
-  it("avaliação já enviada antes do logout devolve a confirmação real da API sem Set-Cookie", async () => {
+  it("avaliação já enviada antes do logout responde 409 SESSAO_ALTERADA incerta, sem expor a confirmação e sem Set-Cookie", async () => {
     let liberarApi!: () => void;
     const ambiente = await cenario((_requisicao, resposta) => {
       liberarApi = () => responderJson(resposta, 200, CONFIRMACAO);
@@ -1382,15 +1377,17 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao — concorrência", 
     liberarApi();
     const resposta = await pendente;
 
-    expect(resposta.status).toBe(200);
-    expect(await resposta.json()).toEqual(CONFIRMACAO);
+    expect(resposta.status).toBe(409);
+    const corpo = (await resposta.json()) as Record<string, unknown>;
+    expect(corpo).toMatchObject({ codigo: "SESSAO_ALTERADA", avaliacaoIncerta: true });
+    expect(corpo).not.toHaveProperty("avaliadaEm");
     expect(resposta.headers.getSetCookie()).toEqual([]);
     const posterior = await ambiente.avaliarComSessao(sessao);
     expect(posterior.status).toBe(401);
     expect(avaliacoesEnviadas(ambiente.upstream)).toHaveLength(1);
   });
 
-  it("401 tardio da API depois de logout e novo login não expira o cookie nem invalida a nova sessão", async () => {
+  it("401 tardio da API depois de logout e novo login responde SESSAO_ALTERADA sem expirar o cookie nem invalidar a nova sessão", async () => {
     let liberarApi!: () => void;
     const ambiente = await cenario((_requisicao, resposta) => {
       liberarApi = () => {
@@ -1407,7 +1404,8 @@ describe("POST /api/profissional/ocorrencias/{id}/avaliacao — concorrência", 
     liberarApi();
     const resposta = await pendente;
 
-    expect(resposta.status).toBe(401);
+    expect(resposta.status).toBe(409);
+    expect(await resposta.json()).toMatchObject({ codigo: "SESSAO_ALTERADA", avaliacaoIncerta: true });
     expect(resposta.headers.getSetCookie()).toEqual([]);
     expect(ambiente.servico.obterSessao(nova.identificador)).toBeDefined();
   });

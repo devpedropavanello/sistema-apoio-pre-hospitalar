@@ -9,12 +9,13 @@ import {
   consultarOcorrencias,
   consultarSessao,
   encerrarSessao,
-  obterCsrf,
+  prepararLogin,
 } from "../src/features/profissional/cliente-bff";
 
 const ID = "9c634733-8067-4ad6-9ddc-a792a1b95b0f";
 const ITEM = { id: ID, status: "RECEBIDA", registradaEm: "2026-10-20T15:00:00.123456Z" };
 const PAGINA = { itens: [ITEM], page: 0, size: 20, totalElementos: 1, totalPaginas: 1 };
+const VINCULO = "vinculo-sintetico-da-sessao";
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -51,7 +52,7 @@ describe("limites de paginação", () => {
 
 describe("consultarSessao", () => {
   it("consulta GET /sessao na mesma origem, sem cache e sem corpo", async () => {
-    fetchMock.mockResolvedValue(json(200, { autenticado: true }));
+    fetchMock.mockResolvedValue(json(200, { autenticado: true, csrfToken: VINCULO }));
 
     await consultarSessao(sinal());
 
@@ -61,11 +62,29 @@ describe("consultarSessao", () => {
     expect(init.cache).toBe("no-store");
     expect(init.credentials).toBe("same-origin");
     expect(init.body).toBeUndefined();
+    expect(new Headers(init.headers).has("x-csrf-token")).toBe(false);
+  });
+
+  it("envia o vínculo somente quando solicitada a confirmação de continuidade", async () => {
+    fetchMock.mockResolvedValue(json(200, { autenticado: true, csrfToken: VINCULO }));
+
+    await consultarSessao(sinal(), VINCULO);
+
+    expect(new Headers(chamada().init.headers).get("x-csrf-token")).toBe(VINCULO);
+  });
+
+  it("obtém sessão e vínculo da mesma resposta", async () => {
+    fetchMock.mockResolvedValue(json(200, { autenticado: true, csrfToken: VINCULO }));
+
+    expect(await consultarSessao(sinal())).toEqual({ tipo: "autenticada", csrfToken: VINCULO });
   });
 
   it.each([
-    ["200 com autenticado: true", () => json(200, { autenticado: true }), "autenticada"],
+    ["200 sem vínculo", () => json(200, { autenticado: true }), "indeterminada"],
+    ["200 com vínculo vazio", () => json(200, { autenticado: true, csrfToken: "" }), "indeterminada"],
     ["401", () => json(401, { autenticado: false, codigo: "SESSAO_AUSENTE" }), "ausente"],
+    ["403 VINCULO_SESSAO_INVALIDO", () => json(403, { codigo: "VINCULO_SESSAO_INVALIDO" }), "vinculo-invalido"],
+    ["403 com outro código", () => json(403, { codigo: "CSRF_INVALIDO" }), "indeterminada"],
     ["200 com corpo incompatível", () => json(200, { autenticado: "sim" }), "indeterminada"],
     ["200 com JSON inválido", () => new Response("{", { status: 200 }), "indeterminada"],
     ["500", () => json(500, { codigo: "ERRO_INTERNO" }), "indeterminada"],
@@ -83,24 +102,34 @@ describe("consultarSessao", () => {
   });
 });
 
-describe("obterCsrf", () => {
-  it("obtém o token somente do corpo JSON", async () => {
+describe("prepararLogin", () => {
+  it("usa a finalidade explícita de login e obtém o token somente do corpo JSON", async () => {
     fetchMock.mockResolvedValue(json(200, { csrfToken: "token-csrf" }));
 
-    expect(await obterCsrf(sinal())).toEqual({ tipo: "obtido", token: "token-csrf" });
-    expect(chamada().url).toBe("/api/profissional/auth/csrf");
+    expect(await prepararLogin(sinal())).toEqual({ tipo: "obtido", token: "token-csrf" });
+    expect(chamada().url).toBe("/api/profissional/auth/csrf?finalidade=login");
     expect(chamada().init.credentials).toBe("same-origin");
+    expect(new Headers(chamada().init.headers).has("x-csrf-token")).toBe(false);
   });
 
   it.each([
     ["409 LOGIN_EM_ANDAMENTO", () => json(409, { codigo: "LOGIN_EM_ANDAMENTO" }), { tipo: "login-em-andamento" }],
+    ["409 SESSAO_JA_AUTENTICADA", () => json(409, { codigo: "SESSAO_JA_AUTENTICADA" }), { tipo: "sessao-ja-autenticada" }],
+    ["409 PERFIL_NAO_PREPARADO", () => json(409, { codigo: "PERFIL_NAO_PREPARADO" }), { tipo: "perfil-nao-preparado" }],
+    ["409 com outro código", () => json(409, { codigo: "OUTRO" }), { tipo: "falha" }],
     ["503", () => json(503, { codigo: "SERVICO_NAO_CONFIGURADO" }), { tipo: "falha" }],
     ["200 sem token", () => json(200, {}), { tipo: "falha" }],
     ["200 com token vazio", () => json(200, { csrfToken: "" }), { tipo: "falha" }],
   ])("interpreta %s", async (_caso, resposta, esperado) => {
     fetchMock.mockResolvedValue(resposta());
 
-    expect(await obterCsrf(sinal())).toEqual(esperado);
+    expect(await prepararLogin(sinal())).toEqual(esperado);
+  });
+
+  it("não afirma preparação em falha de rede", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+
+    expect(await prepararLogin(sinal())).toEqual({ tipo: "falha" });
   });
 });
 
@@ -108,9 +137,10 @@ describe("consultarOcorrencias", () => {
   it("solicita a página informada com tamanho fixo pela rota do BFF", async () => {
     fetchMock.mockResolvedValue(json(200, { ...PAGINA, page: 3, totalElementos: 61, totalPaginas: 4 }));
 
-    const resultado = await consultarOcorrencias(3, sinal());
+    const resultado = await consultarOcorrencias(3, VINCULO, sinal());
 
     expect(chamada().url).toBe("/api/profissional/ocorrencias?page=3&size=20");
+    expect(new Headers(chamada().init.headers).get("x-csrf-token")).toBe(VINCULO);
     expect(chamada().init.method).toBe("GET");
     expect(chamada().init.cache).toBe("no-store");
     expect(chamada().init.credentials).toBe("same-origin");
@@ -124,7 +154,7 @@ describe("consultarOcorrencias", () => {
     ];
     fetchMock.mockResolvedValue(json(200, { ...PAGINA, itens, totalElementos: 2 }));
 
-    const resultado = await consultarOcorrencias(0, sinal());
+    const resultado = await consultarOcorrencias(0, VINCULO, sinal());
 
     expect(resultado).toEqual({ tipo: "pagina", pagina: { ...PAGINA, itens, totalElementos: 2 } });
   });
@@ -132,7 +162,7 @@ describe("consultarOcorrencias", () => {
   it("aceita a página coerente e remove campos fora do resumo", async () => {
     fetchMock.mockResolvedValue(json(200, { ...PAGINA, extra: 1, itens: [{ ...ITEM, descricao: "texto" }] }));
 
-    const resultado = await consultarOcorrencias(0, sinal());
+    const resultado = await consultarOcorrencias(0, VINCULO, sinal());
 
     expect(resultado).toEqual({ tipo: "pagina", pagina: PAGINA });
     if (resultado.tipo === "pagina") {
@@ -158,13 +188,13 @@ describe("consultarOcorrencias", () => {
   ])("trata como resposta inválida: %s", async (_caso, corpo) => {
     fetchMock.mockResolvedValue(json(200, corpo));
 
-    expect(await consultarOcorrencias(0, sinal())).toEqual({ tipo: "falha", motivo: "resposta-invalida" });
+    expect(await consultarOcorrencias(0, VINCULO, sinal())).toEqual({ tipo: "falha", motivo: "resposta-invalida" });
   });
 
   it("trata JSON malformado como resposta inválida", async () => {
     fetchMock.mockResolvedValue(new Response("<html>", { status: 200 }));
 
-    expect(await consultarOcorrencias(0, sinal())).toEqual({ tipo: "falha", motivo: "resposta-invalida" });
+    expect(await consultarOcorrencias(0, VINCULO, sinal())).toEqual({ tipo: "falha", motivo: "resposta-invalida" });
   });
 
   it.each([
@@ -183,20 +213,20 @@ describe("consultarOcorrencias", () => {
   ])("interpreta HTTP %i (%o)", async (status, corpo, esperado) => {
     fetchMock.mockResolvedValue(json(status, corpo));
 
-    expect(await consultarOcorrencias(0, sinal())).toEqual(esperado);
+    expect(await consultarOcorrencias(0, VINCULO, sinal())).toEqual(esperado);
   });
 
   it("distingue falha de rede", async () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
 
-    expect(await consultarOcorrencias(0, sinal())).toEqual({ tipo: "falha", motivo: "rede" });
+    expect(await consultarOcorrencias(0, VINCULO, sinal())).toEqual({ tipo: "falha", motivo: "rede" });
   });
 
   it("esgota o tempo mesmo quando o fetch ignora o sinal de aborto", async () => {
     vi.useFakeTimers();
     fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
 
-    const resultado = consultarOcorrencias(0, sinal());
+    const resultado = consultarOcorrencias(0, VINCULO, sinal());
     await vi.advanceTimersByTimeAsync(TEMPO_LIMITE_MS);
 
     expect(await resultado).toEqual({ tipo: "falha", motivo: "tempo-esgotado" });
@@ -206,7 +236,7 @@ describe("consultarOcorrencias", () => {
     fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
     const controlador = new AbortController();
 
-    const resultado = consultarOcorrencias(0, controlador.signal);
+    const resultado = consultarOcorrencias(0, VINCULO, controlador.signal);
     controlador.abort();
 
     expect(await resultado).toEqual({ tipo: "falha", motivo: "interrompida" });
@@ -276,7 +306,7 @@ describe("consultarDetalhe", () => {
   it("consulta GET na rota do BFF, sem cache, na mesma origem e sem corpo", async () => {
     fetchMock.mockResolvedValue(json(200, DETALHE));
 
-    const resultado = await consultarDetalhe(ID, sinal());
+    const resultado = await consultarDetalhe(ID, VINCULO, sinal());
 
     const { url, init } = chamada();
     expect(url).toBe(`/api/profissional/ocorrencias/${ID}`);
@@ -290,7 +320,7 @@ describe("consultarDetalhe", () => {
   it("preserva coordenadas zero e campos opcionais nulos", async () => {
     fetchMock.mockResolvedValue(json(200, DETALHE));
 
-    const resultado = await consultarDetalhe(ID, sinal());
+    const resultado = await consultarDetalhe(ID, VINCULO, sinal());
 
     expect(resultado).toMatchObject({
       consulta: { ocorrencia: { localizacao: { latitude: 0, longitude: 0, enderecoInformado: null } } },
@@ -302,7 +332,7 @@ describe("consultarDetalhe", () => {
       json(200, { ...DETALHE, extra: 1, ocorrencia: { ...DETALHE.ocorrencia, autor: "x", localizacao: { ...DETALHE.ocorrencia.localizacao, y: 2 } } }),
     );
 
-    expect(await consultarDetalhe(ID, sinal())).toEqual({ tipo: "detalhe", consulta: DETALHE });
+    expect(await consultarDetalhe(ID, VINCULO, sinal())).toEqual({ tipo: "detalhe", consulta: DETALHE });
   });
 
   it.each([
@@ -312,7 +342,7 @@ describe("consultarDetalhe", () => {
   ])("trata podeAvaliar %s como não avaliável quando não é exatamente true", async (_caso, corpo) => {
     fetchMock.mockResolvedValue(json(200, corpo));
 
-    expect(await consultarDetalhe(ID, sinal())).toMatchObject({ consulta: { podeAvaliar: false } });
+    expect(await consultarDetalhe(ID, VINCULO, sinal())).toMatchObject({ consulta: { podeAvaliar: false } });
   });
 
   it.each([
@@ -326,13 +356,13 @@ describe("consultarDetalhe", () => {
   ])("rejeita 200 incompatível: %s", async (_caso, corpo) => {
     fetchMock.mockResolvedValue(json(200, corpo));
 
-    expect(await consultarDetalhe(ID, sinal())).toEqual({ tipo: "falha", motivo: "resposta-invalida" });
+    expect(await consultarDetalhe(ID, VINCULO, sinal())).toEqual({ tipo: "falha", motivo: "resposta-invalida" });
   });
 
   it("aceita o id da resposta em caixa diferente da solicitada", async () => {
     fetchMock.mockResolvedValue(json(200, { ...DETALHE, ocorrencia: { ...DETALHE.ocorrencia, id: ID.toUpperCase() } }));
 
-    expect(await consultarDetalhe(ID, sinal())).toMatchObject({ tipo: "detalhe" });
+    expect(await consultarDetalhe(ID, VINCULO, sinal())).toMatchObject({ tipo: "detalhe" });
   });
 
   it.each([
@@ -348,16 +378,16 @@ describe("consultarDetalhe", () => {
   ])("interpreta HTTP %i (%o)", async (status, corpo, esperado) => {
     fetchMock.mockResolvedValue(json(status, corpo));
 
-    expect(await consultarDetalhe(ID, sinal())).toEqual(esperado);
+    expect(await consultarDetalhe(ID, VINCULO, sinal())).toEqual(esperado);
   });
 
   it("distingue falha de rede e aborto do chamador", async () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
-    expect(await consultarDetalhe(ID, sinal())).toEqual({ tipo: "falha", motivo: "rede" });
+    expect(await consultarDetalhe(ID, VINCULO, sinal())).toEqual({ tipo: "falha", motivo: "rede" });
 
     fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
     const controlador = new AbortController();
-    const pendente = consultarDetalhe(ID, controlador.signal);
+    const pendente = consultarDetalhe(ID, VINCULO, controlador.signal);
     controlador.abort();
     expect(await pendente).toEqual({ tipo: "falha", motivo: "interrompida" });
   });
@@ -560,5 +590,27 @@ describe("avaliarOcorrencia", () => {
     controlador.abort();
 
     expect(await resultado).toEqual({ tipo: "incerto" });
+  });
+});
+
+describe("vínculo da sessão nas operações protegidas", () => {
+  it.each([
+    ["listagem", () => consultarOcorrencias(0, VINCULO, sinal())],
+    ["detalhe", () => consultarDetalhe(ID, VINCULO, sinal())],
+  ])("%s distingue vínculo inválido de falta de papel", async (_rota, consultar) => {
+    fetchMock.mockResolvedValueOnce(json(403, { codigo: "VINCULO_SESSAO_INVALIDO" }));
+    fetchMock.mockResolvedValueOnce(json(403, { codigo: "ACESSO_NEGADO" }));
+
+    expect(await consultar()).toEqual({ tipo: "vinculo-invalido" });
+    expect(await consultar()).toEqual({ tipo: "acesso-negado" });
+    expect(new Headers(chamada(0).init.headers).get("x-csrf-token")).toBe(VINCULO);
+  });
+
+  it("avaliação distingue sessão alterada após o despacho do conflito de ocorrência já avaliada", async () => {
+    fetchMock.mockResolvedValueOnce(json(409, { codigo: "SESSAO_ALTERADA", avaliacaoIncerta: true }));
+    fetchMock.mockResolvedValueOnce(json(409, { codigo: "OCORRENCIA_JA_AVALIADA" }));
+
+    expect(await avaliarOcorrencia(ID, "Observação sintética.", VINCULO, sinal())).toEqual({ tipo: "sessao-alterada" });
+    expect(await avaliarOcorrencia(ID, "Observação sintética.", VINCULO, sinal())).toEqual({ tipo: "ja-avaliada" });
   });
 });

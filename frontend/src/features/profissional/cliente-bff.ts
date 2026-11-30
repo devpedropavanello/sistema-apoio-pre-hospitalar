@@ -13,16 +13,25 @@ export const TAMANHO_PAGINA = 20;
 export const PAGINA_MAXIMA = Math.floor(2_147_483_647 / TAMANHO_PAGINA);
 export const TEMPO_LIMITE_MS = 20_000;
 
-const ROTA_CSRF = "/api/profissional/auth/csrf";
+const ROTA_PREPARACAO_LOGIN = "/api/profissional/auth/csrf?finalidade=login";
 const ROTA_SESSAO = "/api/profissional/auth/sessao";
 const ROTA_LOGOUT = "/api/profissional/auth/logout";
 const ROTA_OCORRENCIAS = "/api/profissional/ocorrencias";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export type ResultadoSessao = { tipo: "autenticada" } | { tipo: "ausente" } | { tipo: "indeterminada" };
+export type ResultadoSessao =
+  | { tipo: "autenticada"; csrfToken: string }
+  | { tipo: "ausente" }
+  | { tipo: "vinculo-invalido" }
+  | { tipo: "indeterminada" };
 
-export type ResultadoCsrf = { tipo: "obtido"; token: string } | { tipo: "login-em-andamento" } | { tipo: "falha" };
+export type ResultadoPreparacaoLogin =
+  | { tipo: "obtido"; token: string }
+  | { tipo: "login-em-andamento" }
+  | { tipo: "sessao-ja-autenticada" }
+  | { tipo: "perfil-nao-preparado" }
+  | { tipo: "falha" };
 
 export type MotivoFalhaConsulta =
   | "interna"
@@ -36,6 +45,7 @@ export type MotivoFalhaConsulta =
 export type ResultadoConsulta =
   | { tipo: "pagina"; pagina: PaginaOcorrenciasProfissional }
   | { tipo: "sessao-ausente" }
+  | { tipo: "vinculo-invalido" }
   | { tipo: "acesso-negado" }
   | { tipo: "pagina-invalida" }
   | { tipo: "provedor-indisponivel" }
@@ -44,6 +54,7 @@ export type ResultadoConsulta =
 export type ResultadoDetalhe =
   | { tipo: "detalhe"; consulta: ConsultaDetalheOcorrenciaProfissional }
   | { tipo: "sessao-ausente" }
+  | { tipo: "vinculo-invalido" }
   | { tipo: "acesso-negado" }
   | { tipo: "nao-encontrada" }
   | { tipo: "provedor-indisponivel" }
@@ -64,6 +75,7 @@ export type ResultadoAvaliacao =
   | { tipo: "nao-encontrada" }
   | { tipo: "ja-avaliada" }
   | { tipo: "nao-enviada"; motivo: MotivoNaoEnvio }
+  | { tipo: "sessao-alterada" }
   | { tipo: "incerto" };
 
 export type ResultadoLogout = { tipo: "encerrada" } | { tipo: "sessao-ausente" } | { tipo: "csrf-recusado" } | { tipo: "indeterminado" };
@@ -125,11 +137,11 @@ function lerJson(texto: string): unknown {
   }
 }
 
-function requisitarJson(caminho: string, sinal: AbortSignal): Promise<Execucao<RespostaLida>> {
+function requisitarJson(caminho: string, sinal: AbortSignal, vinculo?: string): Promise<Execucao<RespostaLida>> {
   return executar(sinal, async (sinalInterno) => {
     const resposta = await fetch(caminho, {
       method: "GET",
-      headers: { Accept: "application/json" },
+      headers: vinculo === undefined ? { Accept: "application/json" } : { Accept: "application/json", "X-CSRF-Token": vinculo },
       cache: "no-store",
       credentials: "same-origin",
       signal: sinalInterno,
@@ -237,20 +249,33 @@ function paginaValida(corpo: unknown, solicitada: number): PaginaOcorrenciasProf
   return { itens, page: solicitada, size: TAMANHO_PAGINA, totalElementos, totalPaginas };
 }
 
-export async function consultarSessao(sinal: AbortSignal): Promise<ResultadoSessao> {
-  const execucao = await requisitarJson(ROTA_SESSAO, sinal);
+function vinculoInvalido(status: number, corpo: unknown): boolean {
+  return status === 403 && codigoDe(corpo) === "VINCULO_SESSAO_INVALIDO";
+}
+
+export async function consultarSessao(sinal: AbortSignal, vinculo?: string): Promise<ResultadoSessao> {
+  const execucao = await requisitarJson(ROTA_SESSAO, sinal, vinculo);
   if (!execucao.concluida) {
     return { tipo: "indeterminada" };
   }
   const { status, corpo } = execucao.valor;
-  if (status === 200 && ehObjeto(corpo) && corpo.autenticado === true) {
-    return { tipo: "autenticada" };
+  if (
+    status === 200 &&
+    ehObjeto(corpo) &&
+    corpo.autenticado === true &&
+    typeof corpo.csrfToken === "string" &&
+    corpo.csrfToken !== ""
+  ) {
+    return { tipo: "autenticada", csrfToken: corpo.csrfToken };
+  }
+  if (vinculoInvalido(status, corpo)) {
+    return { tipo: "vinculo-invalido" };
   }
   return status === 401 ? { tipo: "ausente" } : { tipo: "indeterminada" };
 }
 
-export async function obterCsrf(sinal: AbortSignal): Promise<ResultadoCsrf> {
-  const execucao = await requisitarJson(ROTA_CSRF, sinal);
+export async function prepararLogin(sinal: AbortSignal): Promise<ResultadoPreparacaoLogin> {
+  const execucao = await requisitarJson(ROTA_PREPARACAO_LOGIN, sinal);
   if (!execucao.concluida) {
     return { tipo: "falha" };
   }
@@ -258,15 +283,22 @@ export async function obterCsrf(sinal: AbortSignal): Promise<ResultadoCsrf> {
   if (status === 200 && ehObjeto(corpo) && typeof corpo.csrfToken === "string" && corpo.csrfToken !== "") {
     return { tipo: "obtido", token: corpo.csrfToken };
   }
-  if (status === 409 && codigoDe(corpo) === "LOGIN_EM_ANDAMENTO") {
-    return { tipo: "login-em-andamento" };
+  if (status === 409) {
+    switch (codigoDe(corpo)) {
+      case "LOGIN_EM_ANDAMENTO":
+        return { tipo: "login-em-andamento" };
+      case "SESSAO_JA_AUTENTICADA":
+        return { tipo: "sessao-ja-autenticada" };
+      case "PERFIL_NAO_PREPARADO":
+        return { tipo: "perfil-nao-preparado" };
+    }
   }
   return { tipo: "falha" };
 }
 
-export async function consultarOcorrencias(pagina: number, sinal: AbortSignal): Promise<ResultadoConsulta> {
+export async function consultarOcorrencias(pagina: number, vinculo: string, sinal: AbortSignal): Promise<ResultadoConsulta> {
   const parametros = new URLSearchParams({ page: String(pagina), size: String(TAMANHO_PAGINA) });
-  const execucao = await requisitarJson(`${ROTA_OCORRENCIAS}?${parametros.toString()}`, sinal);
+  const execucao = await requisitarJson(`${ROTA_OCORRENCIAS}?${parametros.toString()}`, sinal, vinculo);
   if (!execucao.concluida) {
     return { tipo: "falha", motivo: execucao.falha };
   }
@@ -281,7 +313,7 @@ export async function consultarOcorrencias(pagina: number, sinal: AbortSignal): 
     case 401:
       return { tipo: "sessao-ausente" };
     case 403:
-      return { tipo: "acesso-negado" };
+      return vinculoInvalido(status, corpo) ? { tipo: "vinculo-invalido" } : { tipo: "acesso-negado" };
     case 500:
       return { tipo: "falha", motivo: "interna" };
     case 503:
@@ -295,8 +327,8 @@ export async function consultarOcorrencias(pagina: number, sinal: AbortSignal): 
   }
 }
 
-export async function consultarDetalhe(id: string, sinal: AbortSignal): Promise<ResultadoDetalhe> {
-  const execucao = await requisitarJson(`${ROTA_OCORRENCIAS}/${encodeURIComponent(id)}`, sinal);
+export async function consultarDetalhe(id: string, vinculo: string, sinal: AbortSignal): Promise<ResultadoDetalhe> {
+  const execucao = await requisitarJson(`${ROTA_OCORRENCIAS}/${encodeURIComponent(id)}`, sinal, vinculo);
   if (!execucao.concluida) {
     return { tipo: "falha", motivo: execucao.falha };
   }
@@ -311,7 +343,7 @@ export async function consultarDetalhe(id: string, sinal: AbortSignal): Promise<
     case 401:
       return { tipo: "sessao-ausente" };
     case 403:
-      return { tipo: "acesso-negado" };
+      return vinculoInvalido(status, corpo) ? { tipo: "vinculo-invalido" } : { tipo: "acesso-negado" };
     case 404:
       return { tipo: "nao-encontrada" };
     case 500:
@@ -334,6 +366,9 @@ function interpretarAvaliacao(status: number, corpo: unknown, id: string): Resul
   if (status === 200) {
     const confirmacao = confirmacaoValida(corpo, id);
     return confirmacao === undefined ? { tipo: "incerto" } : { tipo: "confirmada", confirmacao };
+  }
+  if (status === 409 && codigo === "SESSAO_ALTERADA") {
+    return { tipo: "sessao-alterada" };
   }
   if (ehObjeto(corpo) && corpo.avaliacaoIncerta === true) {
     return { tipo: "incerto" };

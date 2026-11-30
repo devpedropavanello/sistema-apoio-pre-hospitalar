@@ -18,6 +18,7 @@ import {
   type OpcoesProvedorFalso,
 } from "./helpers/provedor-oidc-falso";
 import { iniciarUpstream, responderJson, type UpstreamDescartavel } from "./helpers/upstream";
+import { comVinculo, criarSessaoDeTeste } from "./helpers/sessao-de-teste";
 
 const CINCO_MINUTOS = 300_000;
 const ACCESS_ATUAL = "access-token-atual-confidencial";
@@ -99,7 +100,7 @@ async function cenario(
   });
 
   function criarSessao(accessToken = ACCESS_ATUAL) {
-    const criada = servico.criarSessao({
+    const criada = criarSessaoDeTeste(servico, {
       assunto: "profissional-ficticio",
       nivelAutenticacao: 2,
       accessToken,
@@ -107,7 +108,7 @@ async function cenario(
       refreshToken: REFRESH_ATUAL,
       refreshTokenExpiraEm: agora + 30 * 60_000,
     });
-    return { ...criada, cookie: `${NOME_COOKIE_SESSAO}=${criada.identificador}` };
+    return criada;
   }
 
   return {
@@ -119,7 +120,7 @@ async function cenario(
     retidas,
     criarSessao,
     consultar: (cookie: string) =>
-      consulta(new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias?page=0&size=20`, { headers: { cookie } })),
+      consulta(new Request(`${ORIGEM_PUBLICA}/api/profissional/ocorrencias?page=0&size=20`, { headers: comVinculo({ cookie }) })),
     sair: (sessao: { cookie: string; csrfToken: string }) =>
       handlers.logout(requisicaoLogout({ cookie: sessao.cookie, token: sessao.csrfToken })),
     aproximarExpiracao: () => {
@@ -272,7 +273,7 @@ describe("logout concorrente com a consulta profissional e a renovação de toke
     expect(ambiente.upstream.requisicoes).toHaveLength(0);
   });
 
-  it("logout depois da publicação não interrompe a consulta já autorizada, mas encerra a sessão", async () => {
+  it("logout depois da publicação encerra a sessão e a resposta da consulta já encaminhada não é exposta", async () => {
     const ambiente = await cenario({ reterUpstream: true });
     const sessao = ambiente.criarSessao();
     ambiente.aproximarExpiracao();
@@ -286,7 +287,8 @@ describe("logout concorrente com a consulta profissional e a renovação de toke
     const posterior = await ambiente.consultar(sessao.cookie);
 
     expect(logout.status).toBe(204);
-    expect(final.status).toBe(200);
+    expect(final.status).toBe(401);
+    expect(await final.text()).not.toContain(PAGINA.itens[0]?.id ?? "");
     expect(posterior.status).toBe(401);
     expect(ambiente.servico.obterSessao(sessao.identificador)).toBeUndefined();
     expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
@@ -308,7 +310,7 @@ describe("logout concorrente com a consulta profissional e a renovação de toke
     expect(ambiente.servico.obterSessao(sessao.identificador)).toBeUndefined();
   });
 
-  it("logout durante consulta sem renovação deixa a consulta terminar e bloqueia as seguintes", async () => {
+  it("logout durante consulta sem renovação não expõe a resposta tardia e bloqueia as seguintes", async () => {
     const ambiente = await cenario({ reterUpstream: true });
     const sessao = ambiente.criarSessao();
 
@@ -318,7 +320,7 @@ describe("logout concorrente com a consulta profissional e a renovação de toke
     responderJson(ambiente.retidas[0] as ServerResponse, 200, PAGINA);
 
     expect(logout.status).toBe(204);
-    expect((await consulta).status).toBe(200);
+    expect((await consulta).status).toBe(401);
     expect((await ambiente.consultar(sessao.cookie)).status).toBe(401);
     expect(ambiente.upstream.requisicoes).toHaveLength(1);
   });
@@ -364,7 +366,7 @@ describe("logout concorrente com a consulta profissional e a renovação de toke
 
   it.each([
     ["rejeição invalid_grant", () => respostaJsonProvedor({ error: "invalid_grant" }, 400), 401],
-    ["falha 5xx", () => new Response("erro", { status: 500 }), 503],
+    ["falha 5xx", () => new Response("erro", { status: 500 }), 401],
   ])("refresh que termina com %s depois do logout não restaura a sessão", async (_caso, falha, status) => {
     const resposta = adiar<Response>();
     const ambiente = await cenario({ provedor: { respostaToken: () => resposta.promessa } });

@@ -6,8 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AreaProfissional } from "../src/features/profissional/area-profissional";
 import { padraoDoCartao } from "./helpers/cartao-ocorrencia";
 
+vi.mock("../src/features/profissional/perfil-navegador", () => ({
+  garantirMarcadorPerfil: vi.fn(async () => ({ tipo: "preparado" })),
+}));
+
+
 const SESSAO = "GET /api/profissional/auth/sessao";
-const CSRF = "GET /api/profissional/auth/csrf";
 const ocorrencias = (pagina: number) => `GET /api/profissional/ocorrencias?page=${pagina}&size=20`;
 const detalhe = (id: string) => `GET /api/profissional/ocorrencias/${id}`;
 const avaliacao = (id: string) => `POST /api/profissional/ocorrencias/${id}/avaliacao`;
@@ -62,8 +66,7 @@ function json(status: number, corpo: unknown): Response {
   return new Response(JSON.stringify(corpo), { status, headers: { "Content-Type": "application/json" } });
 }
 
-const sessaoAtiva = () => json(200, { autenticado: true });
-const csrf = (token = "csrf-sintetico") => json(200, { csrfToken: token });
+const sessaoAtiva = (vinculo: string = "csrf-sintetico") => json(200, { autenticado: true, csrfToken: vinculo });
 
 function pagina(page: number, itens: unknown[], totalElementos: number): Response {
   return json(200, { itens, page, size: 20, totalElementos, totalPaginas: Math.ceil(totalElementos / 20) });
@@ -102,8 +105,7 @@ async function aguardarListagemPronta(): Promise<void> {
 }
 
 async function renderizarAutenticado(itens: unknown[] = [ITEM_A, ITEM_B], total = itens.length, token = "csrf-sintetico") {
-  programar(SESSAO, sessaoAtiva());
-  programar(CSRF, csrf(token));
+  programar(SESSAO, sessaoAtiva(token));
   programar(ocorrencias(0), pagina(0, itens, total));
   render(<AreaProfissional />);
   await aguardarListagemPronta();
@@ -157,8 +159,7 @@ async function atualizarLista(): Promise<void> {
 }
 
 async function revalidarSessao(token: string, itens: unknown[]): Promise<void> {
-  programar(SESSAO, sessaoAtiva());
-  programar(CSRF, csrf(token));
+  programar(SESSAO, sessaoAtiva(token));
   programar(ocorrencias(0), pagina(0, itens, itens.length));
   const antes = quantas(ocorrencias(0));
   await act(async () => {
@@ -420,8 +421,7 @@ describe("propriedades independentes do mecanismo de observação", () => {
   it("em StrictMode a negativa sobrevive a fechar e reabrir sem repetir o POST", async () => {
     adiar(SESSAO);
     programar(SESSAO, sessaoAtiva());
-    adiar(CSRF);
-    programar(CSRF, csrf());
+    adiar(ocorrencias(0));
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
     render(
       <StrictMode>

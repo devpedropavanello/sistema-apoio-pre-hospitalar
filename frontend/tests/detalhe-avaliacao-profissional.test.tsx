@@ -6,6 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AreaProfissional } from "../src/features/profissional/area-profissional";
 import { nomeDoCartao, padraoDoCartao } from "./helpers/cartao-ocorrencia";
 
+vi.mock("../src/features/profissional/perfil-navegador", () => ({
+  garantirMarcadorPerfil: vi.fn(async () => ({ tipo: "preparado" })),
+}));
+
+
 const SESSAO = "GET /api/profissional/auth/sessao";
 const CSRF = "GET /api/profissional/auth/csrf";
 const LOGOUT = "POST /api/profissional/auth/logout";
@@ -64,9 +69,8 @@ function json(status: number, corpo: unknown): Response {
   return new Response(JSON.stringify(corpo), { status, headers: { "Content-Type": "application/json" } });
 }
 
-const sessaoAtiva = () => json(200, { autenticado: true });
+const sessaoAtiva = (vinculo: string = TOKEN_CSRF) => json(200, { autenticado: true, csrfToken: vinculo });
 const sessaoAusente = () => json(401, { autenticado: false, codigo: "SESSAO_AUSENTE", mensagem: "x" });
-const csrf = () => json(200, { csrfToken: TOKEN_CSRF });
 
 function pagina(page: number, itens: unknown[], totalElementos: number): Response {
   return json(200, { itens, page, size: 20, totalElementos, totalPaginas: Math.ceil(totalElementos / 20) });
@@ -108,7 +112,6 @@ async function resolver(adiada: Adiada, resposta: Response): Promise<void> {
 
 async function renderizarAutenticado(itens: unknown[] = [ITEM_A, ITEM_B], total = itens.length) {
   programar(SESSAO, sessaoAtiva());
-  programar(CSRF, csrf());
   programar(ocorrencias(0), pagina(0, itens, total));
   const resultado = render(<AreaProfissional />);
   await screen.findByRole("heading", { level: 2, name: "Ocorrências" });
@@ -172,6 +175,10 @@ function avisoDetalhe(): HTMLElement {
   return screen.getByTestId("aviso-detalhe");
 }
 
+function vinculoDe(chave: string): string | null {
+  return new Headers(chamadas.find((chamada) => chamada.chave === chave)?.init.headers).get("x-csrf-token");
+}
+
 function corpoDoPost(id: string): unknown {
   const envio = chamadas.find((chamada) => chamada.chave === avaliacao(id));
   return JSON.parse(String(envio?.init.body)) as unknown;
@@ -181,8 +188,7 @@ async function preparar(opcoes: { estrito?: boolean } = {}): Promise<void> {
   if (opcoes.estrito) {
     adiar(SESSAO);
     programar(SESSAO, sessaoAtiva());
-    adiar(CSRF);
-    programar(CSRF, csrf());
+    adiar(ocorrencias(0));
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
     render(
       <StrictMode>
@@ -454,7 +460,8 @@ describe("formulário de avaliação", () => {
 
     expect(screen.getByTestId("revisao-observacoes").textContent).toBe(TEXTO);
     expect(quantas(avaliacao(ID_A))).toBe(0);
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
 
     programarEnvioConfirmado(ID_A);
     await confirmar();
@@ -467,8 +474,10 @@ describe("formulário de avaliação", () => {
     expect(cabecalhos.get("x-csrf-token")).toBe(TOKEN_CSRF);
     expect(cabecalhos.get("content-type")).toBe("application/json");
     const ordem = chamadas.map((chamada) => chamada.chave);
-    expect(ordem.indexOf(CSRF)).toBeLessThan(ordem.indexOf(ocorrencias(0)));
-    expect(quantas(CSRF)).toBe(1);
+    expect(ordem.indexOf(SESSAO)).toBeLessThan(ordem.indexOf(ocorrencias(0)));
+    expect(vinculoDe(ocorrencias(0))).toBe(TOKEN_CSRF);
+    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
     expect(document.body.textContent).not.toContain(TOKEN_CSRF);
     expect(document.documentElement.outerHTML).not.toContain(TOKEN_CSRF);
   });
@@ -479,7 +488,8 @@ describe("formulário de avaliação", () => {
     await userEvent.click(screen.getByRole("button", { name: "Voltar à edição" }));
 
     expect(campo().value).toBe(TEXTO);
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
     expect(quantas(avaliacao(ID_A))).toBe(0);
   });
 
@@ -491,7 +501,8 @@ describe("formulário de avaliação", () => {
 
     expect(campo().getAttribute("aria-invalid")).toBe("true");
     expect(quantas(avaliacao(ID_A))).toBe(0);
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
   });
 
   it("um clique duplo e submissões repetidas geram um único POST", async () => {
@@ -504,7 +515,8 @@ describe("formulário de avaliação", () => {
     fireEvent.submit(botao.closest("form") as HTMLFormElement);
     await waitFor(() => expect(quantas(avaliacao(ID_A))).toBe(1));
 
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
     programar(detalhe(ID_A), detalheAvaliada(ID_A));
     programar(ocorrencias(0), pagina(0, [{ ...ITEM_A, status: "AVALIADA" }, ITEM_B], 2));
     await resolver(pendente, confirmacao(ID_A));
@@ -525,7 +537,8 @@ describe("formulário de avaliação", () => {
     });
     await waitFor(() => expect(quantas(avaliacao(ID_A))).toBe(1));
 
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
     programar(detalhe(ID_A), detalheAvaliada(ID_A));
     programar(ocorrencias(0), pagina(0, [{ ...ITEM_A, status: "AVALIADA" }, ITEM_B], 2));
     await resolver(pendente, confirmacao(ID_A));
@@ -598,7 +611,8 @@ describe("formulário de avaliação", () => {
     programar(ocorrencias(0), pagina(0, [{ ...ITEM_A, status: "AVALIADA" }, ITEM_B], 2));
     await resolver(pendente, confirmacao(ID_A));
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada/));
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
   });
 });
 
@@ -866,7 +880,8 @@ describe("reconciliação de conflitos e resultados indeterminados", () => {
 
     await waitFor(() => expect(quantas(avaliacao(ID_A))).toBe(2));
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada/));
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
   });
 
   it("200 com avaliadaEm inválido é incerto: não exibe comprovante, reconcilia e preserva o rascunho sem novo POST", async () => {
@@ -924,7 +939,8 @@ describe("reconciliação de conflitos e resultados indeterminados", () => {
     });
 
     expect(quantas(avaliacao(ID_A))).toBe(1);
-    expect(quantas(CSRF)).toBe(1);
+    expect(quantas(SESSAO)).toBe(1);
+    expect(quantas(CSRF)).toBe(0);
   });
 
   it("anuncia a consulta de verificação enquanto aguarda a resposta", async () => {
@@ -942,8 +958,8 @@ describe("reconciliação de conflitos e resultados indeterminados", () => {
 
 describe("sessão e concorrência", () => {
   async function sair(): Promise<void> {
-    programar(CSRF, csrf());
     programar(LOGOUT, new Response(null, { status: 204 }));
+    programar(SESSAO, sessaoAusente());
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
     await screen.findByRole("button", { name: "Acessar o sistema" });
   }
@@ -1016,7 +1032,12 @@ describe("sessão e concorrência", () => {
 describe("vínculo do CSRF com a geração autenticada", () => {
   const TOKEN_GERACAO_ANTERIOR = "csrf-sintetico-da-geracao-anterior";
   const TOKEN_GERACAO_ATUAL = "csrf-sintetico-da-geracao-atual";
-  const csrfCom = (token: string) => json(200, { csrfToken: token });
+
+  function vinculosDe(chave: string): (string | null)[] {
+    return chamadas
+      .filter((chamada) => chamada.chave === chave)
+      .map((chamada) => new Headers(chamada.init.headers).get("x-csrf-token"));
+  }
 
   function csrfDoPost(id: string): string | null {
     const envio = chamadas.find((chamada) => chamada.chave === avaliacao(id));
@@ -1038,77 +1059,77 @@ describe("vínculo do CSRF com a geração autenticada", () => {
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada/));
   }
 
-  it("obtém o CSRF antes de consultar a listagem e não apresenta conteúdo enquanto o vínculo está pendente", async () => {
-    programar(SESSAO, sessaoAtiva());
-    const vinculo = adiar(CSRF);
+  it("obtém o vínculo pela /auth/sessao antes de consultar a listagem e não apresenta conteúdo enquanto a preparação está pendente", async () => {
+    const preparacao = adiar(SESSAO);
     render(<AreaProfissional />);
 
-    await waitFor(() => expect(quantas(CSRF)).toBe(1));
+    await waitFor(() => expect(quantas(SESSAO)).toBe(1));
     expect(quantas(ocorrencias(0))).toBe(0);
     expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
     expect(screen.queryByLabelText("Observações")).toBeNull();
 
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
-    await resolver(vinculo, csrf());
+    await resolver(preparacao, sessaoAtiva());
     await aguardarListagemPronta();
 
     const ordem = chamadas.map((chamada) => chamada.chave);
-    expect(ordem).toEqual([SESSAO, CSRF, ocorrencias(0)]);
+    expect(ordem).toEqual([SESSAO, ocorrencias(0)]);
+    expect(vinculoDe(ocorrencias(0))).toBe(TOKEN_CSRF);
+    expect(vinculoDe(SESSAO)).toBeNull();
   });
 
   it.each([
     ["indisponibilidade do serviço", () => rejeicao(503, "SERVICO_NAO_CONFIGURADO")],
-    ["login em andamento", () => rejeicao(409, "LOGIN_EM_ANDAMENTO")],
+    ["resposta autenticada sem vínculo", () => json(200, { autenticado: true })],
     ["falha de rede", () => new TypeError("Failed to fetch")],
-  ])("falha na aquisição por %s impede a consulta e a avaliação até nova tentativa", async (_caso, entrega) => {
-    programar(SESSAO, sessaoAtiva());
-    programar(CSRF, entrega());
+  ])("falha na preparação por %s impede a consulta e a avaliação até nova verificação explícita", async (_caso, entrega) => {
+    programar(SESSAO, entrega());
     render(<AreaProfissional />);
 
-    const alerta = await screen.findByRole("alert");
-    expect(alerta.textContent).toMatch(/preparar a sessão/i);
+    const verificar = await screen.findByRole("button", { name: "Verificar novamente" });
     expect(quantas(ocorrencias(0))).toBe(0);
     expect(screen.queryByRole("list", { name: /^Ocorrências da página/ })).toBeNull();
-    expect((screen.getByRole("button", { name: "Atualizar lista" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Atualizar lista" })).toBeNull();
+    expect(screen.queryByLabelText("Observações")).toBeNull();
 
-    programar(CSRF, csrf());
+    programar(SESSAO, sessaoAtiva());
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
-    await userEvent.click(within(alerta).getByRole("button", { name: "Tentar novamente" }));
+    await userEvent.click(verificar);
     await aguardarListagemPronta();
 
-    expect(quantas(CSRF)).toBe(2);
+    expect(quantas(SESSAO)).toBe(2);
+    expect(quantas(CSRF)).toBe(0);
     const ordem = chamadas.map((chamada) => chamada.chave);
-    expect(ordem.lastIndexOf(CSRF)).toBeLessThan(ordem.indexOf(ocorrencias(0)));
+    expect(ordem.lastIndexOf(SESSAO)).toBeLessThan(ordem.indexOf(ocorrencias(0)));
+    expect(vinculoDe(ocorrencias(0))).toBe(TOKEN_CSRF);
   });
 
-  it("resposta tardia do CSRF da geração anterior não vincula a nova geração", async () => {
-    programar(SESSAO, sessaoAtiva());
-    const tardio = adiar(CSRF);
-    render(<AreaProfissional />);
-    await waitFor(() => expect(quantas(CSRF)).toBe(1));
-    programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrfCom(TOKEN_GERACAO_ATUAL));
+  it("resposta tardia da preparação descartada não vincula a geração vigente, mesmo sem aborto efetivo", async () => {
+    vi.spyOn(AbortController.prototype, "abort").mockImplementation(() => undefined);
+    const tardia = adiar(SESSAO);
+    programar(SESSAO, sessaoAtiva(TOKEN_GERACAO_ATUAL));
+    adiar(ocorrencias(0));
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
-
-    await act(async () => {
-      window.dispatchEvent(new Event("focus"));
-    });
+    render(
+      <StrictMode>
+        <AreaProfissional />
+      </StrictMode>,
+    );
     await aguardarListagemPronta();
-    await resolver(tardio, csrfCom(TOKEN_GERACAO_ANTERIOR));
+    await resolver(tardia, sessaoAtiva(TOKEN_GERACAO_ANTERIOR));
+    adiar(detalhe(ID_A));
     await avaliarComSucesso();
 
     expect(csrfDoPost(ID_A)).toBe(TOKEN_GERACAO_ATUAL);
-    expect(quantas(CSRF)).toBe(2);
+    expect(quantas(CSRF)).toBe(0);
   });
 
-  it("revalidação invalida o vínculo anterior e a nova geração usa o próprio CSRF", async () => {
-    programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrfCom(TOKEN_GERACAO_ANTERIOR));
+  it("revalidação invalida o vínculo anterior e a nova geração usa o próprio vínculo", async () => {
+    programar(SESSAO, sessaoAtiva(TOKEN_GERACAO_ANTERIOR));
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
     render(<AreaProfissional />);
     await aguardarListagemPronta();
-    programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrfCom(TOKEN_GERACAO_ATUAL));
+    programar(SESSAO, sessaoAtiva(TOKEN_GERACAO_ATUAL));
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
 
     await act(async () => {
@@ -1119,21 +1140,21 @@ describe("vínculo do CSRF com a geração autenticada", () => {
     await avaliarComSucesso();
 
     expect(csrfDoPost(ID_A)).toBe(TOKEN_GERACAO_ATUAL);
-    expect(quantas(CSRF)).toBe(2);
+    expect(vinculosDe(ocorrencias(0)).slice(0, 2)).toEqual([TOKEN_GERACAO_ANTERIOR, TOKEN_GERACAO_ATUAL]);
+    expect(quantas(SESSAO)).toBe(2);
+    expect(quantas(CSRF)).toBe(0);
   });
 
   it("logout descarta o vínculo e a sessão seguinte estabelece outro antes de consultar", async () => {
-    programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrfCom(TOKEN_GERACAO_ANTERIOR));
+    programar(SESSAO, sessaoAtiva(TOKEN_GERACAO_ANTERIOR));
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
     render(<AreaProfissional />);
     await aguardarListagemPronta();
-    programar(CSRF, csrfCom(TOKEN_GERACAO_ANTERIOR));
     programar(LOGOUT, new Response(null, { status: 204 }));
+    programar(SESSAO, sessaoAusente());
     await userEvent.click(screen.getByRole("button", { name: "Encerrar sessão" }));
     await screen.findByRole("button", { name: "Acessar o sistema" });
-    programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrfCom(TOKEN_GERACAO_ATUAL));
+    programar(SESSAO, sessaoAtiva(TOKEN_GERACAO_ATUAL));
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
 
     await act(async () => {
@@ -1142,19 +1163,18 @@ describe("vínculo do CSRF com a geração autenticada", () => {
     await aguardarListagemPronta();
     await avaliarComSucesso();
 
+    expect(vinculoDe(LOGOUT)).toBe(TOKEN_GERACAO_ANTERIOR);
     expect(csrfDoPost(ID_A)).toBe(TOKEN_GERACAO_ATUAL);
-    expect(quantas(CSRF)).toBe(3);
+    expect(quantas(CSRF)).toBe(0);
   });
 
   it("uma remontagem legítima estabelece um novo vínculo", async () => {
-    programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrfCom(TOKEN_GERACAO_ANTERIOR));
+    programar(SESSAO, sessaoAtiva(TOKEN_GERACAO_ANTERIOR));
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
     const { unmount } = render(<AreaProfissional />);
     await aguardarListagemPronta();
     unmount();
-    programar(SESSAO, sessaoAtiva());
-    programar(CSRF, csrfCom(TOKEN_GERACAO_ATUAL));
+    programar(SESSAO, sessaoAtiva(TOKEN_GERACAO_ATUAL));
     programar(ocorrencias(0), pagina(0, [ITEM_A, ITEM_B], 2));
 
     render(<AreaProfissional />);
@@ -1162,7 +1182,8 @@ describe("vínculo do CSRF com a geração autenticada", () => {
     await avaliarComSucesso();
 
     expect(csrfDoPost(ID_A)).toBe(TOKEN_GERACAO_ATUAL);
-    expect(quantas(CSRF)).toBe(2);
+    expect(quantas(SESSAO)).toBe(2);
+    expect(quantas(CSRF)).toBe(0);
   });
 });
 

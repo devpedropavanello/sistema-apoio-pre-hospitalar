@@ -10,9 +10,10 @@ import { criarRenovadorTokens } from "../src/lib/autenticacao/renovacao";
 import { criarAvaliacaoOcorrenciaProfissionalHandler } from "../src/lib/ocorrencias/avaliacao-profissional-handler";
 import { criarConsultaOcorrenciasProfissionalHandler } from "../src/lib/ocorrencias/consulta-profissional-handler";
 import { criarDetalheOcorrenciaProfissionalHandler } from "../src/lib/ocorrencias/detalhe-profissional-handler";
-import { NOME_COOKIE_SESSAO, criarAmbiente, type AmbienteAutenticacao } from "./helpers/ambiente-autenticacao";
+import { criarAmbiente, type AmbienteAutenticacao } from "./helpers/ambiente-autenticacao";
 import { nomeDoCartao } from "./helpers/cartao-ocorrencia";
 import { CONFIGURACAO, ORIGEM_PUBLICA } from "./helpers/provedor-oidc-falso";
+import { criarSessaoDeTeste } from "./helpers/sessao-de-teste";
 
 const ORIGEM_API = "https://api-sintetica.exemplo.test";
 const ID = "9c634733-8067-4ad6-9ddc-a792a1b95b0f";
@@ -22,6 +23,7 @@ const CINCO_MINUTOS = 300_000;
 const ROTA_AVALIACAO = `POST /api/profissional/ocorrencias/${ID}/avaliacao`;
 const ROTA_CSRF = "GET /api/profissional/auth/csrf";
 const ROTA_LISTAGEM = "GET /api/profissional/ocorrencias";
+const ROTA_SESSAO = "GET /api/profissional/auth/sessao";
 
 type ChamadaBff = { chave: string; csrf: string | null; status?: number; codigo?: unknown };
 
@@ -86,7 +88,7 @@ async function responderBff(url: URL, init: RequestInit | undefined): Promise<Re
   const metodo = init?.method ?? "GET";
   const headers = new Headers(init?.headers);
   if (cookieAtual !== undefined) {
-    headers.set("cookie", `${NOME_COOKIE_SESSAO}=${cookieAtual}`);
+    headers.set("cookie", cookieAtual);
   }
   if (metodo !== "GET") {
     headers.set("origin", ORIGEM_PUBLICA);
@@ -106,14 +108,18 @@ async function responderBff(url: URL, init: RequestInit | undefined): Promise<Re
   return resposta;
 }
 
-function criarSessao(assunto: string, papeis: string[] = ["REGULADOR"]) {
-  return ambiente.servico.criarSessao({
-    assunto,
-    nivelAutenticacao: 2,
-    accessToken: accessToken(assunto, papeis),
-    accessTokenExpiraEm: ambiente.relogio() + CINCO_MINUTOS,
-    refreshToken: `refresh-sintetico-${assunto}`,
-  });
+function criarSessao(assunto: string, papeis: string[] = ["REGULADOR"], marcador?: string) {
+  return criarSessaoDeTeste(
+    ambiente.servico,
+    {
+      assunto,
+      nivelAutenticacao: 2,
+      accessToken: accessToken(assunto, papeis),
+      accessTokenExpiraEm: ambiente.relogio() + CINCO_MINUTOS,
+      refreshToken: `refresh-sintetico-${assunto}`,
+    },
+    marcador,
+  );
 }
 
 function avisoDetalhe(): HTMLElement {
@@ -220,14 +226,15 @@ afterEach(() => {
 describe("avaliação vinculada à sessão de origem, com os handlers reais do BFF", () => {
   it("observações preparadas sob A não são encaminhadas com a sessão B, mesmo sem eventos de revalidação", async () => {
     const sessaoA = criarSessao("profissional-sintetico-a");
-    const sessaoB = criarSessao("profissional-sintetico-b");
-    cookieAtual = sessaoA.identificador;
+    cookieAtual = sessaoA.cookie;
     render(createElement(AreaProfissional));
     await aguardarListagem();
     await abrirDetalhe();
     await revisar(OBSERVACOES_A);
 
-    cookieAtual = sessaoB.identificador;
+    const sessaoB = criarSessao("profissional-sintetico-b", ["REGULADOR"], sessaoA.marcador);
+    expect(ambiente.servico.obterSessao(sessaoA.identificador)).toBeUndefined();
+    cookieAtual = sessaoB.cookie;
     const inicioDoEnvio = chamadasBff.length;
     await confirmar();
 
@@ -248,13 +255,13 @@ describe("avaliação vinculada à sessão de origem, com os handlers reais do B
 
   it("uma nova confirmação depois da rejeição continua usando o vínculo de A e não obtém o CSRF de B", async () => {
     const sessaoA = criarSessao("profissional-sintetico-a");
-    const sessaoB = criarSessao("profissional-sintetico-b");
-    cookieAtual = sessaoA.identificador;
+    cookieAtual = sessaoA.cookie;
     render(createElement(AreaProfissional));
     await aguardarListagem();
     await abrirDetalhe();
     await revisar(OBSERVACOES_A);
-    cookieAtual = sessaoB.identificador;
+    const sessaoB = criarSessao("profissional-sintetico-b", ["REGULADOR"], sessaoA.marcador);
+    cookieAtual = sessaoB.cookie;
     const inicioDoEnvio = chamadasBff.length;
     await confirmar();
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/validação de segurança/i));
@@ -267,33 +274,45 @@ describe("avaliação vinculada à sessão de origem, com os handlers reais do B
     expect(posteriores.map((chamada) => chamada.chave)).toEqual([ROTA_AVALIACAO, ROTA_AVALIACAO]);
     expect(posteriores.map((chamada) => chamada.csrf)).toEqual([sessaoA.csrfToken, sessaoA.csrfToken]);
     expect(posteriores.map((chamada) => chamada.status)).toEqual([403, 403]);
+    expect(chamadasBff.filter((chamada) => chamada.chave === ROTA_CSRF)).toHaveLength(0);
     expect(postsNaApi()).toEqual([]);
     expect(document.body.textContent).not.toMatch(/Avaliação registrada/);
   });
 
-  it("troca para B depois do vínculo e antes de abrir o detalhe também é rejeitada sem alcançar a API", async () => {
+  it("troca para B depois do vínculo e antes de abrir o detalhe: a leitura com o vínculo de A é rejeitada antes da API e a interface prepara a geração de B", async () => {
     const sessaoA = criarSessao("profissional-sintetico-a");
-    const sessaoB = criarSessao("profissional-sintetico-b");
-    cookieAtual = sessaoA.identificador;
+    cookieAtual = sessaoA.cookie;
     render(createElement(AreaProfissional));
     await aguardarListagem();
+    const apiAntes = chamadasApi.length;
 
-    cookieAtual = sessaoB.identificador;
-    await abrirDetalhe();
-    await revisar(OBSERVACOES_A);
-    await confirmar();
+    const sessaoB = criarSessao("profissional-sintetico-b", ["REGULADOR"], sessaoA.marcador);
+    cookieAtual = sessaoB.cookie;
+    const inicio = chamadasBff.length;
+    await userEvent.click(screen.getByRole("button", { name: nomeDoCartao(ID) }));
 
-    await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/validação de segurança/i));
+    await waitFor(() =>
+      expect(chamadasBff.slice(inicio).some((chamada) => chamada.chave === ROTA_LISTAGEM && chamada.csrf === sessaoB.csrfToken)).toBe(true),
+    );
+    await aguardarListagem();
     await aguardarOciosidade();
-    expect(chamadasBff.filter((chamada) => chamada.chave === ROTA_CSRF)).toHaveLength(1);
-    expect(chamadasBff.find((chamada) => chamada.chave === ROTA_AVALIACAO)?.csrf).toBe(sessaoA.csrfToken);
+    const posteriores = chamadasBff.slice(inicio);
+    const detalhe = posteriores.find((chamada) => chamada.chave === `GET /api/profissional/ocorrencias/${ID}`);
+    expect(detalhe?.csrf).toBe(sessaoA.csrfToken);
+    expect(detalhe?.status).toBe(403);
+    expect(detalhe?.codigo).toBe("VINCULO_SESSAO_INVALIDO");
+    expect(chamadasApi.slice(apiAntes).filter((chamada) => chamada.caminho === `/api/v1/ocorrencias/${ID}`)).toEqual([]);
+    expect(chamadasApi.slice(apiAntes).map((chamada) => chamada.autorizacao)).toEqual([
+      `Bearer ${accessToken("profissional-sintetico-b", ["REGULADOR"])}`,
+    ]);
+    expect(chamadasBff.filter((chamada) => chamada.chave === ROTA_CSRF)).toHaveLength(0);
     expect(postsNaApi()).toEqual([]);
-    expect(document.body.textContent).not.toMatch(/Avaliação registrada/);
+    expect(screen.queryByTestId("detalhe-ocorrencia")).toBeNull();
   });
 
-  it("sessão estável: vincula o CSRF antes da listagem, confirma a avaliação com o Bearer da própria sessão e sem nova obtenção", async () => {
+  it("sessão estável: obtém o vínculo de /auth/sessao antes da listagem, confirma a avaliação com o Bearer da própria sessão e sem nova obtenção", async () => {
     const sessaoA = criarSessao("profissional-sintetico-a");
-    cookieAtual = sessaoA.identificador;
+    cookieAtual = sessaoA.cookie;
     render(createElement(AreaProfissional));
     await aguardarListagem();
     await abrirDetalhe();
@@ -302,8 +321,10 @@ describe("avaliação vinculada à sessão de origem, com os handlers reais do B
 
     await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada.*registrada em 14\/11\/2026, 12:00:00 \(Brasília\)/));
     const chaves = chamadasBff.map((chamada) => chamada.chave);
-    expect(chaves.filter((chave) => chave === ROTA_CSRF)).toHaveLength(1);
-    expect(chaves.indexOf(ROTA_CSRF)).toBeLessThan(chaves.indexOf(ROTA_LISTAGEM));
+    expect(chaves.filter((chave) => chave === ROTA_CSRF)).toHaveLength(0);
+    expect(chaves.filter((chave) => chave === ROTA_SESSAO)).toHaveLength(1);
+    expect(chaves.indexOf(ROTA_SESSAO)).toBeLessThan(chaves.indexOf(ROTA_LISTAGEM));
+    expect(chamadasBff.find((chamada) => chamada.chave === ROTA_LISTAGEM)?.csrf).toBe(sessaoA.csrfToken);
     expect(chamadasBff.find((chamada) => chamada.chave === ROTA_AVALIACAO)?.csrf).toBe(sessaoA.csrfToken);
     expect(postsNaApi()).toEqual([
       {
@@ -322,7 +343,7 @@ describe("avaliação vinculada à sessão de origem, com os handlers reais do B
         json(200, { access_token: renovado, token_type: "Bearer", expires_in: 300, refresh_token: "refresh-rotacionado" }),
     });
     const sessaoA = criarSessao("profissional-sintetico-a");
-    cookieAtual = sessaoA.identificador;
+    cookieAtual = sessaoA.cookie;
     render(createElement(AreaProfissional));
     await aguardarListagem();
 
@@ -340,7 +361,7 @@ describe("avaliação vinculada à sessão de origem, com os handlers reais do B
 
   it("perfil CENTRAL não recebe a capacidade de avaliar", async () => {
     const central = criarSessao("profissional-sintetico-central", ["CENTRAL"]);
-    cookieAtual = central.identificador;
+    cookieAtual = central.cookie;
     render(createElement(AreaProfissional));
     await aguardarListagem();
     await abrirDetalhe();

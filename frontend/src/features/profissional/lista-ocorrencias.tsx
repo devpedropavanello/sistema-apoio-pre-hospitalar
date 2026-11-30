@@ -4,13 +4,7 @@ import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type React
 
 import type { PaginaOcorrenciasProfissional } from "../../lib/ocorrencias/tipos";
 import estilos from "./area-profissional.module.css";
-import {
-  PAGINA_MAXIMA,
-  consultarOcorrencias,
-  consultarSessao,
-  obterCsrf,
-  type MotivoFalhaConsulta,
-} from "./cliente-bff";
+import { PAGINA_MAXIMA, consultarOcorrencias, consultarSessao, type MotivoFalhaConsulta } from "./cliente-bff";
 import { DetalheOcorrencia, type EstadoEnvio } from "./detalhe-ocorrencia";
 import { useFocoAoRecolher } from "./foco-ao-recolher";
 import { formatarInstanteBrasilia } from "./formatar-instante";
@@ -97,8 +91,6 @@ function PictogramaLista({ nome, className }: { readonly nome: Pictograma; reado
 
 type ControleConsulta = { requisicao: number; controlador: AbortController | null };
 
-type VinculoSessao = { tipo: "pendente" } | { tipo: "estabelecido"; csrfToken: string } | { tipo: "falha" };
-
 function sobreporAvaliadas(pagina: PaginaOcorrenciasProfissional, avaliadas: ReadonlySet<string>): PaginaOcorrenciasProfissional {
   if (avaliadas.size === 0) {
     return pagina;
@@ -114,21 +106,23 @@ function sobreporAvaliadas(pagina: PaginaOcorrenciasProfissional, avaliadas: Rea
 type Desfecho =
   | { tipo: "pagina"; pagina: PaginaOcorrenciasProfissional }
   | { tipo: "sessao-ausente" }
+  | { tipo: "vinculo-invalido" }
   | { tipo: "erro"; erro: ErroLista };
 
-async function obterDesfecho(numero: number, sinal: AbortSignal): Promise<Desfecho> {
-  const resultado = await consultarOcorrencias(numero, sinal);
+async function obterDesfecho(numero: number, vinculo: string, sinal: AbortSignal): Promise<Desfecho> {
+  const resultado = await consultarOcorrencias(numero, vinculo, sinal);
   switch (resultado.tipo) {
     case "pagina":
     case "sessao-ausente":
+    case "vinculo-invalido":
       return resultado;
     case "provedor-indisponivel": {
       if (sinal.aborted) {
         return { tipo: "erro", erro: "interrompida" };
       }
-      const sessao = await consultarSessao(sinal);
-      if (sessao.tipo === "ausente") {
-        return { tipo: "sessao-ausente" };
+      const sessao = await consultarSessao(sinal, vinculo);
+      if (sessao.tipo === "ausente" || sessao.tipo === "vinculo-invalido") {
+        return { tipo: sessao.tipo === "ausente" ? "sessao-ausente" : "vinculo-invalido" };
       }
       return { tipo: "erro", erro: sessao.tipo === "autenticada" ? "provedor-sessao-ativa" : "provedor-sessao-indeterminada" };
     }
@@ -141,11 +135,13 @@ async function obterDesfecho(numero: number, sinal: AbortSignal): Promise<Desfec
 
 type Props = {
   geracao: number;
+  csrfToken: string;
   aoSessaoAusente: (geracao: number) => void;
+  aoVinculoInvalido: (geracao: number) => void;
   aoEstadoDoEnvio: (geracao: number, estado: EstadoEnvio) => void;
 };
 
-export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: Props) {
+export function ListaOcorrencias({ geracao, csrfToken, aoSessaoAusente, aoVinculoInvalido, aoEstadoDoEnvio }: Props) {
   const idTitulo = useId();
   const [paginaSolicitada, setPaginaSolicitada] = useState(0);
   const [carregando, setCarregando] = useState(true);
@@ -153,7 +149,6 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
   const [erro, setErro] = useState<ErroLista | null>(null);
   const [selecionadaId, setSelecionadaId] = useState<string | null>(null);
   const [enviandoAvaliacao, setEnviandoAvaliacao] = useState(false);
-  const [vinculo, setVinculo] = useState<VinculoSessao>({ tipo: "pendente" });
   const [armazem] = useState(criarArmazemObservacoes);
   const observacoes = useObservacoes(armazem);
   const controle = useRef<ControleConsulta>({ requisicao: 0, controlador: null });
@@ -168,6 +163,10 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
   function aplicarDesfecho(desfecho: Desfecho): void {
     if (desfecho.tipo === "sessao-ausente") {
       aoSessaoAusente(geracao);
+      return;
+    }
+    if (desfecho.tipo === "vinculo-invalido") {
+      aoVinculoInvalido(geracao);
       return;
     }
     if (desfecho.tipo === "pagina") {
@@ -192,51 +191,22 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
     return { controlador, vigente: () => atual.requisicao === requisicao && !controlador.signal.aborted };
   }
 
-  async function executarConsulta(numero: number): Promise<void> {
+  function executarConsulta(numero: number): Promise<void> {
     const atual = controle.current;
     const { controlador, vigente } = iniciarRequisicao();
-
-    let desfecho: Desfecho;
-    try {
-      desfecho = await obterDesfecho(numero, controlador.signal);
-    } catch {
-      desfecho = { tipo: "erro", erro: "interna" };
-    }
-    if (!vigente()) {
-      return;
-    }
-    atual.controlador = null;
-    aplicarDesfecho(desfecho);
-  }
-
-  function vincularEConsultar(): Promise<void> {
-    const { controlador, vigente } = iniciarRequisicao();
-    return obterCsrf(controlador.signal).then((csrf) => {
-      if (!vigente()) {
-        return;
-      }
-      controle.current.controlador = null;
-      if (csrf.tipo !== "obtido") {
-        setVinculo({ tipo: "falha" });
-        setCarregando(false);
-        return;
-      }
-      setVinculo({ tipo: "estabelecido", csrfToken: csrf.token });
-      return executarConsulta(0);
-    });
-  }
-
-  function tentarVincularNovamente(): void {
-    if (carregando || vinculo.tipo !== "falha") {
-      return;
-    }
-    setVinculo({ tipo: "pendente" });
-    setCarregando(true);
-    void vincularEConsultar();
+    return obterDesfecho(numero, csrfToken, controlador.signal)
+      .catch((): Desfecho => ({ tipo: "erro", erro: "interna" }))
+      .then((desfecho) => {
+        if (!vigente()) {
+          return;
+        }
+        atual.controlador = null;
+        aplicarDesfecho(desfecho);
+      });
   }
 
   function irPara(numero: number): void {
-    if (carregando || vinculo.tipo !== "estabelecido") {
+    if (carregando) {
       return;
     }
     paginaAtual.current = numero;
@@ -268,13 +238,13 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
     setSelecionadaId(null);
   }
 
-  const vincularNaEntrada = useEffectEvent(() => {
-    void vincularEConsultar();
+  const consultarNaEntrada = useEffectEvent(() => {
+    void executarConsulta(0);
   });
 
   useEffect(() => {
     const atual = controle.current;
-    vincularNaEntrada();
+    consultarNaEntrada();
     return () => {
       atual.requisicao += 1;
       atual.controlador?.abort();
@@ -314,7 +284,7 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
         type="button"
         className={`${estilos.botaoSecundario} ${estilos.atualizarLista}`}
         onClick={() => irPara(paginaSolicitada)}
-        disabled={carregando || vinculo.tipo !== "estabelecido"}
+        disabled={carregando}
       >
         <PictogramaLista nome="atualizar" />
         Atualizar lista
@@ -333,9 +303,7 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
           </h2>
 
           <div role="status" aria-live="polite" aria-atomic="true" className={estilos.resumo}>
-            {vinculo.tipo === "pendente" ? (
-              <p className={estilos.carregando}>Preparando a sessão para consultar as ocorrências…</p>
-            ) : carregando ? (
+            {carregando ? (
               <p className={estilos.carregando}>Carregando ocorrências…</p>
             ) : pagina !== null ? (
               <p className={estilos.somenteLeitor}>
@@ -343,23 +311,6 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
               </p>
             ) : null}
           </div>
-
-          {vinculo.tipo === "falha" ? (
-            <div role="alert" className={`${estilos.mensagem} ${estilos.erro}`}>
-              <p>
-                <strong>Erro.</strong> Não foi possível preparar a sessão para consultar e avaliar as ocorrências.
-                Nenhuma ocorrência foi consultada; tente novamente.
-              </p>
-              <button
-                type="button"
-                className={estilos.botaoSecundario}
-                onClick={tentarVincularNovamente}
-                disabled={carregando}
-              >
-                Tentar novamente
-              </button>
-            </div>
-          ) : null}
 
           {erro !== null ? (
             <div role="alert" className={`${estilos.mensagem} ${estilos.erro}`}>
@@ -464,14 +415,15 @@ export function ListaOcorrencias({ geracao, aoSessaoAusente, aoEstadoDoEnvio }: 
             </div>
           </nav>
         </section>
-        {selecionadaId !== null && vinculo.tipo === "estabelecido" ? (
+        {selecionadaId !== null ? (
           <DetalheOcorrencia
             key={selecionadaId}
             id={selecionadaId}
             tituloRef={tituloDetalheRef}
             geracao={geracao}
-            csrfToken={vinculo.csrfToken}
+            csrfToken={csrfToken}
             aoSessaoAusente={aoSessaoAusente}
+            aoVinculoInvalido={aoVinculoInvalido}
             armazem={armazem}
             avaliadaObservada={observacoes.avaliadas.has(selecionadaId)}
             acessoNegado={observacoes.acessoNegado.has(selecionadaId)}

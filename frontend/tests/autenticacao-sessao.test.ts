@@ -10,6 +10,7 @@ import {
   obterServicoSessoes,
   prazoInformado,
 } from "../src/lib/autenticacao/sessao";
+import { criarSessaoDeTeste, iniciarTransacaoDeTeste, marcadorDeTeste } from "./helpers/sessao-de-teste";
 
 const MINUTO = 60_000;
 const ORIGEM = "https://painel.exemplo.test";
@@ -54,17 +55,22 @@ describe("sessões profissionais", () => {
   it("cria sessão com identificador opaco e token CSRF vinculado, sem expor credenciais no identificador", () => {
     const { servico } = servicoComRelogio();
 
-    const { identificador, csrfToken } = servico.criarSessao(DADOS_SESSAO);
+    const { identificador, csrfToken } = criarSessaoDeTeste(servico, DADOS_SESSAO);
 
     expect(identificador).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(csrfToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(identificador).not.toBe(csrfToken);
-    expect(servico.obterSessao(identificador)).toEqual({ ...DADOS_SESSAO, csrfToken });
+    expect(servico.obterSessao(identificador)).toEqual({
+      ...DADOS_SESSAO,
+      csrfToken,
+      perfil: expect.any(String),
+      geracao: expect.any(Number),
+    });
   });
 
   it("não localiza sessões desconhecidas ou malformadas", () => {
     const { servico } = servicoComRelogio();
-    servico.criarSessao(DADOS_SESSAO);
+    criarSessaoDeTeste(servico, DADOS_SESSAO);
 
     expect(servico.obterSessao("desconhecida")).toBeUndefined();
     expect(servico.obterSessao("A".repeat(43))).toBeUndefined();
@@ -72,7 +78,7 @@ describe("sessões profissionais", () => {
 
   it("expira após 15 minutos de inatividade e renova a cada acesso", () => {
     const { servico, avancar } = servicoComRelogio();
-    const { identificador } = servico.criarSessao(DADOS_SESSAO);
+    const { identificador } = criarSessaoDeTeste(servico, DADOS_SESSAO);
 
     avancar(14 * MINUTO);
     expect(servico.obterSessao(identificador)).toBeDefined();
@@ -85,7 +91,7 @@ describe("sessões profissionais", () => {
 
   it("expira em 60 minutos mesmo com atividade contínua", () => {
     const { servico, avancar } = servicoComRelogio();
-    const { identificador } = servico.criarSessao(DADOS_SESSAO);
+    const { identificador } = criarSessaoDeTeste(servico, DADOS_SESSAO);
 
     for (let i = 0; i < 5; i++) {
       avancar(10 * MINUTO);
@@ -98,12 +104,12 @@ describe("sessões profissionais", () => {
 
   it("invalida explicitamente e nunca restaura a sessão invalidada", () => {
     const { servico } = servicoComRelogio();
-    const { identificador } = servico.criarSessao(DADOS_SESSAO);
+    const { identificador } = criarSessaoDeTeste(servico, DADOS_SESSAO);
 
     expect(servico.invalidarSessao(identificador)).toBe(true);
     expect(servico.obterSessao(identificador)).toBeUndefined();
 
-    servico.criarSessao(DADOS_SESSAO);
+    criarSessaoDeTeste(servico, DADOS_SESSAO);
     expect(servico.obterSessao(identificador)).toBeUndefined();
     expect(servico.invalidarSessao(identificador)).toBe(false);
   });
@@ -111,26 +117,26 @@ describe("sessões profissionais", () => {
   it("limita o número de sessões simultâneas a 100", () => {
     const { servico } = servicoComRelogio();
     for (let i = 0; i < 100; i++) {
-      servico.criarSessao(DADOS_SESSAO);
+      criarSessaoDeTeste(servico, DADOS_SESSAO);
     }
 
-    expect(() => servico.criarSessao(DADOS_SESSAO)).toThrow(CapacidadeEsgotadaError);
+    expect(() => criarSessaoDeTeste(servico, DADOS_SESSAO)).toThrow(CapacidadeEsgotadaError);
   });
 
   it("libera capacidade quando sessões expiram", () => {
     const { servico, avancar } = servicoComRelogio();
     for (let i = 0; i < 100; i++) {
-      servico.criarSessao(DADOS_SESSAO);
+      criarSessaoDeTeste(servico, DADOS_SESSAO);
     }
 
     avancar(15 * MINUTO);
 
-    expect(() => servico.criarSessao(DADOS_SESSAO)).not.toThrow();
+    expect(() => criarSessaoDeTeste(servico, DADOS_SESSAO)).not.toThrow();
   });
 
   it("devolve registros imutáveis para impedir alteração acidental do armazenamento", () => {
     const { servico } = servicoComRelogio();
-    const { identificador } = servico.criarSessao(DADOS_SESSAO);
+    const { identificador } = criarSessaoDeTeste(servico, DADOS_SESSAO);
     const sessao = servico.obterSessao(identificador);
 
     expect(() => {
@@ -150,7 +156,7 @@ describe("atualização de credenciais da sessão", () => {
 
   it("substitui o conjunto de credenciais preservando identidade, nível e CSRF", () => {
     const { servico } = servicoComRelogio();
-    const { identificador, csrfToken } = servico.criarSessao({ ...DADOS_SESSAO, accessTokenExpiraEm: 5_100_000 });
+    const { identificador, csrfToken } = criarSessaoDeTeste(servico, { ...DADOS_SESSAO, accessTokenExpiraEm: 5_100_000 });
     const atual = servico.obterSessao(identificador);
     if (atual === undefined) throw new Error("sessão ausente");
 
@@ -161,6 +167,8 @@ describe("atualização de credenciais da sessão", () => {
       nivelAutenticacao: 2,
       idToken: DADOS_SESSAO.idToken,
       csrfToken,
+      perfil: atual?.perfil,
+      geracao: atual?.geracao,
       ...NOVAS,
     });
     expect(servico.obterSessao(identificador)).toBe(atualizada);
@@ -169,7 +177,7 @@ describe("atualização de credenciais da sessão", () => {
 
   it("remove metadados temporais não informados em vez de herdar valores antigos", () => {
     const { servico } = servicoComRelogio();
-    const { identificador } = servico.criarSessao({
+    const { identificador } = criarSessaoDeTeste(servico, {
       ...DADOS_SESSAO,
       accessTokenExpiraEm: 5_100_000,
       refreshTokenExpiraEm: 5_200_000,
@@ -186,7 +194,7 @@ describe("atualização de credenciais da sessão", () => {
 
   it("recusa atualização baseada em versão desatualizada da sessão", () => {
     const { servico } = servicoComRelogio();
-    const { identificador } = servico.criarSessao(DADOS_SESSAO);
+    const { identificador } = criarSessaoDeTeste(servico, DADOS_SESSAO);
     const antiga = servico.obterSessao(identificador);
     if (antiga === undefined) throw new Error("sessão ausente");
     const vigente = servico.atualizarCredenciais(identificador, antiga, NOVAS);
@@ -197,8 +205,8 @@ describe("atualização de credenciais da sessão", () => {
 
   it("não restaura sessão invalidada nem prolonga a inatividade", () => {
     const { servico, avancar } = servicoComRelogio();
-    const primeira = servico.criarSessao(DADOS_SESSAO);
-    const segunda = servico.criarSessao(DADOS_SESSAO);
+    const primeira = criarSessaoDeTeste(servico, DADOS_SESSAO);
+    const segunda = criarSessaoDeTeste(servico, DADOS_SESSAO);
     const sessaoPrimeira = servico.obterSessao(primeira.identificador);
     const sessaoSegunda = servico.obterSessao(segunda.identificador);
     if (sessaoPrimeira === undefined || sessaoSegunda === undefined) throw new Error("sessão ausente");
@@ -215,7 +223,7 @@ describe("atualização de credenciais da sessão", () => {
 
   it("informa a vigência da versão sem renovar a janela de inatividade", () => {
     const { servico, avancar } = servicoComRelogio();
-    const { identificador } = servico.criarSessao(DADOS_SESSAO);
+    const { identificador } = criarSessaoDeTeste(servico, DADOS_SESSAO);
     const sessao = servico.obterSessao(identificador);
     if (sessao === undefined) throw new Error("sessão ausente");
 
@@ -229,48 +237,51 @@ describe("atualização de credenciais da sessão", () => {
 describe("transações de autorização", () => {
   it("consome a transação uma única vez devolvendo os dados e o token CSRF vinculado", () => {
     const { servico } = servicoComRelogio();
-    const { identificador, csrfToken } = servico.iniciarTransacao(DADOS_TRANSACAO);
+    const { identificador, marcador } = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
 
-    expect(servico.reivindicarTransacao(identificador)).toEqual({ ...DADOS_TRANSACAO, csrfToken });
-    expect(servico.reivindicarTransacao(identificador)).toBeUndefined();
+    expect(servico.reivindicarTransacao(identificador, marcador)).toEqual({
+      ...DADOS_TRANSACAO,
+      csrfToken: expect.any(String),
+      perfil: expect.any(String),
+      geracao: expect.any(Number),
+    });
+    expect(servico.reivindicarTransacao(identificador, marcador)).toBeUndefined();
   });
 
   it("expira após 5 minutos", () => {
     const { servico, avancar } = servicoComRelogio();
-    const { identificador } = servico.iniciarTransacao(DADOS_TRANSACAO);
+    const { identificador, marcador } = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
 
     avancar(5 * MINUTO);
 
-    expect(servico.reivindicarTransacao(identificador)).toBeUndefined();
+    expect(servico.reivindicarTransacao(identificador, marcador)).toBeUndefined();
   });
 
   it("entrega a transação a apenas um dos consumidores concorrentes", async () => {
     const { servico } = servicoComRelogio();
-    const { identificador } = servico.iniciarTransacao(DADOS_TRANSACAO);
+    const { identificador, marcador } = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
 
     const resultados = await Promise.all(
-      Array.from({ length: 20 }, () => Promise.resolve().then(() => servico.reivindicarTransacao(identificador))),
+      Array.from({ length: 20 }, () => Promise.resolve().then(() => servico.reivindicarTransacao(identificador, marcador))),
     );
 
     expect(resultados.filter((resultado) => resultado !== undefined)).toHaveLength(1);
   });
 
-  it("limita as transações pendentes a 100 sem interferir nas sessões", () => {
+  it("limita as transações pendentes a 100 por meio dos perfis, sem impedir a conclusão em perfil existente", () => {
     const { servico } = servicoComRelogio();
-    for (let i = 0; i < 100; i++) {
-      servico.iniciarTransacao(DADOS_TRANSACAO);
-    }
+    const marcadores = Array.from({ length: 100 }, () => iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO).marcador);
 
-    expect(() => servico.iniciarTransacao(DADOS_TRANSACAO)).toThrow(CapacidadeEsgotadaError);
-    expect(() => servico.criarSessao(DADOS_SESSAO)).not.toThrow();
+    expect(() => iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO)).toThrow(CapacidadeEsgotadaError);
+    expect(() => criarSessaoDeTeste(servico, DADOS_SESSAO, marcadores[0])).not.toThrow();
   });
 
   it("não aceita um identificador de sessão como identificador de transação e vice-versa", () => {
     const { servico } = servicoComRelogio();
-    const sessao = servico.criarSessao(DADOS_SESSAO);
-    const transacao = servico.iniciarTransacao(DADOS_TRANSACAO);
+    const sessao = criarSessaoDeTeste(servico, DADOS_SESSAO);
+    const transacao = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
 
-    expect(servico.reivindicarTransacao(sessao.identificador)).toBeUndefined();
+    expect(servico.reivindicarTransacao(sessao.identificador, sessao.marcador)).toBeUndefined();
     expect(servico.obterSessao(transacao.identificador)).toBeUndefined();
   });
 });
@@ -278,8 +289,8 @@ describe("transações de autorização", () => {
 describe("vinculação do CSRF ao contexto", () => {
   it("aceita o token da própria sessão e rejeita o token de outra sessão", () => {
     const { servico } = servicoComRelogio();
-    const a = servico.criarSessao(DADOS_SESSAO);
-    const b = servico.criarSessao(DADOS_SESSAO);
+    const a = criarSessaoDeTeste(servico, DADOS_SESSAO);
+    const b = criarSessaoDeTeste(servico, DADOS_SESSAO);
     const sessaoA = servico.obterSessao(a.identificador);
 
     expect(
@@ -300,7 +311,7 @@ describe("vinculação do CSRF ao contexto", () => {
 
   it("não permite reutilizar o token CSRF de uma sessão invalidada", () => {
     const { servico } = servicoComRelogio();
-    const { identificador, csrfToken } = servico.criarSessao(DADOS_SESSAO);
+    const { identificador, csrfToken } = criarSessaoDeTeste(servico, DADOS_SESSAO);
     servico.invalidarSessao(identificador);
 
     expect(
@@ -316,8 +327,8 @@ describe("vinculação do CSRF ao contexto", () => {
 describe("ausência de vazamento", () => {
   it("não expõe tokens, segredos ou identificadores ao serializar ou inspecionar o serviço", () => {
     const { servico } = servicoComRelogio();
-    const sessao = servico.criarSessao(DADOS_SESSAO);
-    const transacao = servico.iniciarTransacao(DADOS_TRANSACAO);
+    const sessao = criarSessaoDeTeste(servico, DADOS_SESSAO);
+    const transacao = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO);
     const sensiveis = [
       DADOS_SESSAO.accessToken,
       DADOS_SESSAO.refreshToken,
@@ -326,7 +337,8 @@ describe("ausência de vazamento", () => {
       sessao.identificador,
       sessao.csrfToken,
       transacao.identificador,
-      transacao.csrfToken,
+      sessao.marcador,
+      transacao.marcador,
     ];
 
     for (const texto of [JSON.stringify(servico), inspect(servico, { depth: 10, showHidden: true })]) {
@@ -339,12 +351,12 @@ describe("ausência de vazamento", () => {
   it("não inclui credenciais nem identificadores na mensagem do erro de capacidade", () => {
     const { servico } = servicoComRelogio();
     for (let i = 0; i < 100; i++) {
-      servico.criarSessao(DADOS_SESSAO);
+      criarSessaoDeTeste(servico, DADOS_SESSAO);
     }
 
     let erro: Error | undefined;
     try {
-      servico.criarSessao(DADOS_SESSAO);
+      criarSessaoDeTeste(servico, DADOS_SESSAO);
     } catch (falha) {
       erro = falha as Error;
     }
@@ -360,10 +372,11 @@ describe("ausência de vazamento", () => {
     );
     const { servico } = servicoComRelogio();
 
-    const sessao = servico.criarSessao(DADOS_SESSAO);
+    const sessao = criarSessaoDeTeste(servico, DADOS_SESSAO);
     servico.obterSessao(sessao.identificador);
     servico.invalidarSessao(sessao.identificador);
-    servico.reivindicarTransacao(servico.iniciarTransacao(DADOS_TRANSACAO).identificador);
+    const transacao = iniciarTransacaoDeTeste(servico, DADOS_TRANSACAO, marcadorDeTeste());
+    servico.reivindicarTransacao(transacao.identificador, transacao.marcador);
 
     for (const espiao of espioes) {
       expect(espiao).not.toHaveBeenCalled();
@@ -379,7 +392,7 @@ describe("instância compartilhada", () => {
 
   it("preserva a instância mesmo quando o módulo é carregado novamente", async () => {
     const primeira = obterServicoSessoes();
-    const { identificador } = primeira.criarSessao(DADOS_SESSAO);
+    const { identificador } = criarSessaoDeTeste(primeira, DADOS_SESSAO);
 
     vi.resetModules();
     const recarregado = await import("../src/lib/autenticacao/sessao");

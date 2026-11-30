@@ -18,6 +18,7 @@ import {
   gerarParRs256,
   type OpcoesProvedorFalso,
 } from "./helpers/provedor-oidc-falso";
+import { criarSessaoDeTeste } from "./helpers/sessao-de-teste";
 
 const INICIO = 10_000_000;
 const CINCO_MINUTOS = 300_000;
@@ -80,7 +81,7 @@ function cenario(
   });
 
   function criarSessao(dados: Partial<DadosSessaoProfissional> = {}): string {
-    return servico.criarSessao({
+    return criarSessaoDeTeste(servico, {
       assunto: "profissional-ficticio",
       nivelAutenticacao: 2,
       accessToken: "access-token-atual-confidencial",
@@ -209,6 +210,8 @@ describe("rotação e atualização atômica das credenciais", () => {
       accessTokenExpiraEm: agora + CINCO_MINUTOS,
       refreshToken: "refresh-token-rotacionado-confidencial",
       refreshTokenExpiraEm: agora + 1_800_000,
+      perfil: expect.any(String),
+      geracao: expect.any(Number),
     });
   });
 
@@ -829,7 +832,7 @@ describe("concorrência e single-flight", () => {
     pendente.resolver(tokensRenovados());
 
     expect(await resultado).toEqual({ situacao: "SESSAO_ENCERRADA" });
-    expect(atualizar.mock.results.at(-1)?.value).toBeUndefined();
+    expect(atualizar).toHaveBeenCalledTimes(1);
     expect(ambiente.servico.obterSessao(identificador)).toBeUndefined();
     expect(ambiente.provedor.requisicoesToken).toHaveLength(1);
   });
