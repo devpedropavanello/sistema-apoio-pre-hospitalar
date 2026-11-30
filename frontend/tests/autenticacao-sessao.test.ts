@@ -27,6 +27,7 @@ const DADOS_TRANSACAO = {
   state: "state-ficticio",
   nonce: "nonce-ficticio",
   codeVerifier: "code-verifier-ficticio-confidencial",
+  iniciadaEm: 0,
 };
 
 function servicoComRelogio() {

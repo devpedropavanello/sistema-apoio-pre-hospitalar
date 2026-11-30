@@ -14,7 +14,7 @@ import {
 import { gerarParRs256, type OpcoesProvedorFalso } from "./helpers/provedor-oidc-falso";
 
 const MINUTO = 60_000;
-const DADOS_TRANSACAO = { state: "state-ficticio", nonce: "nonce-ficticio", codeVerifier: "verificador-ficticio" };
+const DADOS_TRANSACAO = { state: "state-ficticio", nonce: "nonce-ficticio", codeVerifier: "verificador-ficticio", iniciadaEm: 0 };
 
 type Barreira = { promessa: Promise<void>; liberar: () => void; alcancada: Promise<void> };
 

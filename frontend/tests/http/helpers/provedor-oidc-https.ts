@@ -17,7 +17,10 @@ const CAMINHO_REALM = "/realms/pre-hospitalar-teste";
 const VALIDADE_ACCESS_TOKEN_SEGUNDOS = 20;
 const VALIDADE_REFRESH_TOKEN_SEGUNDOS = 1800;
 
-type AutorizacaoPendente = { nonce: string; desafio: string; redirectUri: string };
+const PREFIXO_REQUEST_URI = "urn:ietf:params:oauth:request_uri:";
+const VALIDADE_REQUEST_URI_SEGUNDOS = 60;
+
+type AutorizacaoPendente = { nonce: string; desafio: string; redirectUri: string; authTime: number };
 
 type Retencao = { promessa: Promise<void>; liberar: () => void };
 
@@ -30,7 +33,10 @@ export type ProvedorOidcHttps = {
   refreshTokensEmitidos: string[];
   renovacoesRecebidas: string[];
   reutilizacoesRejeitadas: string[];
+  solicitacoesPar: URLSearchParams[];
+  parametrosAutorizacao: (autorizacao: URL) => URLSearchParams;
   emitirCodigo: (autorizacao: URL) => string;
+  falharPar: (status: number | undefined) => void;
   reterRenovacoes: () => { liberar: () => void };
   reterConcessoesPorCodigo: () => { alcancada: Promise<void>; liberar: () => void };
   definirPapeisAccessToken: (papeis: readonly string[] | undefined) => void;
@@ -106,6 +112,9 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
   const arquivos = gerarCertificado(diretorio);
   const chaves = gerarParRs256("chave-sintetica-http");
   const autorizacoes = new Map<string, AutorizacaoPendente>();
+  const solicitacoesEnviadas = new Map<string, URLSearchParams>();
+  const solicitacoesPar: URLSearchParams[] = [];
+  let statusFalhaPar: number | undefined;
   const refreshTokensValidos = new Set<string>();
   const accessTokensEmitidos: string[] = [];
   const refreshTokensEmitidos: string[] = [];
@@ -135,6 +144,20 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
     refreshTokensEmitidos.push(refreshToken);
     refreshTokensValidos.add(refreshToken);
     return { access_token: accessToken, refresh_token: refreshToken };
+  }
+
+  function parametrosEnviados(autorizacao: URL): URLSearchParams {
+    const requestUri = autorizacao.searchParams.get("request_uri") ?? "";
+    const parametros = solicitacoesEnviadas.get(requestUri);
+    if (
+      `${autorizacao.origin}${autorizacao.pathname}` !== `${issuer}/protocol/openid-connect/auth` ||
+      autorizacao.searchParams.get("client_id") !== CLIENT_ID ||
+      parametros === undefined ||
+      parametros.get("client_id") !== CLIENT_ID
+    ) {
+      throw new Error("Requisição de autorização sem PAR válido.");
+    }
+    return parametros;
   }
 
   function notificarRenovacoes(): void {
@@ -176,6 +199,7 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
         exp: agora + 300,
         nonce: autorizacao.nonce,
         acr: "2",
+        auth_time: autorizacao.authTime,
       }),
     });
   }
@@ -207,6 +231,7 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
         authorization_endpoint: `${issuer}/protocol/openid-connect/auth`,
         token_endpoint: `${issuer}/protocol/openid-connect/token`,
         jwks_uri: `${issuer}/protocol/openid-connect/certs`,
+        pushed_authorization_request_endpoint: `${issuer}/protocol/openid-connect/ext/par/request`,
         response_types_supported: ["code"],
         code_challenge_methods_supported: ["S256"],
         id_token_signing_alg_values_supported: ["RS256"],
@@ -216,6 +241,22 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
     }
     if (requisicao.method === "GET" && caminho === `${CAMINHO_REALM}/protocol/openid-connect/certs`) {
       responderJson(resposta, 200, { keys: [chaves.jwk] });
+      return;
+    }
+    if (requisicao.method === "POST" && caminho === `${CAMINHO_REALM}/protocol/openid-connect/ext/par/request`) {
+      const parametros = new URLSearchParams(await lerCorpo(requisicao));
+      solicitacoesPar.push(parametros);
+      if (!clienteAutenticado(requisicao.headers.authorization)) {
+        responderJson(resposta, 401, { error: "invalid_client" });
+        return;
+      }
+      if (statusFalhaPar !== undefined) {
+        responderJson(resposta, statusFalhaPar, { error: "server_error" });
+        return;
+      }
+      const requestUri = `${PREFIXO_REQUEST_URI}${aleatorio()}`;
+      solicitacoesEnviadas.set(requestUri, parametros);
+      responderJson(resposta, 201, { request_uri: requestUri, expires_in: VALIDADE_REQUEST_URI_SEGUNDOS });
       return;
     }
     if (requisicao.method === "POST" && caminho === `${CAMINHO_REALM}/protocol/openid-connect/token`) {
@@ -258,14 +299,17 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
     refreshTokensEmitidos,
     renovacoesRecebidas,
     reutilizacoesRejeitadas,
+    solicitacoesPar,
+    parametrosAutorizacao: parametrosEnviados,
     emitirCodigo(autorizacao) {
-      const parametros = autorizacao.searchParams;
+      const parametros = parametrosEnviados(autorizacao);
+      solicitacoesEnviadas.delete(autorizacao.searchParams.get("request_uri") ?? "");
       if (
-        `${autorizacao.origin}${autorizacao.pathname}` !== `${issuer}/protocol/openid-connect/auth` ||
-        parametros.get("client_id") !== CLIENT_ID ||
         parametros.get("response_type") !== "code" ||
         parametros.get("code_challenge_method") !== "S256" ||
-        parametros.get("acr_values") !== "2"
+        parametros.get("acr_values") !== "2" ||
+        parametros.get("prompt") !== "login" ||
+        parametros.get("max_age") !== "0"
       ) {
         throw new Error("Requisição de autorização fora do contrato esperado.");
       }
@@ -274,8 +318,12 @@ export async function iniciarProvedorOidcHttps(): Promise<ProvedorOidcHttps> {
         nonce: parametros.get("nonce") ?? "",
         desafio: parametros.get("code_challenge") ?? "",
         redirectUri: parametros.get("redirect_uri") ?? "",
+        authTime: Math.floor(Date.now() / 1000),
       });
       return codigo;
+    },
+    falharPar(status) {
+      statusFalhaPar = status;
     },
     reterRenovacoes() {
       let liberar!: () => void;

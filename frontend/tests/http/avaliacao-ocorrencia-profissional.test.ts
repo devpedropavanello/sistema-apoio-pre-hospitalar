@@ -82,8 +82,9 @@ async function autenticar(base: string, oidc: ProvedorOidcHttps): Promise<Sessao
   });
   expect(login.status).toBe(303);
   const autorizacao = new URL(login.headers.get("location") ?? "about:blank");
+  const state = oidc.parametrosAutorizacao(autorizacao).get("state") ?? "";
   const codigo = oidc.emitirCodigo(autorizacao);
-  const parametros = new URLSearchParams({ code: codigo, state: autorizacao.searchParams.get("state") ?? "" });
+  const parametros = new URLSearchParams({ code: codigo, state });
 
   const callback = await fetch(`${base}/api/profissional/auth/callback?${parametros.toString()}`, {
     redirect: "manual",

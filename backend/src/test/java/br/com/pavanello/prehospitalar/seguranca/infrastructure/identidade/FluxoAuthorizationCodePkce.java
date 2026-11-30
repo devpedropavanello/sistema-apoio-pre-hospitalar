@@ -46,12 +46,18 @@ public final class FluxoAuthorizationCodePkce {
     private static final Pattern VALOR_DO_CAMPO = Pattern.compile("value=\"([^\"]*)\"");
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
     private static final int LIMITE_DE_REDIRECIONAMENTOS_INTERNOS = 3;
+    private static final String PREFIXO_DO_REQUEST_URI = "urn:ietf:params:oauth:request_uri:";
+
+    public static final String CLIENT_PROFISSIONAL = "pre-hospitalar-bff";
+    public static final String CAMINHO_DO_ENDPOINT_PAR =
+            "/realms/" + IdentidadeDescartavel.REALM + "/protocol/openid-connect/ext/par/request";
 
     private final IdentidadeDescartavel identidade;
     private final String clientId;
     private final String segredoDoClient;
     private final String redirectUri;
     private final Map<String, String> parametrosAdicionais;
+    private final boolean exigePar;
 
     public FluxoAuthorizationCodePkce(
             IdentidadeDescartavel identidade, String clientId, String segredoDoClient, String redirectUri) {
@@ -66,6 +72,11 @@ public final class FluxoAuthorizationCodePkce {
         this.segredoDoClient = segredoDoClient;
         this.redirectUri = redirectUri;
         this.parametrosAdicionais = parametrosAdicionais;
+        this.exigePar = CLIENT_PROFISSIONAL.equals(clientId);
+    }
+
+    public boolean exigePar() {
+        return exigePar;
     }
 
     public FluxoAuthorizationCodePkce comParametro(String nome, String valor) {
@@ -172,10 +183,41 @@ public final class FluxoAuthorizationCodePkce {
             parametros.put("code_challenge", desafioPkce(verificador));
             parametros.put("code_challenge_method", "S256");
             parametros.putAll(parametrosAdicionais);
+            if (exigePar) {
+                Map<String, String> referencia = new LinkedHashMap<>();
+                referencia.put("client_id", clientId);
+                referencia.put("request_uri", requestUriDoPar(parametros));
+                parametros = referencia;
+            }
             return HttpRequest.newBuilder(URI.create(identidade.urlPublica(
                             "/realms/" + IdentidadeDescartavel.REALM + "/protocol/openid-connect/auth?"
                                     + formulario(parametros))))
                     .timeout(TIMEOUT).GET();
+        }
+
+        private String requestUriDoPar(Map<String, String> parametros) {
+            try {
+                HttpResponse<String> resposta = http.send(HttpRequest.newBuilder(
+                                URI.create(identidade.urlPublica(CAMINHO_DO_ENDPOINT_PAR)))
+                        .timeout(TIMEOUT)
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .header("Authorization", autenticacaoBasica())
+                        .POST(HttpRequest.BodyPublishers.ofString(formulario(parametros))).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                exigirStatus(resposta, 201, "pushed authorization request");
+                String requestUri = JsonPath.read(resposta.body(), "$.request_uri");
+                Number validade = JsonPath.read(resposta.body(), "$.expires_in");
+                if (requestUri == null || !requestUri.startsWith(PREFIXO_DO_REQUEST_URI)
+                        || validade == null || validade.longValue() <= 0) {
+                    throw new IllegalStateException("Resposta do endpoint PAR sem request_uri ou validade útil");
+                }
+                return requestUri;
+            } catch (IOException erro) {
+                throw new IllegalStateException("Falha de comunicação com o Keycloak durante o fluxo de teste", erro);
+            } catch (InterruptedException erro) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Fluxo de teste interrompido", erro);
+            }
         }
 
         private Etapa executar(HttpRequest.Builder requisicao) {
@@ -260,8 +302,6 @@ public final class FluxoAuthorizationCodePkce {
 
     private String trocarCodigoPorToken(HttpClient http, String codigo, String verificador)
             throws IOException, InterruptedException {
-        String basico = Base64.getEncoder().encodeToString(
-                (clientId + ":" + segredoDoClient).getBytes(StandardCharsets.UTF_8));
         Map<String, String> campos = new LinkedHashMap<>();
         campos.put("grant_type", "authorization_code");
         campos.put("code", codigo);
@@ -272,7 +312,7 @@ public final class FluxoAuthorizationCodePkce {
                         "/realms/" + IdentidadeDescartavel.REALM + "/protocol/openid-connect/token")))
                 .timeout(TIMEOUT)
                 .header("Content-Type", "application/x-www-form-urlencoded")
-                .header("Authorization", "Basic " + basico)
+                .header("Authorization", autenticacaoBasica())
                 .POST(HttpRequest.BodyPublishers.ofString(formulario(campos))).build(),
                 HttpResponse.BodyHandlers.ofString());
 
@@ -281,6 +321,11 @@ public final class FluxoAuthorizationCodePkce {
             throw new IllegalStateException("token_type inesperado na resposta do endpoint de token");
         }
         return JsonPath.read(resposta.body(), "$.access_token");
+    }
+
+    private String autenticacaoBasica() {
+        return "Basic " + Base64.getEncoder().encodeToString(
+                (clientId + ":" + segredoDoClient).getBytes(StandardCharsets.UTF_8));
     }
 
     private static Pattern formulario(String id) {

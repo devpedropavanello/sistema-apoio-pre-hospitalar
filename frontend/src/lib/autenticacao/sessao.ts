@@ -31,6 +31,7 @@ export type DadosTransacaoAutorizacao = {
   state: string;
   nonce: string;
   codeVerifier: string;
+  iniciadaEm: number;
 };
 
 export type SessaoProfissional = Readonly<DadosSessaoProfissional & { csrfToken: string }>;

@@ -71,7 +71,7 @@ describe("HEAD nas rotas de autenticação que têm efeitos colaterais", () => {
   it("HEAD /csrf não invalida nem substitui o contexto ou a transação existentes", async () => {
     const servico = await servicoGlobal();
     const contexto = servico.iniciarContexto();
-    const transacao = servico.iniciarTransacao({ state: "s", nonce: "n", codeVerifier: "v" });
+    const transacao = servico.iniciarTransacao({ state: "s", nonce: "n", codeVerifier: "v", iniciadaEm: 0 });
     const rota = await carregar("csrf");
 
     for (const identificador of [contexto.identificador, transacao.identificador]) {
@@ -90,7 +90,7 @@ describe("HEAD nas rotas de autenticação que têm efeitos colaterais", () => {
     const servico = await servicoGlobal();
     const reivindicarTransacao = vi.spyOn(servico, "reivindicarTransacao");
     const criarSessao = vi.spyOn(servico, "criarSessao");
-    const transacao = servico.iniciarTransacao({ state: "state-ficticio", nonce: "n", codeVerifier: "v" });
+    const transacao = servico.iniciarTransacao({ state: "state-ficticio", nonce: "n", codeVerifier: "v", iniciadaEm: 0 });
     reivindicarTransacao.mockClear();
     const rota = await carregar("callback");
 

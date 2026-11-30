@@ -102,7 +102,8 @@ async function iniciarLoginNoNavegador(navegador: Navegador): Promise<{ state: s
   });
   expect(login.status).toBe(303);
   const autorizacao = new URL(login.headers.get("location") ?? "about:blank");
-  return { state: autorizacao.searchParams.get("state") ?? "", codigo: oidc.emitirCodigo(autorizacao) };
+  const state = oidc.parametrosAutorizacao(autorizacao).get("state") ?? "";
+  return { state, codigo: oidc.emitirCodigo(autorizacao) };
 }
 
 function caminhoCallback(state: string, codigo: string): string {
@@ -426,6 +427,36 @@ describe("logout local na composição real do Next.js", () => {
     expect(navegador.cookies.size).toBe(0);
     const nova = await autenticar(navegador);
     expect(nova.sessao).not.toBe(sessao);
+    expect((await navegador.requisitar(CAMINHO_SESSAO)).status).toBe(200);
+  });
+
+  it("PAR indisponível depois do logout local não cria sessão nem recorre ao fluxo comum, e o login se recupera", async () => {
+    const oidc = exigir(provedor);
+    const navegador = new Navegador();
+    const { csrfToken } = await autenticar(navegador);
+    expect((await sair(navegador, csrfToken)).status).toBe(204);
+    expect((await navegador.requisitar(CAMINHO_SESSAO)).status).toBe(401);
+
+    oidc.falharPar(503);
+    try {
+      const contexto = await navegador.requisitar(CAMINHO_CSRF);
+      const { csrfToken: tokenContexto } = (await contexto.json()) as { csrfToken: string };
+      const login = await navegador.requisitar("/api/profissional/auth/login", {
+        method: "POST",
+        headers: { origin: ORIGEM_PUBLICA, "x-csrf-token": tokenContexto },
+      });
+
+      expect(login.status).toBe(503);
+      expect(await login.json()).toMatchObject({ codigo: "PROVEDOR_INDISPONIVEL" });
+      expect(login.headers.get("location")).toBeNull();
+      expect(navegador.cookies.has(COOKIE_SESSAO)).toBe(false);
+      expect((await navegador.requisitar(CAMINHO_SESSAO)).status).toBe(401);
+    } finally {
+      oidc.falharPar(undefined);
+    }
+
+    const recuperada = await autenticar(navegador);
+    expect(recuperada.sessao).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect((await navegador.requisitar(CAMINHO_SESSAO)).status).toBe(200);
   });
 

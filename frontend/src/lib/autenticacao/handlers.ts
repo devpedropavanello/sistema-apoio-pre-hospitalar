@@ -31,6 +31,9 @@ const CAMPO_CSRF = "csrfToken";
 const LIMITE_CORPO_LOGIN_BYTES = 4096;
 const NIVEL_NUMERICO = /^\d{1,9}$/;
 const CAMINHO_AREA_PROFISSIONAL = "/profissional";
+const PROMPT_AUTENTICACAO_RECENTE = "login";
+const MAX_AGE_AUTENTICACAO_RECENTE = "0";
+const TOLERANCIA_FUTURO_AUTH_TIME_SEGUNDOS = 5;
 
 export type DependenciasAutenticacao = {
   obterConfiguracao: () => ConfiguracaoProfissional;
@@ -73,6 +76,18 @@ async function lerTokenCsrf(request: Request): Promise<string | undefined> {
 
 function nivelDeAutenticacao(acr: unknown): number | undefined {
   return typeof acr === "string" && NIVEL_NUMERICO.test(acr) ? Number(acr) : undefined;
+}
+
+function autenticacaoRecente(authTime: unknown, iniciadaEm: number, agora: number): boolean {
+  if (typeof authTime !== "number" || !Number.isFinite(authTime) || authTime < 0) {
+    return false;
+  }
+  const segundoDeInicio = Math.floor(iniciadaEm / 1000);
+  const limiteSuperior = Math.min(
+    Math.floor(agora / 1000) + TOLERANCIA_FUTURO_AUTH_TIME_SEGUNDOS,
+    Math.floor((iniciadaEm + DURACAO_TRANSACAO_MS) / 1000),
+  );
+  return authTime >= segundoDeInicio && authTime <= limiteSuperior;
 }
 
 function classificarFalhaOidc(erro: unknown): CodigoErroAutenticacao {
@@ -190,9 +205,10 @@ export function criarHandlersAutenticacaoProfissional(
     const state = client.randomState();
     const nonce = client.randomNonce();
     const codeVerifier = client.randomPKCECodeVerifier();
+    const iniciadaEm = relogio();
     let destino: URL;
     try {
-      destino = client.buildAuthorizationUrl(configuracaoOidc, {
+      destino = await client.buildAuthorizationUrlWithPAR(configuracaoOidc, {
         redirect_uri: configuracao.urlCallback,
         scope: "openid",
         state,
@@ -200,6 +216,8 @@ export function criarHandlersAutenticacaoProfissional(
         code_challenge: await client.calculatePKCECodeChallenge(codeVerifier),
         code_challenge_method: "S256",
         acr_values: String(configuracao.acrMinimo),
+        prompt: PROMPT_AUTENTICACAO_RECENTE,
+        max_age: MAX_AGE_AUTENTICACAO_RECENTE,
       });
     } catch {
       return respostaErro("PROVEDOR_INDISPONIVEL");
@@ -209,7 +227,7 @@ export function criarHandlersAutenticacaoProfissional(
       return respostaErro("TRANSACAO_INVALIDA");
     }
     try {
-      const transacao = servico.iniciarTransacao({ state, nonce, codeVerifier });
+      const transacao = servico.iniciarTransacao({ state, nonce, codeVerifier, iniciadaEm });
       return respostaRedirecionamento(destino.href, [
         serializarCookie(COOKIE_TRANSACAO, transacao.identificador, DURACAO_TRANSACAO_MS / 1000),
       ]);
@@ -277,6 +295,9 @@ export function criarHandlersAutenticacaoProfissional(
     }
 
     const agora = relogio();
+    if (!autenticacaoRecente(claims.auth_time, transacao.iniciadaEm, agora)) {
+      return respostaErro("AUTENTICACAO_REJEITADA", limpeza);
+    }
     const prazoAccessToken = avaliarPrazoAccessToken(tokens.expires_in, agora);
     if (!prazoAccessToken.aceito) {
       return respostaErro("AUTENTICACAO_REJEITADA", limpeza);

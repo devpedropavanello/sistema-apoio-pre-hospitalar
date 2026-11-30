@@ -161,10 +161,15 @@ describe("interface profissional na composição real do Next.js", () => {
     expect(login.status).toBe(303);
     const autorizacao = new URL(login.headers.get("location") ?? "about:blank");
     expect(`${autorizacao.origin}${autorizacao.pathname}`).toBe(`${oidc.issuer}/protocol/openid-connect/auth`);
-    expect(autorizacao.searchParams.get("redirect_uri")).toBe(`${ORIGEM_PUBLICA}${CAMINHO_CALLBACK}`);
-    expect(autorizacao.searchParams.get("code_challenge_method")).toBe("S256");
+    expect([...autorizacao.searchParams.keys()].sort()).toEqual(["client_id", "request_uri"]);
+    const enviados = oidc.parametrosAutorizacao(autorizacao);
+    expect(enviados.get("redirect_uri")).toBe(`${ORIGEM_PUBLICA}${CAMINHO_CALLBACK}`);
+    expect(enviados.get("code_challenge_method")).toBe("S256");
+    expect(enviados.get("prompt")).toBe("login");
+    expect(enviados.get("max_age")).toBe("0");
+    expect(enviados.get("acr_values")).toBe("2");
 
-    const parametros = new URLSearchParams({ code: oidc.emitirCodigo(autorizacao), state: autorizacao.searchParams.get("state") ?? "" });
+    const parametros = new URLSearchParams({ code: oidc.emitirCodigo(autorizacao), state: enviados.get("state") ?? "" });
     const callback = await navegador.requisitar(`${CAMINHO_CALLBACK}?${parametros.toString()}`, {
       headers: { accept: ACCEPT_NAVEGACAO },
     });

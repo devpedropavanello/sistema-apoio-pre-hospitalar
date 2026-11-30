@@ -116,6 +116,7 @@ async function cenario() {
         exp: agoraSegundos + 300,
         nonce: nonceAutorizado,
         acr: "2",
+        auth_time: Math.floor(agora / 1000),
       }),
     });
   }
@@ -160,11 +161,11 @@ async function cenario() {
       await handlers.login(requisicaoLogin({ cookie: navegador.cabecalho(), token: tokenContexto })),
     );
     expect(login.status).toBe(303);
-    const autorizacao = new URL(login.headers.get("location") ?? "about:blank");
-    nonceAutorizado = autorizacao.searchParams.get("nonce") ?? "";
+    const parametros = provedor.parametrosAutorizacao(new URL(login.headers.get("location") ?? "about:blank"));
+    nonceAutorizado = parametros?.get("nonce") ?? "";
     const callback = navegador.aplicar(
       await handlers.callback(
-        requisicaoCallback({ cookie: navegador.cabecalho(), state: autorizacao.searchParams.get("state") ?? "" }),
+        requisicaoCallback({ cookie: navegador.cabecalho(), state: parametros?.get("state") ?? "" }),
       ),
     );
     expect(callback.status).toBe(303);

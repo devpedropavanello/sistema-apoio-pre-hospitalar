@@ -2,17 +2,21 @@ package br.com.pavanello.prehospitalar.seguranca.infrastructure.configuration;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -84,6 +88,14 @@ class SegurancaTokensReaisKeycloakHttpTest {
     private static final String ROTA = SegurancaAcessoProfissionalTestConfiguration.ROTA;
     private static final int NIVEL_ACR_SINTETICO = 1;
     private static final String INVALID_TOKEN = "Bearer error=\"invalid_token\"";
+    private static final String DESCRICAO_PAR_OBRIGATORIO = "Pushed Authorization Request is only allowed.";
+    private static final String DESCRICAO_SEM_METODO_PKCE = "Missing parameter: code_challenge_method";
+    private static final String DESCRICAO_SEM_CODE_CHALLENGE = "Missing parameter: code_challenge";
+    private static final String DESCRICAO_CODE_CHALLENGE_INVALIDO = "Invalid parameter: code_challenge";
+    private static final String DESCRICAO_METODO_PKCE_DIVERGENTE =
+            "Invalid parameter: code challenge method is not matching the configured one";
+    private static final Map<String, String> PKCE_S256_VALIDO = Map.of(
+            "code_challenge", desafioS256(segredoSintetico()), "code_challenge_method", "S256");
 
     private static final IdentidadeDescartavel IDENTIDADE = IdentidadeDescartavel.iniciar();
 
@@ -315,36 +327,121 @@ class SegurancaTokensReaisKeycloakHttpTest {
         }
     }
 
+    @Test
+    void autorizacaoDiretaSemParEhRejeitadaMesmoComPkceS256Valido() throws Exception {
+        HttpResponse<String> resposta = autorizar(parametrosDeAutorizacao(PKCE_S256_VALIDO));
+
+        assertEquals(302, resposta.statusCode());
+        String destino = resposta.headers().firstValue("Location").orElse("");
+        assertTrue(destino.startsWith(REDIRECT_URI_DE_TESTE + "?"), "Redirecionamento inesperado");
+        Map<String, String> retorno = decodificar(URI.create(destino).getRawQuery());
+        assertEquals("invalid_request", retorno.get("error"));
+        assertEquals(DESCRICAO_PAR_OBRIGATORIO, retorno.get("error_description"));
+        assertFalse(retorno.containsKey("code"));
+    }
+
     @ParameterizedTest(name = "{0}")
-    @MethodSource("autorizacoesSemPkceS256")
-    void autorizacaoSemPkceS256EhRejeitadaPeloKeycloak(String nome, Map<String, String> pkce) throws Exception {
-        Map<String, String> parametros = new java.util.LinkedHashMap<>();
+    @MethodSource("parsSemPkceS256")
+    void parAutenticadoSemPkceS256EhRejeitadoPeloEndpointPar(String nome, Map<String, String> pkce,
+            String descricaoEsperada) throws Exception {
+        HttpResponse<String> resposta = postarFormulario(enderecoDoPar(), parametrosDeAutorizacao(pkce));
+
+        assertEquals(400, resposta.statusCode());
+        assertEquals("invalid_request", JsonPath.read(resposta.body(), "$.error"));
+        assertEquals(descricaoEsperada, JsonPath.read(resposta.body(), "$.error_description"));
+        assertFalse(resposta.body().contains("request_uri"));
+    }
+
+    static Stream<Arguments> parsSemPkceS256() {
+        return Stream.of(
+                Arguments.of("sem parâmetros PKCE", Map.<String, String>of(), DESCRICAO_SEM_METODO_PKCE),
+                Arguments.of("S256 sem code_challenge", Map.of("code_challenge_method", "S256"),
+                        DESCRICAO_SEM_CODE_CHALLENGE),
+                Arguments.of("S256 com code_challenge malformado", Map.of(
+                        "code_challenge", "curto", "code_challenge_method", "S256"),
+                        DESCRICAO_CODE_CHALLENGE_INVALIDO),
+                Arguments.of("code_challenge_method plain", Map.of(
+                        "code_challenge", "a".repeat(43), "code_challenge_method", "plain"),
+                        DESCRICAO_METODO_PKCE_DIVERGENTE));
+    }
+
+    @Test
+    void parAutenticadoComOsMesmosParametrosEPkceS256ValidoEhAceitoEConduzAoLogin() throws Exception {
+        HttpResponse<String> par = postarFormulario(enderecoDoPar(), parametrosDeAutorizacao(PKCE_S256_VALIDO));
+
+        assertEquals(201, par.statusCode());
+        String requestUri = JsonPath.read(par.body(), "$.request_uri");
+        assertTrue(requestUri.startsWith("urn:ietf:params:oauth:request_uri:"));
+        assertTrue(((Number) JsonPath.read(par.body(), "$.expires_in")).longValue() > 0);
+
+        HttpResponse<String> autorizacao = autorizar(Map.of("client_id", CLIENT_BFF, "request_uri", requestUri));
+
+        assertEquals(302, autorizacao.statusCode());
+        URI interno = URI.create(autorizacao.headers().firstValue("Location").orElseThrow());
+        assertEquals(URI.create(IDENTIDADE.issuerEsperado()).getAuthority(), interno.getAuthority());
+        assertEquals("/realms/" + REALM + "/login-actions/authenticate", interno.getRawPath());
+        assertFalse(decodificar(interno.getRawQuery()).containsKey("error"));
+
+        HttpResponse<String> login = HTTP.send(HttpRequest.newBuilder(URI.create(IDENTIDADE.urlPublica(
+                        interno.getRawPath() + "?" + interno.getRawQuery())))
+                .header("Cookie", cookiesDe(autorizacao))
+                .timeout(Duration.ofSeconds(10)).GET().build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, login.statusCode());
+        assertTrue(login.body().contains("id=\"kc-form-login\""), "Autorização por PAR não chegou ao login");
+    }
+
+    private static String cookiesDe(HttpResponse<?> resposta) {
+        return resposta.headers().allValues("Set-Cookie").stream()
+                .map(definicao -> definicao.split(";", 2)[0].strip())
+                .filter(par -> par.indexOf('=') > 0 && !par.endsWith("="))
+                .collect(Collectors.joining("; "));
+    }
+
+    @Test
+    void helperUsaParSomenteParaOClientProfissional() {
+        assertEquals(CLIENT_BFF, FluxoAuthorizationCodePkce.CLIENT_PROFISSIONAL);
+        assertTrue(novoFluxo().exigePar());
+        assertFalse(new FluxoAuthorizationCodePkce(IDENTIDADE, "client-sintetico-de-controle", SEGREDO_DO_CLIENT,
+                REDIRECT_URI_DE_TESTE).exigePar());
+    }
+
+    private static Map<String, String> parametrosDeAutorizacao(Map<String, String> pkce) {
+        Map<String, String> parametros = new LinkedHashMap<>();
         parametros.put("client_id", CLIENT_BFF);
         parametros.put("response_type", "code");
         parametros.put("scope", "openid");
         parametros.put("redirect_uri", REDIRECT_URI_DE_TESTE);
         parametros.put("state", UUID.randomUUID().toString());
+        parametros.put("nonce", UUID.randomUUID().toString());
         parametros.putAll(pkce);
+        return parametros;
+    }
+
+    private static HttpResponse<String> autorizar(Map<String, String> parametros)
+            throws IOException, InterruptedException {
         String consulta = parametros.entrySet().stream()
                 .map(entrada -> codificar(entrada.getKey()) + "=" + codificar(entrada.getValue()))
                 .collect(Collectors.joining("&"));
-
-        HttpResponse<String> resposta = HTTP.send(HttpRequest.newBuilder(URI.create(IDENTIDADE.urlPublica(
+        return HTTP.send(HttpRequest.newBuilder(URI.create(IDENTIDADE.urlPublica(
                         "/realms/" + REALM + "/protocol/openid-connect/auth?" + consulta)))
                 .timeout(Duration.ofSeconds(10)).GET().build(), HttpResponse.BodyHandlers.ofString());
-
-        assertEquals(302, resposta.statusCode());
-        String destino = resposta.headers().firstValue("Location").orElse("");
-        assertTrue(destino.startsWith(REDIRECT_URI_DE_TESTE + "?"), "Redirecionamento inesperado");
-        assertTrue(destino.contains("error=invalid_request"), "Autorização sem PKCE S256 não foi rejeitada");
-        assertFalse(destino.contains("code="));
     }
 
-    static Stream<Arguments> autorizacoesSemPkceS256() {
-        return Stream.of(
-                Arguments.of("sem code_challenge", Map.<String, String>of()),
-                Arguments.of("code_challenge_method plain", Map.of(
-                        "code_challenge", "a".repeat(43), "code_challenge_method", "plain")));
+    private static String enderecoDoPar() {
+        return IDENTIDADE.urlPublica(FluxoAuthorizationCodePkce.CAMINHO_DO_ENDPOINT_PAR);
+    }
+
+    private static Map<String, String> decodificar(String consulta) {
+        Map<String, String> valores = new LinkedHashMap<>();
+        for (String par : consulta.split("&")) {
+            int separador = par.indexOf('=');
+            if (separador > 0) {
+                valores.put(URLDecoder.decode(par.substring(0, separador), StandardCharsets.UTF_8),
+                        URLDecoder.decode(par.substring(separador + 1), StandardCharsets.UTF_8));
+            }
+        }
+        return valores;
     }
 
     private static boolean assinaturaConfereComChavePublicaDoJwks(SignedJWT jwt) throws Exception {
@@ -411,5 +508,14 @@ class SegurancaTokensReaisKeycloakHttpTest {
         byte[] bytes = new byte[24];
         new SecureRandom().nextBytes(bytes);
         return HexFormat.of().formatHex(bytes);
+    }
+
+    private static String desafioS256(String verificador) {
+        try {
+            byte[] resumo = MessageDigest.getInstance("SHA-256").digest(verificador.getBytes(StandardCharsets.US_ASCII));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(resumo);
+        } catch (NoSuchAlgorithmException erro) {
+            throw new IllegalStateException("SHA-256 indisponível", erro);
+        }
     }
 }

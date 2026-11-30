@@ -28,7 +28,7 @@ export function criarAmbiente(
 ) {
   let agora = 10_000_000;
   const servico = criarServicoSessoes({ relogio: () => agora });
-  const provedor = criarProvedorFalso(opcoesProvedor);
+  const provedor = criarProvedorFalso({ authTime: () => Math.floor(agora / 1000), ...opcoesProvedor });
   const criarSessao = vi.spyOn(servico, "criarSessao");
   const handlers = criarHandlersAutenticacaoProfissional({
     obterConfiguracao: opcoes.configuracao ?? (() => CONFIGURACAO),
@@ -110,15 +110,17 @@ export async function iniciarLogin(ambiente: AmbienteAutenticacao) {
   );
   const destino = new URL(resposta.headers.get("location") ?? "about:blank");
   const identificador = valorDoCookie(resposta, NOME_COOKIE_TRANSACAO) ?? "";
-  const nonce = destino.searchParams.get("nonce") ?? "";
+  const parametros = ambiente.provedor.parametrosAutorizacao(destino) ?? new URLSearchParams();
+  const nonce = parametros.get("nonce") ?? "";
   ambiente.provedor.nonceDaUltimaAutorizacao.valor = nonce;
   return {
     contexto,
     resposta,
     destino,
-    state: destino.searchParams.get("state") ?? "",
+    parametros,
+    state: parametros.get("state") ?? "",
     nonce,
-    challenge: destino.searchParams.get("code_challenge") ?? "",
+    challenge: parametros.get("code_challenge") ?? "",
     cookie: `${NOME_COOKIE_TRANSACAO}=${identificador}`,
     identificador,
   };

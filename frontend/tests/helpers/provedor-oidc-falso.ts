@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 
 import * as client from "openid-client";
 
@@ -10,6 +10,8 @@ export const ORIGEM_PUBLICA = "https://painel.exemplo.test";
 export const CLIENT_ID = "pre-hospitalar-bff";
 export const CLIENT_SECRET = "segredo-ficticio-para-testes";
 export const URL_CALLBACK = `${ORIGEM_PUBLICA}/api/profissional/auth/callback`;
+export const ENDPOINT_PAR = `${ISSUER}/protocol/openid-connect/ext/par/request`;
+export const PREFIXO_REQUEST_URI = "urn:ietf:params:oauth:request_uri:";
 
 export const CONFIGURACAO: ConfiguracaoProfissional = {
   issuer: ISSUER,
@@ -25,6 +27,7 @@ export const METADADOS: client.ServerMetadata = {
   authorization_endpoint: `${ISSUER}/protocol/openid-connect/auth`,
   token_endpoint: `${ISSUER}/protocol/openid-connect/token`,
   jwks_uri: `${ISSUER}/protocol/openid-connect/certs`,
+  pushed_authorization_request_endpoint: ENDPOINT_PAR,
   response_types_supported: ["code"],
   code_challenge_methods_supported: ["S256"],
   id_token_signing_alg_values_supported: ["RS256"],
@@ -59,6 +62,7 @@ export function assinarIdToken(
 export type RequisicaoToken = {
   corpo: URLSearchParams;
   autorizacao: string | null;
+  redirecionamento?: string;
 };
 
 export type OpcoesProvedorFalso = {
@@ -76,11 +80,15 @@ export type OpcoesProvedorFalso = {
   semRefreshToken?: boolean;
   camposToken?: Record<string, unknown>;
   respostaJwks?: () => Response | Promise<Response>;
+  respostaPar?: (corpo: URLSearchParams, sinal: AbortSignal | undefined) => Response | Promise<Response>;
+  authTime?: () => unknown;
 };
 
 export type ProvedorFalso = {
   provedor: ProvedorOidc;
   requisicoesToken: RequisicaoToken[];
+  requisicoesPar: RequisicaoToken[];
+  parametrosAutorizacao: (destino: URL) => URLSearchParams | undefined;
   urlsConsultadas: string[];
   nonceDaUltimaAutorizacao: { valor: string };
 };
@@ -89,6 +97,8 @@ export function criarProvedorFalso(opcoes: OpcoesProvedorFalso = {}): ProvedorFa
   const chavesAssinatura = opcoes.chavesAssinatura ?? gerarParRs256();
   const chavesPublicadas = opcoes.chavesPublicadas ?? chavesAssinatura;
   const requisicoesToken: RequisicaoToken[] = [];
+  const requisicoesPar: RequisicaoToken[] = [];
+  const solicitacoesEnviadas = new Map<string, URLSearchParams>();
   const urlsConsultadas: string[] = [];
   const nonceDaUltimaAutorizacao = { valor: "" };
 
@@ -114,6 +124,23 @@ export function criarProvedorFalso(opcoes: OpcoesProvedorFalso = {}): ProvedorFa
         headers: { "content-type": "application/json" },
       });
     }
+    if (url === ENDPOINT_PAR) {
+      const corpo = new URLSearchParams(String(init.body));
+      requisicoesPar.push({
+        corpo,
+        autorizacao: new Headers(init.headers).get("authorization"),
+        redirecionamento: init.redirect,
+      });
+      if (opcoes.respostaPar) {
+        return opcoes.respostaPar(corpo, init.signal ?? undefined);
+      }
+      const requestUri = `${PREFIXO_REQUEST_URI}${randomBytes(16).toString("hex")}`;
+      solicitacoesEnviadas.set(requestUri, corpo);
+      return new Response(JSON.stringify({ request_uri: requestUri, expires_in: 60 }), {
+        status: 201,
+        headers: { "content-type": "application/json", "cache-control": "no-store" },
+      });
+    }
     if (url === METADADOS.token_endpoint) {
       const corpo = new URLSearchParams(String(init.body));
       requisicoesToken.push({ corpo, autorizacao: new Headers(init.headers).get("authorization") });
@@ -127,6 +154,7 @@ export function criarProvedorFalso(opcoes: OpcoesProvedorFalso = {}): ProvedorFa
         : nonceDaUltimaAutorizacao.valor;
       const adicionais =
         typeof opcoes.claimsAdicionais === "function" ? opcoes.claimsAdicionais(nonce) : (opcoes.claimsAdicionais ?? {});
+      const authTime = opcoes.authTime?.();
       let idToken =
         opcoes.idTokenFixo ??
         assinarIdToken(chavesAssinatura, {
@@ -138,6 +166,7 @@ export function criarProvedorFalso(opcoes: OpcoesProvedorFalso = {}): ProvedorFa
           exp: agora + 300,
           nonce,
           acr: "2",
+          ...(authTime === undefined ? {} : { auth_time: authTime }),
           ...adicionais,
         }, opcoes.cabecalhoIdToken);
       if (opcoes.adulterarAssinatura) {
@@ -171,6 +200,11 @@ export function criarProvedorFalso(opcoes: OpcoesProvedorFalso = {}): ProvedorFa
       obterConfiguracao: async () => configuracao,
     },
     requisicoesToken,
+    requisicoesPar,
+    parametrosAutorizacao: (destino) => {
+      const requestUri = destino.searchParams.get("request_uri");
+      return requestUri === null ? undefined : solicitacoesEnviadas.get(requestUri);
+    },
     urlsConsultadas,
     nonceDaUltimaAutorizacao,
   };

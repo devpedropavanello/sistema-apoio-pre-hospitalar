@@ -263,11 +263,12 @@ describe("POST /api/profissional/auth/login sem sessão profissional vigente", (
       requisicaoLogin({ cookie: contexto.cookie, token: contexto.csrfToken }),
     );
     const destino = new URL(concorrente.headers.get("location") ?? "about:blank");
-    ambiente.provedor.nonceDaUltimaAutorizacao.valor = destino.searchParams.get("nonce") ?? "";
+    const parametros = ambiente.provedor.parametrosAutorizacao(destino);
+    ambiente.provedor.nonceDaUltimaAutorizacao.valor = parametros?.get("nonce") ?? "";
     const callback = await ambiente.handlers.callback(
       requisicaoCallback({
         cookie: `${NOME_COOKIE_TRANSACAO}=${valorDoCookie(concorrente, NOME_COOKIE_TRANSACAO) ?? ""}`,
-        state: destino.searchParams.get("state") ?? "",
+        state: parametros?.get("state") ?? "",
       }),
     );
     const cookieSessao = `${NOME_COOKIE_SESSAO}=${valorDoCookie(callback, NOME_COOKIE_SESSAO) ?? ""}`;
