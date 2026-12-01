@@ -803,6 +803,84 @@ A exigência de confirmação explícita pertence somente a esta interface: o BF
 
 **Configuração e limitações.** A rota de sugestão exige `BFF_LOCALIZACAO_ALLOWED_ORIGINS` com a origem exata usada pelo navegador (por exemplo, a origem HTTPS servida pelo Caddy local); sem ela, a sugestão falha com `503` e o registro continua possível. A Geolocation API exige contexto seguro, portanto o GPS só funciona em HTTPS ou em `localhost`. Coordenadas e precisão não são gravadas em `localStorage`, `sessionStorage`, URL ou console, e só chegam ao backend no registro autorizado pelo cidadão. As fixtures são demonstrativas e não correspondem à localização real dos pontos. A REG-01-C foi validada somente com testes unitários, de componente (jsdom, com GPS e `fetch` simulados) e com a suíte HTTP existente; **não** houve ensaio em navegador real, HTTPS/Caddy, geolocalização real, API Spring real nem verificação de persistência no PostgreSQL, que permanecem pendentes.
 
+## Imagens Docker da API e do frontend (DEPLOY-01)
+
+A DEPLOY-01 entrega duas imagens Docker independentes, construídas a partir das fontes, que dispensam Java, Maven e Node.js no host de execução: `backend/Dockerfile` (API Spring Boot) e `frontend/Dockerfile` (Next.js com o BFF). **A composição definitiva da stack (Docker Compose, proxy reverso, provisionamento do Keycloak) pertence à DEPLOY-02 e ainda não existe.** Esta etapa foi validada em um laboratório descartável (PostgreSQL 17.11 e Keycloak 26.8.1 em `tmpfs`, TLS por CA temporária, loopback) e **não autoriza exposição pública**.
+
+### Pré-requisitos e construção
+
+- Docker com BuildKit (`docker buildx`), acesso à Internet para o Maven Central, o registro npm e o repositório de pacotes Ubuntu (usado no estágio de build) e plataforma `linux/amd64`.
+- O estágio de build da API instala `unzip` por `apt-get` (HTTPS), de modo que o Maven Wrapper use a distribuição `.zip` no builder. A instalação não é necessária à integridade: sem `unzip`, o Wrapper baixa o `.tar.gz`, que é validado por checksum próprio (ver [Maven Wrapper e verificação de integridade](#maven-wrapper-e-verificação-de-integridade)).
+- O contexto de cada imagem é a própria pasta (`backend/` ou `frontend/`). Os `.dockerignore` usam **lista de permissão**: apenas `pom.xml`, `mvnw`, `.mvn/wrapper/maven-wrapper.properties` e `src/main` (API) e `package*.json`, `next.config.ts`, `tsconfig.json`, `public` e `src` (frontend) são enviados ao builder. Depois da lista de permissão, as mesmas exclusões **por nome**, em qualquer profundidade, valem para os dois contextos: `.env` e variantes (`.env.*`, `*.env`), `.npmrc`, `settings.xml` e `settings-security.xml`, chaves e certificados (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.truststore`, `*.crt`, `*.cer`, `*.der`, `*.p8`, `*.ppk`, `id_rsa`, `id_dsa`, `id_ecdsa` e `id_ed25519`), `.git`, `.idea`, `.vscode`, diretórios `evidencias` e `evidences`, `*.log` e `logs`, `target`, `.next`, `node_modules`, `coverage`, `*.tsbuildinfo`, `.cache`, `.m2`, `.npm` e `.eslintcache`. Essas regras **reduzem o risco de envio acidental, mas não garantem a ausência de segredos**: um segredo com outro nome, ou escrito dentro de um arquivo permitido (por exemplo, em `src`), não é detectado por padrões de nome. Não use padrões amplos, como `*log*`, que removeriam diretórios legítimos (`login`, `logout`).
+- A resolução de DNS do Docker Desktop falhou de forma intermitente durante a validação (`apt`, Maven Central e npm). Quando ocorrer, repita o build; como contingência pontual, `--add-host <host>:<IPv4>` no próprio comando `docker buildx build` (por exemplo, para `archive.ubuntu.com`, `security.ubuntu.com` e `repo.maven.apache.org`) mantém o HTTPS e a validação TLS pelo nome do host, sem alterar a configuração global do Docker.
+
+### Maven Wrapper e verificação de integridade
+
+`backend/.mvn/wrapper/maven-wrapper.properties` fixa o Maven 3.10.0 e dois checksums SHA-256, um por formato da distribuição (o SHA-512 publicado em Maven Central e em archive.apache.org foi conferido para ambos os arquivos):
+
+| Formato | Propriedade | Quando é usado |
+| --- | --- | --- |
+| `.zip` | `distributionSha256Sum` | `unzip` disponível (padrão do Linux/macOS com `unzip`) e sempre no Windows (`mvnw.cmd`) |
+| `.tar.gz` | `distributionTarGzSha256Sum` | `unzip` ausente (`mvnw` POSIX; exige `tar` e `gzip`) |
+
+- Em POSIX, o `mvnw` verifica o checksum **do formato efetivamente baixado**, inclusive quando a origem é substituída por `MVNW_REPOURL`. O primeiro download exige `wget`, `curl` ou JDK (`javac`, para o downloader embutido) e `sha256sum` ou `shasum`; sem ferramenta de verificação, o script falha de forma explícita.
+- Checksum divergente, propriedade ausente para o formato usado ou propriedade malformada (fora de 64 caracteres hexadecimais minúsculos) interrompem o script com saída diferente de zero **antes** da extração e da execução do Maven. Não há tentativa automática com outro formato nem variável de ambiente que ignore a verificação.
+- A verificação ocorre **somente no caminho de download**. Uma distribuição já instalada em `~/.m2/wrapper/dists` (ou em `MAVEN_USER_HOME`) é reutilizada sem nova verificação: uma execução bem-sucedida com cache preenchido não prova a integridade da distribuição instalada. Para validar de novo, use um `MAVEN_USER_HOME` vazio.
+- O Windows (`mvnw.cmd`) permanece inalterado: usa apenas o `.zip` e `distributionSha256Sum`, e a propriedade adicional é ignorada. Essa compatibilidade foi confirmada por inspeção do script, **não** por execução em Windows.
+- Se nenhuma das duas propriedades existir, o Wrapper não verifica a distribuição (comportamento do projeto Maven Wrapper). Mantenha as duas ao atualizar o Maven: recalcule os dois SHA-256 e confira-os com os checksums oficiais.
+
+```bash
+docker buildx build --platform linux/amd64 --load -t pre-hospitalar/api:deploy01 backend
+
+BUILD_REVISION="<identificador rastreável da revisão e das fontes>"
+docker buildx build --platform linux/amd64 --load \
+  --build-arg BUILD_REVISION="$BUILD_REVISION" \
+  -t pre-hospitalar/web:deploy01 frontend
+```
+
+`BUILD_REVISION` é obrigatório na imagem web (o build falha se estiver vazio) e passa a ser o `BUILD_ID` do Next.js (`generateBuildId` em `frontend/next.config.ts`). Sem a variável, as execuções locais (`npm run build`) mantêm o identificador aleatório padrão do Next.js. Ao construir a partir de uma árvore modificada, **não** use apenas o hash do commit: inclua um resumo das fontes (por exemplo, `<hash curto>-src<12 hex do SHA-256 do manifesto do contexto>`), para que o identificador não afirme uma correspondência exata com o commit. Os identificadores efetivos da validação constam no relatório de evidências.
+
+### Bases oficiais (fixadas por tag e digest do índice multiplataforma)
+
+| Uso | Referência | Versão efetiva |
+| --- | --- | --- |
+| Build da API | `eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:92587adbac1fd834b99eec8f7730ea84cd31e950f298655c43097f156a5583ca` | Temurin 25.0.5.1+2 |
+| Runtime da API | `eclipse-temurin:25.0.5.1_2-jre-noble@sha256:e7c82c0971967388515e64f063e4dd5a162c5250991ba514a3f33d2146037185` | Temurin 25.0.5.1+2 (JRE) |
+| Build e runtime do frontend | `node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb` | Node.js 22.23.5, npm 10.9.9 |
+
+Essas versões corretivas substituem Temurin 25.0.5+8 e Node.js 22.23.1 **somente nas imagens**; `pom.xml`, `package.json` e o lockfile não foram alterados. Corrigir as bases não garante ausência de outras vulnerabilidades. O Maven Wrapper continua em 3.3.4 com Maven 3.10.0 e valida a distribuição no download por `distributionSha256Sum` (`.zip`) e `distributionTarGzSha256Sum` (`.tar.gz`), calculados depois de conferir o SHA-512 publicado no Maven Central e no archive.apache.org (detalhes em [Maven Wrapper e verificação de integridade](#maven-wrapper-e-verificação-de-integridade)).
+
+### Imagem da API
+
+- Build multi-stage: `./mvnw -B -ntp -Dmaven.test.skip=true package` (empacota o artefato; **não** substitui a execução dos testes). O runtime usa somente o JRE e o JAR em `/app/app.jar`.
+- Usuário `app` (UID/GID 10001), diretório `/app`, porta interna `8080`, `SERVER_ADDRESS=0.0.0.0`, `TZ=UTC`. O sistema de arquivos da aplicação é somente leitura para o processo; a gravação é necessária apenas em `/tmp` (a imagem funciona com `--read-only --tmpfs /tmp`).
+- **Exceção aprovada de execução:** dentro da imagem de runtime a API inicia por `java -jar` (`ENTRYPOINT ["java"]`, `CMD ["-jar", "/app/app.jar"]`, formato exec, o JVM é o PID 1 e recebe `SIGTERM`, com *graceful shutdown* do Spring). A regra de executar o backend pelo Maven Wrapper continua valendo para o desenvolvimento local e para o build.
+- Configuração somente por variáveis de ambiente em runtime, sem valores padrão para o que é obrigatório: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `OIDC_ISSUER_URI`, `OIDC_JWK_SET_URI`, `OIDC_AUDIENCES`, `OIDC_AUTHORIZED_PARTY`, `OIDC_MINIMUM_ACR` (`>= 2`) e as opcionais já descritas em [Executar a API](#executar-a-api). Flyway (`V1` a `V3`) e `ddl-auto=validate` permanecem ativos. Integrações externas ficam desabilitadas por padrão (`GROQ_TRANSCRICAO_ENABLED`, `TRANSCRICAO_HTTP_ENABLED`, `GEMINI_ESTRUTURACAO_ENABLED` = `false`). Não há Actuator nem endpoint de saúde nesta etapa.
+- **Banco de dados:** nunca aponte `DB_URL` para um banco de desenvolvimento ou persistente. O Flyway migra o banco apontado assim que a API inicia. Use apenas um banco descartável e valide a identidade dele antes de iniciar a API (barreiras da [INT-01](docs/validacao-integrada-int-01.md#9-barreiras-antes-de-iniciar-a-api-e-o-flyway)).
+- **Confiança TLS (JVM):** a validação do JWKS exige que a JVM confie na CA do issuer. Monte um truststore somente leitura e informe-o nos argumentos do comando, por exemplo `-Djavax.net.ssl.trustStore=/run/tls/truststore.p12 -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=<senha do truststore> -jar /app/app.jar`. A validação de TLS nunca deve ser desabilitada.
+
+### Imagem do frontend
+
+- Build multi-stage com quatro estágios sobre a mesma base: `deps` (dependências completas por `npm ci`), `prod-deps` (dependências de produção por `npm ci --omit=dev`), `build` (`npm run build`) e `runtime`, usando o lockfile existente e preservando as dependências opcionais nativas (por exemplo, a otimização de imagens). Preserva `next start`; não usa `output: "standalone"` nem exportação estática.
+- Runtime: usuário `node` (UID/GID 1000), diretório `/app`, `NODE_ENV=production`, `NEXT_TELEMETRY_DISABLED=1`, porta interna `3000`, um único processo Node (`node_modules/.bin/next start --hostname 0.0.0.0 --port 3000`, formato exec; sem PM2, cluster ou réplicas). Contém apenas `.next` (sem cache de build), `public`, `package.json`, `next.config.ts` e as dependências de produção. Escrita necessária em `/tmp` e `/app/.next/cache` (cache de otimização de imagens): a imagem funciona com `--read-only --tmpfs /tmp --tmpfs /app/.next/cache:uid=1000,gid=1000`.
+- Variáveis lidas em runtime, somente no servidor (nenhuma é incorporada ao build nem usa `NEXT_PUBLIC_`): `BACKEND_API_ORIGIN`, `BFF_PUBLIC_ORIGIN`, `BFF_OIDC_ISSUER`, `BFF_OIDC_CLIENT_ID`, `BFF_OIDC_CLIENT_SECRET`, `BFF_OIDC_MINIMUM_ACR`, `BFF_TRANSCRICAO_ENABLED` (padrão desabilitado), `BFF_TRANSCRICAO_ALLOWED_ORIGINS`, `BFF_LOCALIZACAO_ALLOWED_ORIGINS` e `NODE_EXTRA_CA_CERTS` (CA do issuer, arquivo montado somente leitura). A origem pública e o issuer exigem HTTPS; a origem pública usa um hostname dedicado.
+- **Processo único e sessões em memória:** as sessões profissionais, a autoridade da geração vigente de cada perfil e as transações de login vivem na memória do processo Node. Reiniciar ou recriar o contêiner descarta todas elas e exige nova autenticação (senha e TOTP). Não execute mais de uma instância.
+
+### Segredos
+
+Nenhuma credencial é incorporada ao contexto, às imagens ou aos bundles, nem declarada como `ARG`/`ENV` nos Dockerfiles; ela é fornecida somente em runtime (variáveis do contêiner, arquivos montados ou, na DEPLOY-02, o mecanismo da composição). Não registre segredos em logs nem em evidências.
+
+### Verificações de funcionamento
+
+Distinga: (1) processo em execução, (2) servidor HTTP disponível, (3) banco disponível, (4) Flyway concluído, (5) Keycloak disponível e (6) autenticação funcional. Uma resposta `401` da API a uma consulta anônima prova somente que o servidor HTTP e a segurança responderam, **não** prova prontidão completa. Verificações usadas na validação: `GET /` e `/manifest.webmanifest` no frontend; `GET /api/v1/ocorrencias` anônimo na API (`401` esperado); consulta SQL ao banco descartável e `flyway_schema_history` com as versões 1 a 3; e um login profissional completo (senha e TOTP) seguido de listagem, detalhe e avaliação.
+
+### Limitações da DEPLOY-01 e próximas etapas
+
+- Sem composição definitiva, proxy reverso, provisionador operacional do Keycloak, TLS de produção, Actuator, CI/CD e exposição externa (DEPLOY-02 a DEPLOY-04). Plataforma validada: `linux/amd64`.
+- Pendências para qualquer exposição pública: proteção pré-login contra acionamento *cross-site*, controle proporcional de admissão, revisão de segurança das bases e dos demais componentes, TLS confiável, validação dos navegadores suportados e proteção das superfícies administrativas.
+- O empacotamento sem testes (`-Dmaven.test.skip=true`) só constrói o artefato; os testes continuam sendo executados como descrito em [Testes e build](#testes-e-build).
+- A reprodutibilidade foi avaliada apenas para o JAR da API e para o `BUILD_ID` do Next.js. O JAR teve o mesmo SHA-256 em dois builds da DEPLOY-01 e na reconstrução da correção DEPLOY-01-R1. O `BUILD_ID` é determinístico para a mesma `BUILD_REVISION`, mas a saída do Next.js é **apenas parcialmente reprodutível**: em dois builds locais com a mesma revisão, arquivos como `prerender-manifest.json`, `server/preview-props.json`, `server/server-reference-manifest.*` e os rastros `trace` e `trace-build` divergiram, e o segundo build Docker do frontend não foi concluído por falha de DNS. As imagens não são afirmadas como idênticas byte a byte.
+
 ## Testes e build
 
 Com o JDK 25 e o Docker disponíveis, execute a partir da raiz do repositório:
