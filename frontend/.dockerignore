@@ -1,0 +1,60 @@
+# Lista de entradas permitidas: tudo é excluído, exceto o necessário ao build.
+*
+!package.json
+!package-lock.json
+!next.config.ts
+!tsconfig.json
+!public/**
+!src/**
+
+# Reforço por nome, em qualquer profundidade (a última regra que casa vence,
+# portanto estas exclusões permanecem depois das entradas permitidas).
+# Reduz o risco de envio acidental; não garante a ausência de segredos:
+# um segredo com outro nome ou embutido em arquivo permitido não é detectado.
+# Evitar padrões amplos como *log*: eles removeriam diretórios legítimos (login, logout).
+
+# Segredos, credenciais e configurações privadas de ferramentas
+**/.env
+**/.env.*
+**/*.env
+**/.npmrc
+**/settings.xml
+**/settings-security.xml
+
+# Chaves privadas, certificados e truststores locais
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/*.truststore
+**/*.crt
+**/*.cer
+**/*.der
+**/*.p8
+**/*.ppk
+**/id_rsa
+**/id_dsa
+**/id_ecdsa
+**/id_ed25519
+
+# Controle de versão, editores, evidências e registros
+**/.git
+**/.idea
+**/.vscode
+**/evidencias
+**/evidences
+**/*.log
+**/logs
+
+# Artefatos de build, dependências e caches
+**/target
+**/.next
+**/node_modules
+**/coverage
+**/*.tsbuildinfo
+**/.cache
+**/.m2
+**/.npm
+**/.eslintcache
