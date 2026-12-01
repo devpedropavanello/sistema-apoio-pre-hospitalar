@@ -108,11 +108,12 @@ trim() {
 scriptDir="$(dirname "$0")"
 scriptName="$(basename "$0")"
 
-# parse distributionUrl and optional distributionSha256Sum, requires .mvn/wrapper/maven-wrapper.properties
+# parse distributionUrl and optional distributionSha256Sum (.zip) and distributionTarGzSha256Sum (.tar.gz), requires .mvn/wrapper/maven-wrapper.properties
 while IFS="=" read -r key value; do
   case "${key-}" in
   distributionUrl) distributionUrl=$(trim "${value-}") ;;
   distributionSha256Sum) distributionSha256Sum=$(trim "${value-}") ;;
+  distributionTarGzSha256Sum) distributionTarGzSha256Sum=$(trim "${value-}") ;;
   esac
 done <"$scriptDir/.mvn/wrapper/maven-wrapper.properties"
 [ -n "${distributionUrl-}" ] || die "cannot read distributionUrl property in $scriptDir/.mvn/wrapper/maven-wrapper.properties"
@@ -222,19 +223,33 @@ elif set_java_home; then
   "$(native_path "$JAVACMD")" -cp "$(native_path "$TMP_DOWNLOAD_DIR")" Downloader "$distributionUrl" "$(native_path "$targetZip")"
 fi
 
-# If specified, validate the SHA-256 sum of the Maven distribution zip file
-if [ -n "${distributionSha256Sum-}" ]; then
+# If any checksum property is declared, validate the SHA-256 sum of the archive actually downloaded:
+# distributionSha256Sum for the .zip and distributionTarGzSha256Sum for the .tar.gz
+if [ -n "${distributionSha256Sum+set}" ] || [ -n "${distributionTarGzSha256Sum+set}" ]; then
   distributionSha256Result=false
+  case "$distributionUrlName" in
+  *.tar.gz) distributionChecksumKey=distributionTarGzSha256Sum distributionChecksum="${distributionTarGzSha256Sum-}" ;;
+  *) distributionChecksumKey=distributionSha256Sum distributionChecksum="${distributionSha256Sum-}" ;;
+  esac
   if [ "$MVN_CMD" = mvnd.sh ]; then
     echo "Checksum validation is not supported for maven-mvnd." >&2
     echo "Please disable validation by removing 'distributionSha256Sum' from your maven-wrapper.properties." >&2
     exit 1
-  elif command -v sha256sum >/dev/null; then
-    if echo "$distributionSha256Sum  $TMP_DOWNLOAD_DIR/$distributionUrlName" | sha256sum -c - >/dev/null 2>&1; then
+  fi
+  is_sha256() {
+    case "${1-}" in *[!0-9a-f]*) return 1 ;; esac
+    [ "${#1}" -eq 64 ]
+  }
+  [ -z "${distributionSha256Sum+set}" ] || is_sha256 "$distributionSha256Sum" || die "Error: distributionSha256Sum in $scriptDir/.mvn/wrapper/maven-wrapper.properties must be 64 lowercase hexadecimal characters."
+  [ -z "${distributionTarGzSha256Sum+set}" ] || is_sha256 "$distributionTarGzSha256Sum" || die "Error: distributionTarGzSha256Sum in $scriptDir/.mvn/wrapper/maven-wrapper.properties must be 64 lowercase hexadecimal characters."
+  [ -n "$distributionChecksum" ] || die "Error: $distributionChecksumKey is required in $scriptDir/.mvn/wrapper/maven-wrapper.properties to validate $distributionUrlName, refusing to install an unverified Maven distribution."
+  verbose "Validating $distributionUrlName with $distributionChecksumKey"
+  if command -v sha256sum >/dev/null; then
+    if echo "$distributionChecksum  $TMP_DOWNLOAD_DIR/$distributionUrlName" | sha256sum -c - >/dev/null 2>&1; then
       distributionSha256Result=true
     fi
   elif command -v shasum >/dev/null; then
-    if echo "$distributionSha256Sum  $TMP_DOWNLOAD_DIR/$distributionUrlName" | shasum -a 256 -c >/dev/null 2>&1; then
+    if echo "$distributionChecksum  $TMP_DOWNLOAD_DIR/$distributionUrlName" | shasum -a 256 -c >/dev/null 2>&1; then
       distributionSha256Result=true
     fi
   else
