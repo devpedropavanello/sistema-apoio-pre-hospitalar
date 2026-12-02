@@ -1,0 +1,93 @@
+# Ingresso HTTPS local da stack de demonstração (compose.demo.yaml).
+#
+# Parâmetros públicos vêm do ambiente do contêiner (infra/demo/.env.example):
+#   DEMO_PORTAL_HOST, DEMO_IDENTITY_HOST, DEMO_HTTPS_PORT.
+# O certificado e a chave do servidor são montados somente leitura em /run/tls (SAN dos dois
+# hosts). Não há ACME, nem interface administrativa, nem porta HTTP adicional.
+{
+	admin off
+	auto_https off
+	servers {
+		strict_sni_host on
+	}
+}
+
+# Cabeçalhos de confiança: a borda é a única origem de X-Forwarded-*. Sem trusted_proxies, o
+# reverse_proxy do Caddy DESCARTA X-Forwarded-For/Host/Proto enviados pelo cliente e os
+# reescreve (comportamento padrão, verificado nos testes da DEPLOY-02); Proto e Port são
+# fixados abaixo. Cabeçalhos alternativos de identidade da requisição são removidos. Origin e
+# Host originais são preservados.
+(encaminhar) {
+	header_up -Forwarded
+	header_up -X-Forwarded-Server
+	header_up -X-Forwarded-Ssl
+	header_up -X-Forwarded-Prefix
+	header_up -X-Forwarded-Uri
+	header_up -X-Real-Ip
+	header_up -X-Original-Host
+	header_up -X-Original-Url
+	header_up -X-Rewrite-Url
+	header_up -Front-End-Https
+	header_up -X-Http-Method-Override
+	header_up X-Forwarded-Port {$DEMO_HTTPS_PORT}
+	header_up X-Forwarded-Proto https
+}
+
+# Registro de acesso sem query string (URI, Referer e Location), cookies, autorização ou corpos:
+# o callback OIDC e a autorização PAR carregam code, state e request_uri na query e nos
+# redirecionamentos.
+(registro) {
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp \?.* ?[redigido]
+				request>headers>Referer regexp \?.* ?[redigido]
+				resp_headers>Location regexp \?.* ?[redigido]
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>Proxy-Authorization delete
+				resp_headers>Set-Cookie delete
+			}
+		}
+	}
+}
+
+https://{$DEMO_PORTAL_HOST}:{$DEMO_HTTPS_PORT} {
+	tls /run/tls/server.pem /run/tls/server-key.pem
+	import registro
+	reverse_proxy web:3000 {
+		import encaminhar
+	}
+}
+
+# Identidade: lista positiva sobre a URI bruta (caminho codificado, como recebido) do realm
+# da aplicação. O caminho decodificado não pode conter sequências de travessia, barras
+# duplas, barra invertida, ponto e vírgula ou "%". Console, Admin REST, realm master,
+# health, métricas e contas ficam sem rota.
+https://{$DEMO_IDENTITY_HOST}:{$DEMO_HTTPS_PORT} {
+	tls /run/tls/server.pem /run/tls/server-key.pem
+	import registro
+
+	@fluxo_oidc {
+		method GET HEAD POST
+		expression `{http.request.uri}.matches("^/(realms/pre-hospitalar/(\\.well-known/openid-configuration|protocol/openid-connect/(auth|token|certs|ext/par/request)|login-actions/(authenticate|required-action|restart))|resources/[A-Za-z0-9._-]+/(login|common)/[A-Za-z0-9._/-]+\\.(css|js|map|png|jpg|svg|ico|woff2?|ttf|eot))(\\?[^#]*)?$") && !{http.request.uri.path}.matches("(\\.\\.|//|\\\\|;|%)")`
+	}
+
+	handle @fluxo_oidc {
+		reverse_proxy keycloak:8080 {
+			import encaminhar
+		}
+	}
+
+	handle {
+		respond "Não encontrado" 404
+	}
+}
+
+# Qualquer outro nome de host (SNI ou Host) é recusado, sem proxy e sem redirecionamento.
+https://:{$DEMO_HTTPS_PORT} {
+	tls /run/tls/server.pem /run/tls/server-key.pem
+	respond "Host não autorizado" 421
+}
