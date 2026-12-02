@@ -1,0 +1,415 @@
+# Stack integrada e persistente de DEMONSTRAÇÃO LOCAL (DEPLOY-02). Não é uma composição de
+# produção, não foi homologada para uso clínico e NÃO deve ser exposta fora de 127.0.0.1.
+#
+# Uso (detalhes, preparação inicial e operação em docs/implantacao-demo.md):
+#   export DEMO_RUNTIME_DIR=<DEMO_STATE_DIR>   # contém o .env desta stack
+#   docker compose --env-file "$DEMO_RUNTIME_DIR/.env" -p pre-hospitalar-demo \
+#     -f infra/compose.demo.yaml up -d --wait --no-build --pull never
+#
+# Use SEMPRE o mesmo nome de projeto (-p), o mesmo arquivo e o mesmo .env: o nome do projeto
+# prefixa os volumes (app_data e identity_data) e as redes. Outro nome seleciona outros
+# volumes, vazios, e exige nova preparação (o guard dos bancos recusa clusters inexistentes).
+#
+# Seis serviços permanentes: proxy, web, api, app-postgres, keycloak e identity-postgres.
+# Sem container_name, sem redes ou volumes externos, sem portas publicadas além de
+# 127.0.0.1:${DEMO_HTTPS_PORT}. Segredos e referências ficam fora do repositório e das imagens.
+
+name: ${COMPOSE_PROJECT_NAME:-pre-hospitalar-demo}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-endurecimento: &endurecimento
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  restart: unless-stopped
+  pull_policy: never
+  logging: *logging
+
+x-capacidades-postgres: &capacidades-postgres
+  cap_add:
+    - CHOWN
+    - DAC_OVERRIDE
+    - FOWNER
+    - SETGID
+    - SETUID
+
+services:
+  proxy:
+    <<: *endurecimento
+    image: ${DEMO_PROXY_IMAGE:?Defina DEMO_PROXY_IMAGE}
+    command:
+      - caddy
+      - run
+      - --config
+      - /etc/caddy/Caddyfile
+      - --adapter
+      - caddyfile
+    user: "65532:65532"
+    read_only: true
+    environment:
+      DEMO_PORTAL_HOST: ${DEMO_PORTAL_HOST:?Defina DEMO_PORTAL_HOST}
+      DEMO_IDENTITY_HOST: ${DEMO_IDENTITY_HOST:?Defina DEMO_IDENTITY_HOST}
+      DEMO_HTTPS_PORT: ${DEMO_HTTPS_PORT:?Defina DEMO_HTTPS_PORT}
+      SSL_CERT_FILE: /run/tls-ca/ca.pem
+    extra_hosts:
+      - "${DEMO_PORTAL_HOST}:127.0.0.1"
+      - "${DEMO_IDENTITY_HOST}:127.0.0.1"
+    ports:
+      - target: ${DEMO_HTTPS_PORT}
+        published: "${DEMO_HTTPS_PORT}"
+        host_ip: 127.0.0.1
+        protocol: tcp
+        mode: ingress
+    volumes:
+      - type: bind
+        source: ./demo/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DEMO_STATE_DIR:?Defina DEMO_STATE_DIR}/tls
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DEMO_STATE_DIR}/ca
+        target: /run/tls-ca
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /data:uid=65532,gid=65532,mode=0700
+      - /config:uid=65532,gid=65532,mode=0700
+      - /tmp:uid=65532,gid=65532,mode=0700
+    networks:
+      entrada: {}
+      http_app:
+        aliases:
+          - ${DEMO_PORTAL_HOST}
+          - ${DEMO_IDENTITY_HOST}
+      http_identidade:
+        ipv4_address: ${DEMO_IDENTITY_PROXY_IP:?Defina DEMO_IDENTITY_PROXY_IP}
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - https://${DEMO_PORTAL_HOST}:${DEMO_HTTPS_PORT}/
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    stop_grace_period: 15s
+
+  web:
+    <<: *endurecimento
+    image: ${DEMO_WEB_IMAGE:?Defina DEMO_WEB_IMAGE}
+    build:
+      context: ../frontend
+      args:
+        BUILD_REVISION: ${BUILD_REVISION:?Defina BUILD_REVISION}
+    entrypoint:
+      - node
+      - --env-file=/run/secrets/bff_oidc_env
+      - node_modules/next/dist/bin/next
+    command:
+      - start
+      - --hostname
+      - 0.0.0.0
+      - --port
+      - "3000"
+    read_only: true
+    group_add:
+      - "${DEMO_SECRET_GID:?Defina DEMO_SECRET_GID}"
+    environment:
+      NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: "1"
+      NODE_EXTRA_CA_CERTS: /run/tls-ca/ca.pem
+      BFF_OIDC_ISSUER: https://${DEMO_IDENTITY_HOST}:${DEMO_HTTPS_PORT}/realms/pre-hospitalar
+      BFF_PUBLIC_ORIGIN: https://${DEMO_PORTAL_HOST}:${DEMO_HTTPS_PORT}
+      BFF_OIDC_CLIENT_ID: pre-hospitalar-bff
+      BFF_OIDC_MINIMUM_ACR: "2"
+      BACKEND_API_ORIGIN: http://api:8080
+      BFF_TRANSCRICAO_ENABLED: "false"
+    secrets:
+      - bff_oidc_env
+    volumes:
+      - type: bind
+        source: ${DEMO_STATE_DIR}/ca
+        target: /run/tls-ca
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=0700
+      - /app/.next/cache:uid=1000,gid=1000,mode=0700
+    networks:
+      - http_app
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    stop_grace_period: 15s
+
+  api:
+    <<: *endurecimento
+    image: ${DEMO_API_IMAGE:?Defina DEMO_API_IMAGE}
+    build:
+      context: ../backend
+    command:
+      - -Djavax.net.ssl.trustStore=/run/tls-ca/truststore.p12
+      - -Djavax.net.ssl.trustStoreType=PKCS12
+      - -Djavax.net.ssl.trustStorePassword=changeit
+      - -jar
+      - /app/app.jar
+    read_only: true
+    group_add:
+      - "${DEMO_SECRET_GID}"
+    environment:
+      SPRING_CONFIG_IMPORT: configtree:/run/secrets/
+      DB_URL: jdbc:postgresql://app-postgres:5432/${DEMO_APP_DB_NAME:?Defina DEMO_APP_DB_NAME}
+      DB_USERNAME: ${DEMO_APP_DB_OWNER:?Defina DEMO_APP_DB_OWNER}
+      OIDC_ISSUER_URI: https://${DEMO_IDENTITY_HOST}:${DEMO_HTTPS_PORT}/realms/pre-hospitalar
+      OIDC_JWK_SET_URI: https://${DEMO_IDENTITY_HOST}:${DEMO_HTTPS_PORT}/realms/pre-hospitalar/protocol/openid-connect/certs
+      OIDC_AUDIENCES: pre-hospitalar-api
+      OIDC_AUTHORIZED_PARTY: pre-hospitalar-bff
+      OIDC_MINIMUM_ACR: "2"
+      GROQ_TRANSCRICAO_ENABLED: "false"
+      TRANSCRICAO_HTTP_ENABLED: "false"
+      GEMINI_ESTRUTURACAO_ENABLED: "false"
+    secrets:
+      - source: app_db_password
+        target: spring.datasource.password
+    volumes:
+      - type: bind
+        source: ${DEMO_STATE_DIR}/ca
+        target: /run/tls-ca
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=0700
+    depends_on:
+      app-postgres:
+        condition: service_healthy
+    networks:
+      - http_app
+      - db_app
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - |-
+          exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/v1/ocorrencias HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && head -n 1 <&3 | grep -q ' 401 '
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    stop_grace_period: 30s
+
+  app-postgres:
+    <<: [*endurecimento, *capacidades-postgres]
+    image: ${DEMO_POSTGRES_IMAGE:?Defina DEMO_POSTGRES_IMAGE}
+    entrypoint:
+      - /bin/bash
+      - /usr/local/bin/proteger-postgres.sh
+    command:
+      - postgres
+    group_add:
+      - "${DEMO_SECRET_GID}"
+    environment:
+      PGDATA: /var/lib/postgresql/data
+      POSTGRES_DB: ${DEMO_APP_DB_NAME}
+      POSTGRES_USER: ${DEMO_APP_DB_ADMIN_USER:?Defina DEMO_APP_DB_ADMIN_USER}
+      POSTGRES_PASSWORD_FILE: /run/secrets/app_db_admin_password
+      DEMO_PG_NOME: app-postgres
+      DEMO_PG_REFERENCIA: /run/demo/referencia/system-identifier
+    secrets:
+      - app_db_admin_password
+    volumes:
+      - type: volume
+        source: app_data
+        target: /var/lib/postgresql/data
+      - type: bind
+        source: ./demo/proteger-postgres-app.sh
+        target: /usr/local/bin/proteger-postgres.sh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DEMO_STATE_DIR}/referencias/app-postgres
+        target: /run/demo/referencia
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - db_app
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -h 127.0.0.1 -p 5432 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    stop_grace_period: 30s
+
+  keycloak:
+    <<: *endurecimento
+    image: ${DEMO_KEYCLOAK_IMAGE:?Defina DEMO_KEYCLOAK_IMAGE}
+    entrypoint:
+      - /bin/bash
+      - /opt/demo/keycloak-launcher.sh
+    command:
+      - start
+    group_add:
+      - "${DEMO_SECRET_GID}"
+    environment:
+      KC_DB: postgres
+      KC_DB_URL_HOST: identity-postgres
+      KC_DB_URL_PORT: "5432"
+      KC_DB_URL_DATABASE: ${DEMO_IDENTITY_DB_NAME:?Defina DEMO_IDENTITY_DB_NAME}
+      KC_DB_USERNAME: ${DEMO_IDENTITY_DB_OWNER:?Defina DEMO_IDENTITY_DB_OWNER}
+      KC_DB_PASSWORD_FILE: /run/secrets/identity_db_password
+      KC_HOSTNAME: https://${DEMO_IDENTITY_HOST}:${DEMO_HTTPS_PORT}
+      KC_HOSTNAME_STRICT: "true"
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "false"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_PROXY_TRUSTED_ADDRESSES: ${DEMO_IDENTITY_PROXY_IP}
+      KC_CACHE: local
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+    secrets:
+      - identity_db_password
+    volumes:
+      - type: bind
+        source: ./demo/keycloak-launcher.sh
+        target: /opt/demo/keycloak-launcher.sh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./keycloak/pre-hospitalar-realm.json
+        target: /opt/demo/realm/pre-hospitalar-realm.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./keycloak/themes/apoio-profissional
+        target: /opt/keycloak/themes/apoio-profissional
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      identity-postgres:
+        condition: service_healthy
+    networks:
+      - http_identidade
+      - db_identidade
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - |-
+          exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\r\n\r\n' >&3 && head -n 1 <&3 | grep -q ' 200 '
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    stop_grace_period: 60s
+
+  identity-postgres:
+    <<: [*endurecimento, *capacidades-postgres]
+    image: ${DEMO_POSTGRES_IMAGE}
+    entrypoint:
+      - /bin/bash
+      - /usr/local/bin/proteger-postgres.sh
+    command:
+      - postgres
+    group_add:
+      - "${DEMO_SECRET_GID}"
+    environment:
+      PGDATA: /var/lib/postgresql/data
+      POSTGRES_DB: ${DEMO_IDENTITY_DB_NAME}
+      POSTGRES_USER: ${DEMO_IDENTITY_DB_ADMIN_USER:?Defina DEMO_IDENTITY_DB_ADMIN_USER}
+      POSTGRES_PASSWORD_FILE: /run/secrets/identity_db_admin_password
+      DEMO_PG_NOME: identity-postgres
+      DEMO_PG_REFERENCIA: /run/demo/referencia/system-identifier
+    secrets:
+      - identity_db_admin_password
+    volumes:
+      - type: volume
+        source: identity_data
+        target: /var/lib/postgresql/data
+      - type: bind
+        source: ./demo/proteger-postgres-app.sh
+        target: /usr/local/bin/proteger-postgres.sh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DEMO_STATE_DIR}/referencias/identity-postgres
+        target: /run/demo/referencia
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - db_identidade
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -h 127.0.0.1 -p 5432 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    stop_grace_period: 30s
+
+networks:
+  entrada: {}
+  http_app:
+    internal: true
+  http_identidade:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${DEMO_IDENTITY_PROXY_SUBNET:?Defina DEMO_IDENTITY_PROXY_SUBNET}
+  db_app:
+    internal: true
+  db_identidade:
+    internal: true
+
+volumes:
+  app_data: {}
+  identity_data: {}
+
+secrets:
+  app_db_admin_password:
+    file: ${DEMO_STATE_DIR}/secrets/app-db-admin-password
+  app_db_password:
+    file: ${DEMO_STATE_DIR}/secrets/app-db-password
+  identity_db_admin_password:
+    file: ${DEMO_STATE_DIR}/secrets/identity-db-admin-password
+  identity_db_password:
+    file: ${DEMO_STATE_DIR}/secrets/identity-db-password
+  bff_oidc_env:
+    file: ${DEMO_STATE_DIR}/secrets/bff-oidc.env
