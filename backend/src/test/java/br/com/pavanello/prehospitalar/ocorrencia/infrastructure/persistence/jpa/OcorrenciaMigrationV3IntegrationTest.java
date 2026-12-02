@@ -169,7 +169,7 @@ class OcorrenciaMigrationV3IntegrationTest {
     @Test
     void migraBancoVazioAteV3SemMigrationsPendentes() throws Exception {
         try (PostgreSQLContainer container = iniciarBancoDescartavel()) {
-            Flyway completo = flywayComAlvo(container, "latest");
+            Flyway completo = flywayComAlvo(container, "3");
 
             assertEquals(3, completo.migrate().migrationsExecuted);
 
@@ -189,7 +189,7 @@ class OcorrenciaMigrationV3IntegrationTest {
             Flyway somenteV2 = flywayComAlvo(container, "2");
             assertEquals(2, somenteV2.migrate().migrationsExecuted);
             assertEquals("2", somenteV2.info().current().getVersion().getVersion());
-            assertEquals(List.of("3"), versoesPendentes(flywayComAlvo(container, "latest")));
+            assertEquals(List.of("3"), versoesPendentes(flywayComAlvo(container, "3")));
             inserirOcorrenciasSinteticasAteV2(container);
 
             EstadoDoBanco antes = capturarEstado(container);
@@ -197,7 +197,7 @@ class OcorrenciaMigrationV3IntegrationTest {
             assertEquals(OCORRENCIAS_SINTETICAS_ATE_V2.size(), antes.dados().size());
             assertEquals(18, antes.constraints().size());
 
-            Flyway completo = flywayComAlvo(container, "latest");
+            Flyway completo = flywayComAlvo(container, "3");
             assertEquals(1, completo.migrate().migrationsExecuted);
 
             EstadoDoBanco depois = capturarEstado(container);
@@ -218,7 +218,7 @@ class OcorrenciaMigrationV3IntegrationTest {
     @Test
     void bancoMigradoAceitaMetadadosValidosERecusaCombinacoesInvalidas() throws Exception {
         try (PostgreSQLContainer container = iniciarBancoDescartavel()) {
-            assertEquals(3, flywayComAlvo(container, "latest").migrate().migrationsExecuted);
+            assertEquals(3, flywayComAlvo(container, "3").migrate().migrationsExecuted);
 
             assertAceita(container, 0.0, 0.0, null, 0.0, "DISPOSITIVO", null, null, true);
             assertAceita(container, null, null, "Rua", null, null, "SUGESTAO", false, false);
@@ -254,7 +254,7 @@ class OcorrenciaMigrationV3IntegrationTest {
     @Test
     void dependenciasDoEnderecoRecusamTextoSemConteudoSegundoODominio() throws Exception {
         try (PostgreSQLContainer container = iniciarBancoDescartavel()) {
-            assertEquals(3, flywayComAlvo(container, "latest").migrate().migrationsExecuted);
+            assertEquals(3, flywayComAlvo(container, "3").migrate().migrationsExecuted);
 
             for (DependenciaDoEndereco dependencia : DEPENDENCIAS_DO_ENDERECO) {
                 for (String endereco : ENDERECOS_SEM_CONTEUDO_ACEITOS_PELA_V1) {
@@ -276,7 +276,7 @@ class OcorrenciaMigrationV3IntegrationTest {
     @Test
     void dependenciasDoEnderecoAceitamEnderecoComConteudo() throws Exception {
         try (PostgreSQLContainer container = iniciarBancoDescartavel()) {
-            assertEquals(3, flywayComAlvo(container, "latest").migrate().migrationsExecuted);
+            assertEquals(3, flywayComAlvo(container, "3").migrate().migrationsExecuted);
 
             for (DependenciaDoEndereco dependencia : DEPENDENCIAS_DO_ENDERECO) {
                 for (String endereco : ENDERECOS_COM_CONTEUDO) {
@@ -302,7 +302,7 @@ class OcorrenciaMigrationV3IntegrationTest {
         candidatos.addAll(CARACTERES_PRESERVADOS_PELO_STRIP);
 
         try (PostgreSQLContainer container = iniciarBancoDescartavel()) {
-            assertEquals(3, flywayComAlvo(container, "latest").migrate().migrationsExecuted);
+            assertEquals(3, flywayComAlvo(container, "3").migrate().migrationsExecuted);
 
             List<String> divergencias = new ArrayList<>();
             for (DependenciaDoEndereco dependencia : DEPENDENCIAS_DO_ENDERECO) {
@@ -322,7 +322,7 @@ class OcorrenciaMigrationV3IntegrationTest {
     @Test
     void linhasSemOsNovosMetadadosNaoRecebemAExigenciaReforcada() throws Exception {
         try (PostgreSQLContainer container = iniciarBancoDescartavel()) {
-            assertEquals(3, flywayComAlvo(container, "latest").migrate().migrationsExecuted);
+            assertEquals(3, flywayComAlvo(container, "3").migrate().migrationsExecuted);
 
             assertAceita(container, 1.0, 2.0, "\t", null, null, null, null, null);
             assertAceita(container, null, null, "\t", null, null, null, null, null);
@@ -399,7 +399,7 @@ class OcorrenciaMigrationV3IntegrationTest {
 
     private static void assertReaplicacaoSemAlteracoes(PostgreSQLContainer container, EstadoDoBanco esperado)
             throws SQLException {
-        Flyway novamente = flywayComAlvo(container, "latest");
+        Flyway novamente = flywayComAlvo(container, "3");
 
         assertEquals(0, novamente.migrate().migrationsExecuted);
         assertEquals(esperado, capturarEstado(container));

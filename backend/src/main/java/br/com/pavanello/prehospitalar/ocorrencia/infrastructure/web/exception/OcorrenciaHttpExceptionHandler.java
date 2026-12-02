@@ -16,6 +16,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
+import br.com.pavanello.prehospitalar.ocorrencia.application.exception.ChaveIdempotenciaInvalidaException;
+import br.com.pavanello.prehospitalar.ocorrencia.application.exception.ConflitoIdempotenciaException;
 import br.com.pavanello.prehospitalar.ocorrencia.application.exception.OcorrenciaNaoEncontradaException;
 import br.com.pavanello.prehospitalar.ocorrencia.application.exception.ParametrosConsultaInvalidosException;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.AvaliacaoOcorrencia;
@@ -31,6 +33,9 @@ public class OcorrenciaHttpExceptionHandler extends ResponseEntityExceptionHandl
     static final String CODIGO_PARAMETRO_INVALIDO = "PARAMETRO_INVALIDO";
     static final String CODIGO_OCORRENCIA_NAO_ENCONTRADA = "OCORRENCIA_NAO_ENCONTRADA";
     static final String CODIGO_OCORRENCIA_JA_AVALIADA = "OCORRENCIA_JA_AVALIADA";
+    static final String CODIGO_CHAVE_IDEMPOTENCIA_INVALIDA = "CHAVE_IDEMPOTENCIA_INVALIDA";
+    static final String CODIGO_CHAVE_IDEMPOTENCIA_CONFLITANTE = "CHAVE_IDEMPOTENCIA_CONFLITANTE";
+    static final String CAMPO_CHAVE_IDEMPOTENCIA = "Idempotency-Key";
 
     private static final String RESTRICAO_NOT_BLANK = "NotBlank";
 
@@ -69,6 +74,30 @@ public class OcorrenciaHttpExceptionHandler extends ResponseEntityExceptionHandl
         problema.setProperty("codigo", CODIGO_PARAMETRO_INVALIDO);
 
         return handleExceptionInternal(ex, problema, new HttpHeaders(), HttpStatus.BAD_REQUEST, request);
+    }
+
+    @ExceptionHandler(ChaveIdempotenciaInvalidaException.class)
+    ResponseEntity<Object> handleChaveIdempotenciaInvalida(ChaveIdempotenciaInvalidaException ex, WebRequest request) {
+        ProblemDetail problema = ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_REQUEST,
+                "Revise o cabeçalho informado.");
+        problema.setTitle("Cabeçalho inválido");
+        problema.setProperty("campo", CAMPO_CHAVE_IDEMPOTENCIA);
+        problema.setProperty("codigo", CODIGO_CHAVE_IDEMPOTENCIA_INVALIDA);
+
+        return handleExceptionInternal(ex, problema, new HttpHeaders(), HttpStatus.BAD_REQUEST, request);
+    }
+
+    @ExceptionHandler(ConflitoIdempotenciaException.class)
+    ResponseEntity<Object> handleConflitoIdempotencia(ConflitoIdempotenciaException ex, WebRequest request) {
+        ProblemDetail problema = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT,
+                "A chave informada já foi utilizada com conteúdo diferente.");
+        problema.setTitle("Chave de idempotência em conflito");
+        problema.setProperty("campo", CAMPO_CHAVE_IDEMPOTENCIA);
+        problema.setProperty("codigo", CODIGO_CHAVE_IDEMPOTENCIA_CONFLITANTE);
+
+        return handleExceptionInternal(ex, problema, new HttpHeaders(), HttpStatus.CONFLICT, request);
     }
 
     @ExceptionHandler(OcorrenciaNaoEncontradaException.class)

@@ -191,10 +191,10 @@ class OcorrenciaSchemaIntegrationTest {
     }
 
     @Test
-    void migrationsV1AV3ForamAplicadasERegistradasNoFlyway() throws Exception {
-        assertEquals(3, flyway.info().applied().length);
+    void migrationsV1AV4ForamAplicadasERegistradasNoFlyway() throws Exception {
+        assertEquals(4, flyway.info().applied().length);
         assertEquals(0, flyway.info().pending().length);
-        assertEquals("3", flyway.info().current().getVersion().getVersion());
+        assertEquals("4", flyway.info().current().getVersion().getVersion());
         assertTrue(flyway.validateWithResult().validationSuccessful);
 
         List<String> historico = consultarLinhas(
@@ -204,7 +204,8 @@ class OcorrenciaSchemaIntegrationTest {
         assertEquals(List.of(
                 "1|create ocorrencias|SQL|true",
                 "2|add avaliacao ocorrencias|SQL|true",
-                "3|add metadados localizacao ocorrencias|SQL|true"
+                "3|add metadados localizacao ocorrencias|SQL|true",
+                "4|create ocorrencia idempotencias|SQL|true"
         ), historico);
     }
 
