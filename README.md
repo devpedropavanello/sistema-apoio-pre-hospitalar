@@ -312,9 +312,34 @@ O corpo da requisição não é registrado em log. Na falha inesperada, o log re
 
 ### Confirmação transacional e duplicidade
 
-O `201` só é devolvido depois que o caso de uso retorna normalmente pelo proxy do Spring. O controller não é transacional. Como a propagação é `REQUIRED` e não há transação externa no fluxo HTTP, a transação do serviço é confirmada antes do retorno. Falhas durante o `commit` não são cobertas por teste, e uma queda de conexão nesse momento pode deixar o resultado indeterminado para o cliente.
+O `201` só é devolvido depois que o caso de uso retorna normalmente pelo proxy do Spring. O controller não é transacional. Como a propagação é `REQUIRED` e não há transação externa no fluxo HTTP, a transação do serviço é confirmada antes do retorno.
 
-Não há idempotência: repetir a mesma requisição cria outra ocorrência, com outro `id`.
+Cobertura de falhas no `commit`:
+
+- **Falha no `commit` por violação da FK diferida:** validada (`SQLSTATE 23503`), com rollback e reutilização da chave.
+- **Perda de conexão durante o `commit`:** não validada; o resultado pode ficar indeterminado para o cliente.
+- **Perda real da resposta HTTP após o `commit`:** não validada; o reenvio foi apenas simulado, descartando-se o resultado recebido.
+
+Sem o cabeçalho `Idempotency-Key`, o comportamento é o legado: repetir a mesma requisição cria outra ocorrência, com outro `id`.
+
+#### Idempotência opcional (`Idempotency-Key`)
+
+O backend aceita, de forma opcional, o cabeçalho `Idempotency-Key` com um UUID aleatório (v4, formato canônico de 36 caracteres, sem distinção entre maiúsculas e minúsculas). A chave identifica uma tentativa lógica de registro e permanece associada ao resultado original, inclusive após reinicialização, pois é persistida no PostgreSQL (tabela `ocorrencia_idempotencias`, migration `V4`) na mesma transação da ocorrência. A chave não substitui autenticação nem autorização, e o valor não é registrado em log.
+
+| Cenário | Resposta |
+| --- | --- |
+| Sem o cabeçalho | Comportamento legado (`201`, nova ocorrência a cada requisição) |
+| Chave válida inédita | `201` com o comprovante da nova ocorrência |
+| Mesma chave e mesmo conteúdo | `201` com o comprovante original (mesmos `id`, `status` e `registradaEm`), sem nova gravação |
+| Mesma chave e conteúdo diferente | `409` com `codigo` `CHAVE_IDEMPOTENCIA_CONFLITANTE`, sem nova gravação |
+| Cabeçalho presente e inválido (vazio, fora do formato, não v4, duplicado ou com vários valores) | `400` com `codigo` `CHAVE_IDEMPOTENCIA_INVALIDA` |
+| Conteúdo inválido | Contrato de validação existente (`422`); a chave não é reservada |
+
+- O conteúdo é comparado por um hash SHA-256 versionado (versão 1) de uma representação canônica dos valores já normalizados pelo domínio (descrição, telefone e todos os campos da localização). A tabela guarda somente a chave, a versão e o hash do conteúdo e a referência à ocorrência, nunca o conteúdo bruto.
+- A repetição devolve sempre o comprovante original, com `status` `RECEBIDA`, mesmo que a ocorrência já tenha sido avaliada; nenhum outro dado da ocorrência é devolvido e não há endpoint de consulta por chave.
+- A reserva da chave (`INSERT ... ON CONFLICT (chave) DO NOTHING`) e a gravação da ocorrência ocorrem na mesma transação (`READ COMMITTED`); requisições concorrentes com a mesma chave aguardam o desfecho da primeira. Se a transação for desfeita, a reserva também é, e a chave pode ser reutilizada.
+- Não há expiração, limpeza nem retenção das chaves, e as ocorrências anteriores à `V4` não recebem chave retroativa.
+- A obrigatoriedade da chave no ingresso remoto e o envio pelo BFF do frontend **não** estão implementados nesta etapa.
 
 ### Consultas HTTP protegidas
 
@@ -1114,7 +1139,7 @@ Valores dinâmicos dos testes (porta, `sub`, usuários e segredos sintéticos) n
 ## Limitações conhecidas
 
 - Os endpoints de negócio são o `POST /api/v1/ocorrencias` público, os dois `GET` protegidos (`/api/v1/ocorrencias` e `/api/v1/ocorrencias/{id}`) e a avaliação manual `POST /api/v1/ocorrencias/{id}/avaliacao` (papel `REGULADOR`, sem BFF nem interface que a consuma); a transcrição de áudio `POST /api/v1/transcricoes` está implementada no backend Spring e no BFF Next.js, ambos desabilitados por padrão, e a PWA já oferece captura e revisão humana do texto (IA-01.5 e IA-01.6); a validação integrada com fornecedor simulado foi executada na IA-01.7 (relatório em [`docs/validacao-ia-01-7.md`](docs/validacao-ia-01-7.md)), enquanto a validação com a Groq real, em navegador real com microfone e em Safari/iPhone **continua pendente**; não há contrato OpenAPI. Não há outro endpoint de atualização nem de exclusão. As consultas exigem token válido, papel `CENTRAL` ou `REGULADOR` e `acr` mínimo 2, e se restringem ao contexto acadêmico com dados sintéticos.
-- Não há idempotência: repetir o `POST` cria outra ocorrência. Resultados incertos no frontend não provocam reenvio automático.
+- A idempotência do `POST /api/v1/ocorrencias` é opcional e depende do cabeçalho `Idempotency-Key` (veja [Idempotência opcional](#idempotência-opcional-idempotency-key)); sem ele, repetir o `POST` cria outra ocorrência. O BFF e a PWA ainda não enviam a chave, e resultados incertos no frontend não provocam reenvio automático.
 - A PWA-02 está apenas parcialmente homologada e não há Service Worker nem suporte offline (veja [Status](#status) e [Validação integrada A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md)).
 - O PostgreSQL persistente de desenvolvimento possui histórico Flyway sem a `V1` aplicada, conforme diagnóstico anterior; aplicá-la depende de etapa autorizada específica.
 - A API não possui rate limiting nem HTTPS nativo; o HTTPS local da PWA é fornecido pelo Caddy. O CORS é restritivo: nenhuma origem está autorizada (veja [Segurança HTTP da API](#segurança-http-da-api)).
