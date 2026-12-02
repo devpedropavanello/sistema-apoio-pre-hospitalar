@@ -55,7 +55,7 @@ Também não há integração com SAMU, Bombeiros ou hospitais. Veja [Limitaçõ
 
 - `backend/`: API Java/Spring Boot e testes.
 - `frontend/`: frontend público Next.js (formulário de registro de ocorrência, BFF público de registro e manifesto da PWA em desenvolvimento), protótipo do BFF profissional (`src/app/api/profissional/`), interface profissional mínima (`src/app/profissional/` e `src/features/profissional/`) e seus testes.
-- `infra/`: Docker Compose e exemplo de configuração do PostgreSQL.
+- `infra/`: Docker Compose e exemplo de configuração do PostgreSQL; a stack integrada de demonstração (`compose.demo.yaml` e `demo/`) está descrita em [Stack integrada de demonstração (DEPLOY-02)](#stack-integrada-de-demonstração-deploy-02).
 - `docs/`: contratos e documentação técnica, incluindo o [contrato interno de consulta de ocorrências](docs/contratos/consulta-ocorrencias-interna.md), o [contrato HTTP protegido das consultas](docs/contratos/consulta-ocorrencias-http.md), o [contrato do BFF profissional](docs/contratos/bff-profissional-http.md) e os registros de validação da integração ([PWA-01-A4](docs/pwa-01-a4-validacao.md) e [A1 e PWA-02](docs/validacao-integrada-a1-e-pwa-02.md)).
 - `MotorPreAvaliacao` (`backend/.../ocorrencia/domain/service/`): motor técnico e determinístico de pré-avaliação, descrito no [contrato interno](docs/contratos/pre-avaliacao-interna.md). Ainda não realiza classificação clínica, sua indicação é sempre `INDETERMINADA` e não está integrado ao endpoint HTTP nem às consultas de ocorrências.
 - `AGENTS-projeto.md`: instruções específicas para agentes de desenvolvimento.
@@ -805,7 +805,7 @@ A exigência de confirmação explícita pertence somente a esta interface: o BF
 
 ## Imagens Docker da API e do frontend (DEPLOY-01)
 
-A DEPLOY-01 entrega duas imagens Docker independentes, construídas a partir das fontes, que dispensam Java, Maven e Node.js no host de execução: `backend/Dockerfile` (API Spring Boot) e `frontend/Dockerfile` (Next.js com o BFF). **A composição definitiva da stack (Docker Compose, proxy reverso, provisionamento do Keycloak) pertence à DEPLOY-02 e ainda não existe.** Esta etapa foi validada em um laboratório descartável (PostgreSQL 17.11 e Keycloak 26.8.1 em `tmpfs`, TLS por CA temporária, loopback) e **não autoriza exposição pública**.
+A DEPLOY-01 entrega duas imagens Docker independentes, construídas a partir das fontes, que dispensam Java, Maven e Node.js no host de execução: `backend/Dockerfile` (API Spring Boot) e `frontend/Dockerfile` (Next.js com o BFF). **A composição integrada e persistente da stack (Docker Compose, proxy reverso, provisionamento do Keycloak) é entregue pela DEPLOY-02 e está descrita em [Stack integrada de demonstração (DEPLOY-02)](#stack-integrada-de-demonstração-deploy-02).** Esta etapa foi validada em um laboratório descartável (PostgreSQL 17.11 e Keycloak 26.8.1 em `tmpfs`, TLS por CA temporária, loopback) e **não autoriza exposição pública**.
 
 ### Pré-requisitos e construção
 
@@ -876,10 +876,32 @@ Distinga: (1) processo em execução, (2) servidor HTTP disponível, (3) banco d
 
 ### Limitações da DEPLOY-01 e próximas etapas
 
-- Sem composição definitiva, proxy reverso, provisionador operacional do Keycloak, TLS de produção, Actuator, CI/CD e exposição externa (DEPLOY-02 a DEPLOY-04). Plataforma validada: `linux/amd64`.
+- Sem TLS de produção, Actuator, CI/CD e exposição externa (a composição, o proxy reverso e o provisionador do Keycloak vieram na DEPLOY-02; a proteção pré-login e o acesso remoto pertencem à DEPLOY-03, e a validação multiplataforma, à DEPLOY-04). Plataforma validada: `linux/amd64`.
 - Pendências para qualquer exposição pública: proteção pré-login contra acionamento *cross-site*, controle proporcional de admissão, revisão de segurança das bases e dos demais componentes, TLS confiável, validação dos navegadores suportados e proteção das superfícies administrativas.
 - O empacotamento sem testes (`-Dmaven.test.skip=true`) só constrói o artefato; os testes continuam sendo executados como descrito em [Testes e build](#testes-e-build).
 - A reprodutibilidade foi avaliada apenas para o JAR da API e para o `BUILD_ID` do Next.js. O JAR teve o mesmo SHA-256 em dois builds da DEPLOY-01 e na reconstrução da correção DEPLOY-01-R1. O `BUILD_ID` é determinístico para a mesma `BUILD_REVISION`, mas a saída do Next.js é **apenas parcialmente reprodutível**: em dois builds locais com a mesma revisão, arquivos como `prerender-manifest.json`, `server/preview-props.json`, `server/server-reference-manifest.*` e os rastros `trace` e `trace-build` divergiram, e o segundo build Docker do frontend não foi concluído por falha de DNS. As imagens não são afirmadas como idênticas byte a byte.
+
+## Stack integrada de demonstração (DEPLOY-02)
+
+A DEPLOY-02 entrega uma composição **local, persistente e integrada** com seis serviços permanentes (`proxy` Caddy, `web` Next.js/BFF, `api` Spring Boot, `app-postgres`, `keycloak` e `identity-postgres`), HTTPS local, Keycloak 26.8.1 em modo `start`, bancos independentes em volumes nomeados, segredos fora do repositório e das imagens, backup lógico e restauração. Arquivos: [`infra/compose.demo.yaml`](infra/compose.demo.yaml), [`infra/demo/`](infra/demo/) (Caddyfile, `.env.example`, guard dos clusters PostgreSQL, launcher do Keycloak e provisionador de identidade) e o guia completo [`docs/implantacao-demo.md`](docs/implantacao-demo.md).
+
+> **Não é uma composição de produção** nem foi homologada para uso clínico ou operacional. Usa dados e identidades **sintéticas**, publica somente `127.0.0.1:8443` e **não deve ser exposta**. A exposição pública, a proteção pré-login e o acesso remoto pertencem a etapas posteriores.
+
+**Pré-requisitos.** Docker e Docker Compose v2 (`linux/amd64`), `bash`, `openssl`, `jq` e `flock` (util-linux) no host; **sem** Java, Maven ou Node.js. Imagens já preparadas localmente (a stack nunca baixa nem constrói): `pre-hospitalar/api:deploy01-r1`, `pre-hospitalar/web:deploy01` e as imagens oficiais fixadas por digest (`postgres:17.11`, `quay.io/keycloak/keycloak:26.8.1`, `caddy:2.11.9-alpine`). A preparação inicial (estado externo, certificados descartáveis, segredos, inicialização e registro da identidade física dos clusters, barreira JDBC, bootstrap e importação do realm, provisionamento e ativação do TOTP) é feita **uma vez por projeto**, conforme o guia.
+
+**Comando cotidiano** (um único comando, após a preparação inicial), a partir da raiz do repositório:
+
+```bash
+export DEMO_RUNTIME_DIR="$HOME/.local/state/pre-hospitalar/demo"   # diretório de estado desta stack, fora do repositório
+docker compose --env-file "$DEMO_RUNTIME_DIR/.env" \
+  -p pre-hospitalar-demo \
+  -f infra/compose.demo.yaml \
+  up -d --wait --no-build --pull never
+```
+
+Portal: `https://portal.prehospitalar.test:8443/` (os nomes `*.prehospitalar.test` são resolvidos localmente; veja o guia para um navegador descartável com a CA da demonstração). Use sempre o **mesmo** projeto, arquivo e `.env`; outro nome de projeto seleciona outros volumes, vazios. Não use `down -v` como rotina. Reiniciar o `web` perde as sessões profissionais em memória; o registro público continua independente da identidade.
+
+**Cadeia de suprimentos.** Dois advisories atuais (`cross-spawn@7.0.6` e `minimatch@10.2.6`) afetam apenas a cadeia de desenvolvimento do ESLint e foram avaliados como não aplicáveis ao build e ao runtime das imagens, avaliação limitada à plataforma Linux, aos caminhos inspecionados e ao instantâneo arquivado (não é uma afirmação de ausência de vulnerabilidades); nenhuma dependência foi alterada, a automação de builds e a publicação de imagens estão **bloqueadas**. Condições para novos builds e a decisão completa estão no guia.
 
 ## Testes e build
 
