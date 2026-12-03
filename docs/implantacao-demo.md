@@ -19,7 +19,8 @@ restauração lógica.
   `certutil` (NSS).
 - As imagens já preparadas localmente (a stack **não baixa nem constrói**): `pre-hospitalar/api:deploy01-r1`,
   `pre-hospitalar/web:deploy01` e as três imagens oficiais fixadas por digest (seção 2).
-- Porta `8443` livre em `127.0.0.1`, uma sub-rede privada livre (por padrão `10.213.77.0/24`) e capacidade da VM Docker
+- Portas `8443` (ingresso HTTPS local) e `8081` (ingresso HTTP do portal cidadão, `DEMO_CIDADAO_HTTP_PORT`) livres em
+  `127.0.0.1`, uma sub-rede privada livre (por padrão `10.213.77.0/24`) e capacidade da VM Docker
   de cerca de 1,1 GiB para os seis serviços (observado: ver "Métricas observadas").
 
 Todos os comandos abaixo são executados **a partir da raiz do repositório**.
@@ -65,6 +66,26 @@ exigir_sessao() {
   [ "$e" = "$DEMO_RUNTIME_DIR" ] || { falhar "DEMO_STATE_DIR do .env difere de DEMO_RUNTIME_DIR"; return 1; }
 }
 concluir_etapa() { : > "$DEMO_RUNTIME_DIR/trabalho/etapas/$1" && echo "ETAPA CONCLUÍDA: $1"; }
+conferir_ingresso_cidadao() { # somente leitura: portas HTTPS e cidadã válidas e distintas; diretório da prova existente, antes de recriar proxy ou web
+  local cfg src   # O Compose recria o proxy e o web a cada "up" que altere o modelo; sem o diretório, o "up" falha e derruba o HTTPS local.
+  exigir_sessao || return 1
+  cfg="$(demo config --format json)" || { falhar "modelo Compose indisponível; ingresso cidadão não conferido; nenhum serviço foi alterado"; return 1; }
+  src="$(printf '%s' "$cfg" | jq -re '.services as $s | $s.proxy.environment as $p | [$s.proxy, $s.web | .volumes[]? | select(.target == "/run/ingresso-cidadao")] as $m
+      | if ([$p.DEMO_HTTPS_PORT, $p.DEMO_CIDADAO_HTTP_PORT] | all(type == "string" and test("^[1-9][0-9]{3,4}$") and (tonumber >= 1024 and tonumber <= 65535)))
+          and $p.DEMO_HTTPS_PORT != $p.DEMO_CIDADAO_HTTP_PORT
+          and ($s.proxy.ports | length) == 2 and ($s.proxy.ports | all(.host_ip == "127.0.0.1" and .protocol == "tcp" and (.published | tostring) == (.target | tostring)))
+          and ([$s.proxy.ports[] | .published | tostring] | sort) == ([$p.DEMO_HTTPS_PORT, $p.DEMO_CIDADAO_HTTP_PORT] | sort)
+          and ($m | length) == 2 and ($m | all(.type == "bind" and .read_only == true and .bind.create_host_path == false and (.source | type == "string" and startswith("/"))))
+          and ($m | map(.source) | unique | length) == 1
+        then $m[0].source else error("incoerente") end' 2>/dev/null)" \
+    || { falhar "ingresso cidadão incoerente no modelo efetivo (portas HTTPS e cidadã inválidas ou iguais, ou montagem da prova divergente no proxy e no web); nenhum serviço foi alterado"; return 1; }
+  { [ -d "$src" ] && [ -r "$src" ] && [ -x "$src" ]; } \
+    || { falhar "diretório da prova ausente, não é diretório ou inacessível: $src; crie-o vazio ANTES do up (install -d -m 0750 \"$src\", seção 25.4); nenhum serviço foi alterado"; return 1; }
+}
+subir_stack() { # argumentos do "up" (ex.: -d --wait --no-build --pull never [serviços]); só executa o "up" se a checagem do ingresso cidadão passar
+  conferir_ingresso_cidadao || return 1
+  demo up "$@"
+}
 exigir_etapa() { [ -f "$DEMO_RUNTIME_DIR/trabalho/etapas/$1" ] || { falhar "etapa '$1' não concluída; corrija a falha anterior"; return 1; }; }
 recusar_repeticao() { [ ! -f "$DEMO_RUNTIME_DIR/trabalho/etapas/$1" ] || { falhar "etapa '$1' já concluída neste estado; não será repetida"; return 1; }; }
 consumidores_inativos() { # projeto serviço...; confirmação POSITIVA: só autoriza ausência confirmada ou contêineres exited/created
@@ -261,7 +282,8 @@ gerar_segredos() {
     for n in app-db-admin-password app-db-password identity-db-admin-password identity-db-password \
              bootstrap-admin-senha operador-senha usuario-central-senha usuario-regulador-senha; do openssl rand -hex 24 > "$n" || exit 1; done
     printf 'BFF_OIDC_CLIENT_SECRET=%s\n' "$(openssl rand -hex 24)" > bff-oidc.env || exit 1
-    chmod 640 ./* ) || { falhar "falha ao gerar os segredos"; return 1; }
+    chmod 640 ./* || exit 1
+    install -d -m 0750 ingresso-cidadao ) || { falhar "falha ao gerar os segredos"; return 1; }
   concluir_etapa segredos
 }
 gerar_certificados() {
@@ -348,7 +370,7 @@ iniciar_api_primeira_vez() {
     || { falhar "consulta ao Docker falhou; ausência da API não confirmada"; return 1; }
   [ -z "$ids" ] || { falhar "já existe contêiner da API neste projeto; a primeira inicialização não se aplica"; return 1; }
   barreira_jdbc novo || { falhar "API NÃO iniciada (barreira JDBC reprovada)"; return 1; }
-  demo up -d --wait --no-build --pull never || { falhar "a subida integrada falhou"; return 1; }
+  subir_stack -d --wait --no-build --pull never || { falhar "a subida integrada falhou"; return 1; }
   concluir_etapa subida
 }
 provisionar_inicial() {
@@ -373,8 +395,9 @@ oidc_efetivo() { # imprime a configuração OIDC PÚBLICA efetiva do projeto da 
         and $s.web.environment.BFF_OIDC_ISSUER == $iss and $s.web.environment.BFF_PUBLIC_ORIGIN == $o and $s.web.environment.BFF_OIDC_CLIENT_ID == "pre-hospitalar-bff"
         and $s.api.environment.OIDC_ISSUER_URI == $iss and $s.api.environment.OIDC_JWK_SET_URI == ($iss + "/protocol/openid-connect/certs")
         and $s.api.environment.OIDC_AUTHORIZED_PARTY == "pre-hospitalar-bff"
-        and ($s.proxy.ports | length) == 1 and $s.proxy.ports[0].host_ip == "127.0.0.1"
-        and ($s.proxy.ports[0].published | tostring) == $p.DEMO_HTTPS_PORT and ($s.proxy.ports[0].target | tostring) == $p.DEMO_HTTPS_PORT
+        and ($s.proxy.ports | length) == 2 and ($s.proxy.ports | all(.host_ip == "127.0.0.1" and .protocol == "tcp" and (.published | tostring) == (.target | tostring)))
+        and ($p.DEMO_CIDADAO_HTTP_PORT | test("^[1-9][0-9]{3,4}$")) and $p.DEMO_CIDADAO_HTTP_PORT != $p.DEMO_HTTPS_PORT
+        and ([$s.proxy.ports[] | .published | tostring] | sort) == ([$p.DEMO_HTTPS_PORT, $p.DEMO_CIDADAO_HTTP_PORT] | sort)
       then {realm: "pre-hospitalar", cliente: "pre-hospitalar-bff", porta: $p.DEMO_HTTPS_PORT, emissor: $iss, origem_publica: $o, callback: ($o + "/api/profissional/auth/callback")}
       else error("incoerente") end' 2>/dev/null \
     || { falhar "configuração OIDC efetiva do projeto $PROJETO incoerente (emissor, origem pública, cliente, JWKS ou porta publicada)"; return 1; }
@@ -515,6 +538,7 @@ validar_restaurado() { # diretório-do-backup; não para nem inicia serviços e 
   validar_backup "$b" || return 1
   [ "$PROJETO" != "$(jq -r '.projeto' "$b/origem.json")" ] || { falhar "o destino é o próprio projeto de origem"; return 1; }
   consumidores_inativos "$PROJETO" api keycloak web proxy || { falhar "consumidores do destino não comprovadamente inativos"; return 1; }
+  conferir_ingresso_cidadao || { falhar "destino rejeitado (portas ou diretório da prova do ingresso cidadão)"; return 1; }
   barreira_jdbc restaurado "$b" || { falhar "destino rejeitado (barreira JDBC)"; return 1; }
   barreira_identidade restaurado "$b" || { falhar "destino rejeitado (barreira de identidade)"; return 1; }
   conferir_oidc_restaurado "$b" || { falhar "destino rejeitado (compatibilidade OIDC não comprovada)"; return 1; }
@@ -533,8 +557,30 @@ inspecionar_conteiner_origem() { # id projeto estado serviço; imprime o estado;
   [ "${r#*|}" = "$esperado" ] || { falhar "$s do projeto $op: labels, arquivo Compose, referência ou volume divergentes do estado de origem (um contêiner avulso de compose run não substitui o serviço permanente)"; return 1; }
   printf '%s' "${r%%|*}"
 }
+publicacoes_aceitas_origem() { # estado-de-origem projeto-de-origem; imprime os DOIS conjuntos aceitos (legado; atualizado), um por linha
+  local oe="$1" op="$2" cfg   # Valores esperados vêm da configuração efetiva da origem (.env + modelo), nunca da quantidade de portas encontrada.
+  cfg="$(docker compose --env-file "$oe/.env" -p "$op" -f infra/compose.demo.yaml config --format json)" \
+    || { falhar "modelo Compose da origem indisponível; publicação esperada não determinada; origem não identificada"; return 1; }
+  printf '%s' "$cfg" | jq -r '.services.proxy as $x | $x.environment.DEMO_HTTPS_PORT as $h | $x.environment.DEMO_CIDADAO_HTTP_PORT as $c
+      | if ([$h, $c] | all(type == "string" and test("^[1-9][0-9]{3,4}$") and (tonumber >= 1024 and tonumber <= 65535))) and $h != $c
+          and ($x.ports | length) == 2 and ($x.ports | all(.host_ip == "127.0.0.1" and .protocol == "tcp" and (.published | tostring) == (.target | tostring)))
+          and ([$x.ports[] | .published | tostring] | sort) == ([$h, $c] | sort)
+        then ("127.0.0.1:" + $h + "->" + $h + "/tcp") as $a | ("127.0.0.1:" + $c + "->" + $c + "/tcp") as $b | ([$a] | join(",")), ([$a, $b] | sort | join(","))
+        else error("incoerente") end' 2>/dev/null \
+    || { falhar "configuração efetiva da origem incoerente (portas HTTPS e cidadã inválidas, iguais ou divergentes das publicações do modelo); origem não identificada"; return 1; }
+}
+geracao_proxy_origem() { # id-do-contêiner-proxy; imprime "legado" ou "atualizado" pela configuração EFETIVA do contêiner, nunca pelas portas
+  local r   # legado: sem entrypoint e sem a montagem da prova; atualizado: launcher como entrypoint E montagem somente leitura da prova; qualquer outra combinação recusa
+  r="$(docker inspect -f '{{range .Config.Entrypoint}}[{{.}}]{{end}}|{{range .Mounts}}{{if eq .Destination "/run/ingresso-cidadao"}}{{.Type}}:{{.RW}};{{end}}{{end}}' "$1")" \
+    || { falhar "inspeção do proxy da origem falhou; geração do proxy não determinada; origem não identificada"; return 1; }
+  case "$r" in
+    '|') echo legado ;;
+    '[/bin/sh][/opt/demo/ingresso-cidadao-launcher.sh]|bind:false;') echo atualizado ;;
+    *) falhar "proxy da origem com indicadores inconsistentes ou geração indeterminada (entrypoint e montagem da prova do ingresso cidadão); origem não identificada"; return 1 ;;
+  esac
+}
 identificar_origem() { # diretório-do-backup estado-de-origem projeto-de-origem; identificação inequívoca, sem alterar nada.
-  local b="$1" oe="$2" op="$3" s sv ref ids v   # Define ORIGEM_IDS (serviço=ID dos seis contêineres) e ORIGEM_PUBLICACAO
+  local b="$1" oe="$2" op="$3" s sv ref ids v aceitas real geracao esperado   # Define ORIGEM_IDS (serviço=ID dos seis contêineres) e ORIGEM_PUBLICACAO
   ORIGEM_IDS=""; ORIGEM_PUBLICACAO=""
   [ -n "$op" ] || { falhar "informe o projeto de origem a interromper (confirmação explícita da troca)"; return 1; }
   [ "$op" = "$(jq -r '.projeto' "$b/origem.json")" ] || { falhar "o projeto de origem confirmado ($op) difere do registrado no backup"; return 1; }
@@ -560,10 +606,15 @@ identificar_origem() { # diretório-do-backup estado-de-origem projeto-de-origem
     inspecionar_conteiner_origem "$ids" "$op" "$oe" "$sv" >/dev/null || return 1
     ORIGEM_IDS="$ORIGEM_IDS $sv=$ids"
     if [ "$sv" = proxy ]; then
-      ORIGEM_PUBLICACAO="$(docker inspect -f '{{range $p, $l := .HostConfig.PortBindings}}{{range $l}}{{.HostIp}}:{{.HostPort}} {{end}}{{end}}' "$ids")" \
+      geracao="$(geracao_proxy_origem "$ids")" || return 1
+      aceitas="$(publicacoes_aceitas_origem "$oe" "$op")" || return 1
+      case "$geracao" in legado) esperado="$(printf '%s\n' "$aceitas" | sed -n 1p)" ;; *) esperado="$(printf '%s\n' "$aceitas" | sed -n 2p)" ;; esac
+      real="$(docker inspect -f '{{range $p, $l := .HostConfig.PortBindings}}{{range $l}}{{.HostIp}}:{{.HostPort}}->{{$p}}{{println}}{{end}}{{end}}' "$ids")" \
         || { falhar "inspeção da publicação da origem falhou; origem não identificada"; return 1; }
-      ORIGEM_PUBLICACAO="${ORIGEM_PUBLICACAO% }"
-      [[ "$ORIGEM_PUBLICACAO" =~ ^127\.0\.0\.1:[0-9]+$ ]] || { falhar "publicação da origem diferente de uma única porta em 127.0.0.1; origem não identificada"; return 1; }
+      real="$(printf '%s\n' "$real" | sed '/^$/d' | LC_ALL=C sort | paste -sd,)"
+      { [ -n "$real" ] && [ -n "$esperado" ] && [ "$real" = "$esperado" ]; } \
+        || { falhar "publicação da origem ($real) diferente da prevista para o proxy $geracao (legado: somente HTTPS local; atualizado: HTTPS local e ingresso cidadão; somente 127.0.0.1/tcp, com porta de destino igual à publicada); origem não identificada"; return 1; }
+      ORIGEM_PUBLICACAO="$real"
     fi
   done
   echo "ORIGEM IDENTIFICADA: projeto $op (estado, identidades físicas, volumes e seis contêineres conferem com o backup)"
@@ -652,12 +703,14 @@ preparar_estado
                                           ├─ portal.prehospitalar.test      ──► web (Next.js + BFF) ──► api (Spring Boot) ──► app-postgres
                                           └─ identidade.prehospitalar.test  ──► keycloak ──► identity-postgres
                                              (lista positiva do fluxo OIDC)
+ túnel (futuro) ──HTTP──► 127.0.0.1:8081 ──► proxy (listener cidadão: FECHADO por padrão; lista positiva) ──► web
+                                             (somente portal cidadão; nunca painel, identidade, API Java nem bancos)
  web e api validam o emissor https://identidade.prehospitalar.test:8443/... pelo alias de rede do próprio proxy.
 ```
 
 | Serviço | Responsabilidade | Imagem |
 |---|---|---|
-| `proxy` | Ingresso HTTPS local, lista positiva de rotas da identidade, cabeçalhos de confiança | Caddy |
+| `proxy` | Ingresso HTTPS local, lista positiva de rotas da identidade, cabeçalhos de confiança e listener HTTP dedicado ao portal cidadão (seção 25) | Caddy |
 | `web` | Next.js (PWA, painel e BFF), processo Node único, sessões em memória | `pre-hospitalar/web` |
 | `api` | API Spring Boot (Flyway, Hibernate `validate`, validação JWT/JWKS) | `pre-hospitalar/api` |
 | `app-postgres` | Banco de ocorrências (volume `app_data`) | PostgreSQL |
@@ -745,7 +798,10 @@ Verifique a colisão de sub-redes antes de usar outra faixa:
 
 ## 4. Portas
 
-Única publicação: `127.0.0.1:8443 → proxy:8443/tcp`. Nenhuma porta de `api`, `web`, bancos ou Keycloak (inclusive a de
+Duas publicações, ambas do `proxy`, somente em `127.0.0.1` (TCP): `127.0.0.1:8443 → proxy:8443` (HTTPS local) e
+`127.0.0.1:8081 → proxy:8081` (HTTP do portal cidadão, `DEMO_CIDADAO_HTTP_PORT`, que deve diferir de `DEMO_HTTPS_PORT`;
+o launcher recusa a inicialização do proxy se coincidirem). O listener `8081` responde `503` até a habilitação efetiva do
+ingresso remoto (seção 25). Nenhuma porta de `api`, `web`, bancos ou Keycloak (inclusive a de
 gerenciamento `9000`) é publicada. Não publique em `0.0.0.0`, IP de rede local, domínio, túnel ou VPS nesta etapa.
 
 ## 5. Volumes
@@ -770,6 +826,7 @@ separados por serviço; nenhum é incorporado a imagem, ao Compose ou ao Git.
 | PostgreSQL | `POSTGRES_PASSWORD_FILE` (papel administrativo); papel proprietário separado, sem `SUPERUSER`, `CREATEROLE` nem `CREATEDB` |
 | API | `SPRING_CONFIG_IMPORT=configtree:/run/secrets/` com o secret montado como arquivo `spring.datasource.password`: o Spring lê o arquivo e o expõe como **propriedade** de configuração; a senha **não** é variável de ambiente do processo JVM (sem `DB_PASSWORD`) |
 | Next.js | `node --env-file=/run/secrets/bff_oidc_env` (somente `BFF_OIDC_CLIENT_SECRET`); `next start` permanece um único processo Node |
+| Proxy e web (ingresso cidadão) | `ingresso-cidadao-launcher.sh` lê a prova interna de `/run/ingresso-cidadao/proxy-proof` (montagem dedicada, somente leitura) e a exporta no ambiente do processo final; veja a seção 25 |
 | Keycloak | `keycloak-launcher.sh` converte `KC_DB_PASSWORD_FILE` em `KC_DB_PASSWORD` e faz `exec` do `kc.sh` |
 
 > **Compose secrets não é um cofre criptografado.** Usuários privilegiados do host e do daemon Docker acessam os
@@ -1168,15 +1225,22 @@ reexecuções do provisionador, à recriação dos contêineres e à restauraç�
 
 ## 14. Inicialização cotidiana
 
-Com imagens, bancos, segredos, TLS e identidade preparados, a stack inteira sobe com **um único comando**:
+Com imagens, bancos, segredos, TLS e identidade preparados, a stack inteira sobe com **um único comando**, precedido da
+checagem somente leitura do ingresso cidadão (`subir_stack`, definida nos blocos `bash funcoes`):
 
 ```bash
 export DEMO_RUNTIME_DIR="$HOME/.local/state/pre-hospitalar/demo"   # o diretório de estado desta stack
-docker compose --env-file "$DEMO_RUNTIME_DIR/.env" \
-  -p pre-hospitalar-demo \
-  -f infra/compose.demo.yaml \
-  up -d --wait --no-build --pull never
+PROJETO=pre-hospitalar-demo
+subir_stack -d --wait --no-build --pull never    # = conferir_ingresso_cidadao + demo up (seção 25.4)
 ```
+
+`conferir_ingresso_cidadao` roda **antes** de o Compose recriar qualquer serviço e recusa, sem alterar nada, o estado cujo modelo
+efetivo tenha portas HTTPS e cidadã inválidas (fora de 1024-65535) ou iguais, ou cujo diretório
+`<DEMO_STATE_DIR>/secrets/ingresso-cidadao` não exista, não seja um diretório ou não seja legível e atravessável. O motivo: o
+`proxy` e o `web` montam esse diretório com `create_host_path: false`, e um `up` que os recrie sem ele **falha e derruba o
+HTTPS local**, inclusive com o ingresso remoto desabilitado. O diretório **pode estar vazio** (ingresso remoto desabilitado); a
+checagem nunca o cria nem altera segredos ou permissões. Em estados anteriores à DEPLOY-03.3-A, crie-o explicitamente antes
+(seção 25.4). O `docker compose … up` direto, sem `subir_stack`, é equivalente, mas **não** executa a checagem.
 
 Use **sempre o mesmo projeto, arquivo e `.env`** nas operações posteriores. `--no-build --pull never` consome somente
 as imagens já preparadas. Tempos observados (uma execução local, imagens locais): primeira subida integrada ≈ 27 s;
@@ -1191,6 +1255,7 @@ com erro se algum serviço não ficar saudável (inclusive o Keycloak), sem que 
 | Acesso profissional | `https://portal.prehospitalar.test:8443/profissional` |
 | Emissor OIDC (descoberta) | `https://identidade.prehospitalar.test:8443/realms/pre-hospitalar/.well-known/openid-configuration` |
 | Callback registrado | `https://portal.prehospitalar.test:8443/api/profissional/auth/callback` |
+| Ingresso HTTP do portal cidadão (destino futuro de um túnel; **não** é endereço de navegador) | `http://127.0.0.1:8081/`: responde `503` até a habilitação efetiva (seção 25) |
 
 Os nomes `*.prehospitalar.test` **não existem em DNS público**. Para um navegador **descartável**, sem alterar DNS nem a
 confiança global, use um `HOME` e um perfil próprios, registre a CA somente no NSS desse `HOME` e resolva os hosts por
@@ -1241,9 +1306,13 @@ Endurecimento: `no-new-privileges`, `cap_drop: ALL` (os bancos recebem somente `
 docker compose --env-file "$DEMO_RUNTIME_DIR/.env" -p pre-hospitalar-demo -f infra/compose.demo.yaml logs --no-color --tail 100 <serviço>
 ```
 
-Os registros usam `json-file` com rotação (`10m` × 3). O **log de acesso do Caddy** registra acessos **sem** consultas (a
-URI, o `Referer` e o `Location` têm a query redigida), cookies, `Authorization` e `Set-Cookie`, porque o callback e o PAR
-carregam `code`, `state` e `request_uri`. Essa sanitização vale **somente** para o log de acesso do Caddy; os registros da
+Os registros usam `json-file` com rotação (`10m` × 3). O **log de acesso do Caddy**, nos dois ingressos (local e
+cidadão), remove por inteiro `request>headers`, `resp_headers` e `request>uri` (a URI e todos os cabeçalhos, inclusive
+cookies, `Authorization`, `Set-Cookie`, `Referer`, `Location`, a chave de idempotência e a prova interna), porque o callback
+e o PAR carregam `code`, `state` e `request_uri` e as requisições cidadãs podem carregar dados do cidadão; permanecem
+método, status, duração, host, endereço remoto e o identificador do logger. O logger padrão (erros e mensagens do
+Caddy, nível `INFO`) aplica o mesmo filtro, e `debug`, `trace`, `verbose_logs` e `log_credentials` não são usados. Essa
+sanitização vale **somente** para os registros do Caddy; os registros da
 API, do Next.js, do Keycloak e do PostgreSQL seguem a configuração própria de cada aplicação e não foram revisados para
 todos os caminhos de erro. Não use `set -x` nem preserve `docker inspect`/`docker compose config` completos em
 evidências. O Keycloak mantém a senha do banco no ambiente do **próprio** processo (o launcher a exporta como
@@ -1252,7 +1321,7 @@ privilegiados do host e do daemon leem ambos.
 
 ## 18. Reinicialização e ciclo de vida
 
-Use `demo() { docker compose --env-file "$DEMO_RUNTIME_DIR/.env" -p pre-hospitalar-demo -f infra/compose.demo.yaml "$@"; }`.
+Use as funções `demo` e `subir_stack` dos blocos `bash funcoes`, com `PROJETO=pre-hospitalar-demo`. Toda operação que possa recriar o `proxy` ou o `web` (`up` após atualização, `--force-recreate`, mudança de variáveis do ingresso cidadão) deve passar por `subir_stack`.
 
 | Operação | Comando | Efeito |
 |---|---|---|
@@ -1260,13 +1329,15 @@ Use `demo() { docker compose --env-file "$DEMO_RUNTIME_DIR/.env" -p pre-hospital
 | Parar | `demo stop` | mantém contêineres, redes e volumes |
 | Iniciar | `demo start` | reaproveita os mesmos contêineres |
 | Reiniciar | `demo restart [serviço]` | **não reaplica** alterações do modelo Compose |
-| Recriar | `demo up -d --force-recreate --wait --no-build --pull never` | contêineres novos, volumes preservados |
-| Atualização controlada de configuração | edite o `.env`/arquivo e rode o comando cotidiano | só `up -d` recria o que mudou |
+| Recriar | `subir_stack -d --force-recreate --wait --no-build --pull never` | contêineres novos, volumes preservados; confere antes o diretório da prova e as portas (seção 14) |
+| Atualização controlada de configuração | edite o `.env`/arquivo e rode o comando cotidiano (`subir_stack`, seção 14) | só `up -d` recria o que mudou, depois da checagem do ingresso cidadão |
 | Derrubar | `demo down` | remove contêineres e redes; **preserva** os volumes |
 | Nova subida | comando cotidiano (seção 14) | |
 
 **Nunca** use `down -v` como rotina. Quando o `web` reinicia, o processo Node é novo e as **sessões em memória são
-perdidas**: cada profissional precisa se autenticar novamente com senha e TOTP; o registro público não é afetado. Em
+perdidas**: cada profissional precisa se autenticar novamente com senha e TOTP; o registro público não é afetado.
+Alterar `BFF_CIDADAO_REMOTE_ENABLED`, `BFF_CIDADAO_REMOTE_ORIGIN` ou a prova interna exige **recriar o `proxy` e o
+`web` juntos** (`restart` não reaplica o ambiente) e, depois, **testar os dois consumidores** (seção 25.5). Em
 parada global, o `stop` completo levou ≈ 1,5 s e o `down` ≈ 3 s (observados).
 
 ## 19. Backup
@@ -1393,14 +1464,17 @@ do estado e as identidades físicas dos clusters; para voltar, restaure primeiro
 somente sondas e arquivos transitórios próprios (por exemplo, o contêiner `--rm` e o `pgpass` temporário da sonda JDBC, em
 `trabalho/`). Confere a restauração completa (`restauracao.estado` não basta; as barreiras pós-restauração verificam o
 estado **atual** dos dois clusters: histórico Flyway, contagens, realm, clientes, IDs das contas e credenciais), o backup,
-a inatividade de `api`, `keycloak`, `web` e `proxy` do destino e a **compatibilidade OIDC** (`conferir_oidc_restaurado`),
-sem iniciar o Keycloak do destino:
+a inatividade de `api`, `keycloak`, `web` e `proxy` do destino, o **ingresso cidadão do destino** (`conferir_ingresso_cidadao`:
+portas HTTPS e cidadã válidas e distintas e diretório `secrets/ingresso-cidadao` existente, legível e atravessável, conforme o
+modelo Compose efetivo; seção 25.4) e a **compatibilidade OIDC** (`conferir_oidc_restaurado`), sem iniciar o Keycloak do
+destino:
 
 - o modelo Compose **efetivo** do destino (`docker compose config`, não os nomes das variáveis): `KC_HOSTNAME` igual a
   `https://<host de identidade>:<porta>`, sem outros `KC_HOSTNAME_*` além de `STRICT=true` e `BACKCHANNEL_DYNAMIC=false`;
   emissor do BFF e da API iguais a `KC_HOSTNAME/realms/pre-hospitalar`; JWKS da API sob esse emissor; client ID do BFF e
-  `authorized party` da API iguais a `pre-hospitalar-bff`; origem pública do BFF `https://<host do portal>:<porta>`; uma
-  única porta publicada, em `127.0.0.1`, igual à porta da configuração;
+  `authorized party` da API iguais a `pre-hospitalar-bff`; origem pública do BFF `https://<host do portal>:<porta>`; **exatamente
+  duas** portas publicadas (a HTTPS local e a do ingresso cidadão), distintas, ambas em `127.0.0.1`/`tcp` e com destino igual à
+  publicada, iguais às da configuração;
 - os metadados `oidc` do backup (seção 19): realm, cliente, porta, emissor, origem pública e callback **idênticos** aos do
   destino; cliente da origem habilitado, com redirect URI igual ao callback, web origin igual à origem pública e sem
   `frontendUrl`;
@@ -1429,13 +1503,27 @@ destinos **diferentes** que compartilhem a mesma origem (ver a restrição opera
 
 `trocar_para_restaurado` executa, nesta ordem, e cada etapa impede a seguinte se falhar:
 
-1. `validar_restaurado` (destino aprovado, inclusive a compatibilidade OIDC);
+1. `validar_restaurado` (destino aprovado, inclusive o ingresso cidadão do destino e a compatibilidade OIDC; uma falha aqui, como o
+   diretório `secrets/ingresso-cidadao` ausente no destino, ocorre **antes** de qualquer parada da origem);
 2. identificação inequívoca da origem: o projeto informado em `ORIGEM_PROJETO` (confirmação explícita) é o registrado no
    backup e difere do destino; o `.env` de `ORIGEM_ESTADO` pertence a esse estado; as identidades físicas registradas no
    estado de origem são as do backup; os dois volumes de dados existem com as labels do projeto de origem; existe
    **exatamente um** contêiner de cada um dos seis serviços (listagem vazia ou ambígua recusa), criado por este arquivo
-   Compose, e os bancos montam as referências desse estado e os volumes esperados; a origem publica uma única porta em
-   `127.0.0.1`;
+   Compose, e os bancos montam as referências desse estado e os volumes esperados; a **geração do `proxy` da origem** é determinada
+   pela configuração **efetiva do contêiner** (`geracao_proxy_origem`: `entrypoint` e montagem da prova), nunca pelas portas
+   publicadas nem pelo `.env`: **legada** = sem `entrypoint` e sem a montagem de `/run/ingresso-cidadao`; **atualizada** =
+   `entrypoint` `/bin/sh /opt/demo/ingresso-cidadao-launcher.sh` **e** montagem `bind` somente leitura de `/run/ingresso-cidadao`.
+   Qualquer outra combinação (indicadores inconsistentes) ou falha da inspeção recusa a origem. Cada geração aceita
+   **somente o seu** conjunto de publicações (`publicacoes_aceitas_origem`, derivado da configuração efetiva da origem:
+   `.env` da origem e modelo Compose, com `DEMO_HTTPS_PORT` e `DEMO_CIDADAO_HTTP_PORT` válidas e distintas e portas do modelo
+   coerentes com elas): **(a) origem legada**, somente o HTTPS local (`127.0.0.1:<HTTPS>→<HTTPS>/tcp`); **(b) origem
+   atualizada**, o HTTPS local e o ingresso cidadão dedicado (`127.0.0.1:<HTTPS>→<HTTPS>/tcp` e
+   `127.0.0.1:<CIDADÃ>→<CIDADÃ>/tcp`). Assim, um proxy atualizado **sem** a publicação cidadã **não** é aceito como legado, e um
+   proxy legado cujo `.env` já foi atualizado é tratado como legado. Cada vínculo é conferido por IP de publicação,
+   protocolo, porta publicada e porta de destino. O conjunto autorizado **não** é deduzido da quantidade de portas: IP
+   diferente de `127.0.0.1` (inclusive vazio ou `0.0.0.0`), porta adicional ou inesperada, protocolo divergente, porta de
+   destino incorreta, vínculo ausente, publicação duplicada em outro IP ou configuração ambígua ou inconsistente recusam a
+   origem **antes** de qualquer parada;
 3. **registro do par**, antes da primeira parada, em `trabalho/troca.estado` (arquivo com modo `600`; linha `inicio … formato=r4`
    e linha `par {…}`, sem credenciais): ID do daemon Docker; **origem** (projeto, estado, IDs dos seis contêineres, volumes,
    identidades físicas e publicação); **destino** (projeto, estado, volumes, IDs dos contêineres e identidades físicas dos dois
@@ -1444,7 +1532,7 @@ destinos **diferentes** que compartilhem a mesma origem (ver a restrição opera
    Compose (labels efetivas `com.docker.compose.oneoff=False` e `container-number=1`): um contêiner avulso (`compose run`) com
    as mesmas labels de projeto e serviço **não** substitui um serviço permanente;
 4. parada da origem (`stop`, sem remover nada) e confirmação **positiva** de que os seis serviços da origem estão inativos;
-5. revalidação do destino (inclusive a compatibilidade OIDC);
+5. revalidação do destino (inclusive o ingresso cidadão e a compatibilidade OIDC);
 6. **autorização de subida do destino**: a linha `subida do destino: AUTORIZADA <carimbo>` é gravada em `trabalho/troca.estado`
    **e relida antes** do `up`. Se a gravação ou a leitura falhar, o `up` **não** é executado (a origem permanece parada e
    preservada);
@@ -1460,7 +1548,7 @@ escritas no destino.
 O andamento fica em `trabalho/troca.estado`. Consequências das falhas (em todas, **nenhum** procedimento deste documento
 inicia ou religa a origem; ver a recuperação manual controlada abaixo):
 
-- destino rejeitado (inclusive OIDC incompatível) ou origem não identificada: a origem **não** é parada pelo procedimento, o
+- destino rejeitado (inclusive OIDC incompatível ou ingresso cidadão do destino inválido) ou origem não identificada: a origem **não** é parada pelo procedimento, o
   destino **não** sobe e nenhum volume é alterado;
 - parada falhou ou não foi confirmada, ou revalidação reprovada: o destino **não** sobe; a origem pode estar parcialmente
   parada, e uma operação de parada pode ainda estar em curso no daemon mesmo depois de o cliente Docker ter terminado;
@@ -1526,7 +1614,7 @@ automatizado (`retornar_a_origem`) e as verificações que o amparavam; as cober
 |---|---|
 | Senha do papel proprietário (aplicação ou identidade) | Gere o novo valor em `secrets/*-db-password`; altere o papel (`ALTER ROLE … PASSWORD`) com o SQL por **stdin** no serviço do banco; recrie o consumidor (`demo up -d --force-recreate --no-deps api` ou `keycloak`) |
 | Senha administrativa do PostgreSQL | O arquivo só é lido na **primeira** inicialização do cluster; para alterar a senha de um cluster existente use `ALTER ROLE` e atualize o arquivo |
-| Segredo do cliente BFF | Escreva o novo valor em `secrets/bff-oidc.env`; execute `sh infra/demo/provisionar-identidade.sh --projeto <projeto> --rotacionar-segredo-bff` (única forma de redefinir o segredo; sem a opção, a divergência interrompe); recrie `web`: `demo up -d --force-recreate --no-deps web` |
+| Segredo do cliente BFF | **Antes de qualquer alteração**, com `DEMO_RUNTIME_DIR` e `PROJETO` definidos (seção 14), execute `conferir_ingresso_cidadao`; se recusar, **interrompa**: nada deve ser alterado (nem `secrets/bff-oidc.env`, nem a credencial do cliente no Keycloak, nem o `web`) até corrigir a causa, em geral o diretório `secrets/ingresso-cidadao` ausente (seção 25.4). Só então escreva o novo valor em `secrets/bff-oidc.env` e execute `sh infra/demo/provisionar-identidade.sh --projeto <projeto> --rotacionar-segredo-bff` (única forma de redefinir o segredo; sem a opção, a divergência interrompe); recrie `web` com `subir_stack -d --force-recreate --no-deps web`, que repete a checagem imediatamente antes da recriação (um `up` direto a ignora) |
 | CA e certificado TLS | Repita a seção 8 em um novo diretório (ou substitua os arquivos de `ca` e `tls`) e recrie `proxy`, `web` e `api`; renove também a confiança do navegador descartável |
 | Senhas das contas sintéticas e da operacional | **Não automatizado** (limitação); exige a Admin REST/console com credencial administrativa. Credencial **perdida** da conta operacional: recuperação explícita da seção 12.3 |
 
@@ -1538,6 +1626,9 @@ automatizado (`retornar_a_origem`) e as verificações que o amparavam; as cober
 | Contêiner de banco sai com código 78 e `guard[...]: RECUSADO` | Volume inexistente/diferente, referência ausente ou divergente | **Não** apague a referência para "passar". Confirme o projeto e o volume; para um volume novo, faça a preparação explícita (seção 9) |
 | `pool overlaps with other one on this address space` | Sub-rede já usada | Escolha outra faixa em `DEMO_IDENTITY_PROXY_SUBNET` e `DEMO_IDENTITY_PROXY_IP` |
 | Porta `8443` ocupada | Outro processo/projeto publicando | Pare-o; a porta é a do emissor registrada no realm |
+| Porta `8081` ocupada | Outro processo/projeto publicando | Pare-o ou defina outra `DEMO_CIDADAO_HTTP_PORT` (>= 1024 e diferente de `DEMO_HTTPS_PORT`; do contrário o proxy sai com código `78`) |
+| `subir_stack` recusa com `diretório da prova ausente…` (ou `up` direto falha com `bind source path does not exist: …/secrets/ingresso-cidadao`) | Estado anterior à DEPLOY-03.3-A, sem o diretório da prova interna | Crie o diretório **antes** do `up` (seção 25.4). `subir_stack` recusa **antes** de recriar qualquer serviço; um `up` direto sem o diretório recria o `proxy`, falha e deixa o ingresso local indisponível até o diretório existir |
+| `ingresso-cidadao: modo remoto desabilitado (…)` nos registros do `proxy` ou do `web` | Condição de habilitação ausente ou inválida (flag, origem ou prova); o motivo, sem valores, é informado | Esperado enquanto o ingresso estiver desabilitado; para habilitar, corrija a causa e recrie os dois serviços (seção 25.5) |
 | Navegador: `ERR_CERT_AUTHORITY_INVALID` | CA não registrada no perfil descartável | Importe `ca/ca.pem` no NSS do `HOME` do navegador (seção 15) |
 | Login mostra "O serviço de identidade está indisponível" | Keycloak parado/não saudável | `demo ps`, `demo logs keycloak`, aguarde `healthy` (a primeira checagem leva até ≈ 2 min) |
 | `Já existe um login em andamento neste navegador` | Cookie de transação de um login abandonado | Conclua o login, aguarde alguns minutos ou limpe os cookies do perfil descartável |
@@ -1570,14 +1661,19 @@ automatizado (`retornar_a_origem`) e as verificações que o amparavam; as cober
 
 - Demonstração local de **um único nó**; sem alta disponibilidade, sem monitoramento nem alertas, sem agendamento de
   backup e sem cópia externa. Sessões **em memória**: perdidas ao reiniciar o `web` (uma única instância Node).
-- O registro público **não é idempotente** (não há chave de idempotência). Um `504` por tempo esgotado **não significa**
-  ausência de gravação: com o banco indisponível, a requisição pode ser concluída pela API **depois** (observado na
-  DEPLOY-02). A interface comunica a incerteza ("A ocorrência pode ter sido registrada; verifique antes de tentar
-  novamente."), preserva o rascunho e **não** reenvia automaticamente; um novo envio pode criar uma ocorrência duplicada.
-  Na demonstração local controlada, confira a ocorrência no painel profissional ou no banco autorizado antes de decidir
-  reenviar, sabendo que uma consulta imediata sem resultado **não** garante que uma gravação tardia deixou de ocorrer.
-  Não há garantia de "no máximo uma vez"; confirmação inequívoca do resultado ou deduplicação é requisito anterior à
-  exposição externa desse fluxo (seção 24).
+- **Registro público e idempotência.** O backend aceita `Idempotency-Key` de forma **opcional**; **sem** a chave, o registro
+  continua **não idempotente** (repetir o `POST` cria outra ocorrência). A **PWA atual** envia **uma chave por tentativa lógica**
+  (UUID v4) e preserva o corpo JSON da tentativa; um resultado indeterminado (inclusive `504` por tempo esgotado, que **não
+  significa** ausência de gravação: com o banco indisponível, a requisição pode ser concluída pela API **depois**, observado na
+  DEPLOY-02) oferece o reenvio **manual** da mesma tentativa, com a mesma chave e o mesmo corpo, e a interface comunica a
+  incerteza ("A ocorrência pode ter sido registrada; verifique antes de tentar novamente."). **Não há reenvio automático.**
+  A tentativa existe **somente em memória**: ao **recarregar ou fechar a página** a chave e o corpo se perdem, e um novo envio
+  usa **outra** chave, sem proteção contra duplicidade. A idempotência vale apenas para a repetição da mesma tentativa e
+  **não garante** "no máximo uma vez": o resultado de uma tentativa pode permanecer **indeterminado**, inclusive porque o
+  prazo do BFF não cancela a transação Java. Na demonstração local controlada, confira a ocorrência no painel profissional ou
+  no banco autorizado antes de decidir iniciar uma nova tentativa, sabendo que uma consulta imediata sem resultado **não**
+  garante que uma gravação tardia deixou de ocorrer. A confirmação inequívoca do resultado e a perda da tentativa após
+  recarregar ou fechar a página são requisitos anteriores à exposição externa desse fluxo (seção 24).
 - O Keycloak em modo `start` (não otimizado) repete a etapa de *augmentation* do Quarkus a cada início (≈ 12 s observados,
   mais ≈ 5 s de inicialização), o que explica o `up --wait` de cerca de 30 s.
 - O health check da API não prova a conexão com o banco; o do Keycloak pode ficar `healthy` por instantes após a perda do
@@ -1618,11 +1714,309 @@ automatizado (`retornar_a_origem`) e as verificações que o amparavam; as cober
 ## 24. Requisitos anteriores à exposição pública
 
 Esta stack **não** está pronta para acesso externo. Antes de qualquer exposição são necessários, entre outros:
+a conclusão das etapas DEPLOY-03.3-B e 03.3-C (seção 25.13),
 proteção pré-login contra requisições cross-site e controle de admissão (DEPLOY-03), túnel/acesso remoto avaliado,
 certificado emitido por uma CA reconhecida e domínio real (os `*.test` e a CA descartável não servem), gestão de segredos
 em cofre com rotação, política e automação de backup com retenção e cópia externa testada, monitoramento e alertas,
 revisão de limites de taxa, reavaliação da superfície do Keycloak, revisão da delegação administrativa da conta
-operacional (seção 12), confirmação inequívoca do resultado ou deduplicação do registro público (seção 23), atualização
+operacional (seção 12), confirmação inequívoca do resultado do registro público e tratamento da tentativa perdida ao recarregar ou fechar a página (seção 23), atualização
 controlada das dependências sinalizadas (seção 2.1), validação multiplataforma (DEPLOY-04) e uma avaliação formal de
 segurança e privacidade. Nenhuma dessas
 etapas foi antecipada aqui.
+
+## 25. Ingresso remoto do portal cidadão (DEPLOY-03.3-A)
+
+### 25.1. Estado e escopo
+
+Esta seção descreve a **configuração** do ingresso HTTP dedicado ao portal cidadão (destino futuro de um túnel). Ela foi
+implementada e validada **somente em laboratório descartável**, com *upstream* sintético: **não** houve build de imagem,
+início da stack persistente, acesso a banco, login no Keycloak, migration nem túnel. O ingresso nasce **desabilitado** e,
+mesmo habilitado, **não está apto para exposição**: faltam o inventário definitivo dos *assets* e a validação com a
+imagem real (25.6) e as etapas 03.3-B e 03.3-C (25.13). **Exposição pública: não autorizada.**
+
+A demonstração usa exclusivamente dados sintéticos, sem acionamento real do SAMU. A PWA continua sem login próprio; o
+Basic Auth, quando houver, será aplicado somente na borda do túnel (03.3-C). Painel profissional, Keycloak, MFA, API Java
+e bancos permanecem inacessíveis por esse ingresso, que responde `404` a qualquer coisa fora da lista positiva.
+
+### 25.2. Topologia
+
+| Ingresso | Publicação no host | Finalidade |
+|---|---|---|
+| HTTPS local | `127.0.0.1:8443` (`DEMO_HTTPS_PORT`) | Portal cidadão, área profissional e identidade (inalterado) |
+| HTTP cidadão dedicado | `127.0.0.1:8081` (`DEMO_CIDADAO_HTTP_PORT`, opcional) | Portal cidadão em lista positiva; destino futuro do túnel |
+
+Somente o `proxy` publica portas (`host_ip: 127.0.0.1`, `protocol: tcp`). O listener cidadão é HTTP/1.1 (`protocols h1`,
+sem h2c), com `read_header` de 10 s (valor generoso para redes móveis; o prazo de leitura do corpo é o do BFF, 3 s) e
+o proxy encaminha somente para `web:3000` na rede interna `http_app`. As redes, os usuários, o `read_only`, o `cap_drop`
+e o `no-new-privileges` existentes foram preservados; o `proxy` ganhou apenas o grupo suplementar `DEMO_SECRET_GID` para
+ler a prova (25.4).
+
+### 25.3. Habilitação efetiva
+
+`proxy` e `web` executam o **mesmo** `infra/demo/ingresso-cidadao-launcher.sh` (`/bin/sh`, `exec` do comando final
+original, sem `eval` nem `source`). A habilitação efetiva exige, **cumulativamente**:
+
+1. `BFF_CIDADAO_REMOTE_ENABLED` igual ao literal `true`;
+2. `BFF_CIDADAO_REMOTE_ORIGIN` igual a `https://` + FQDN ASCII convencional em minúsculas: pelo menos dois rótulos de letras
+   minúsculas, dígitos e hífen (sem hífen no início ou no fim), de até 63 caracteres, no máximo 253 no total, **último rótulo
+   somente de letras** (mínimo de duas) e **nenhum rótulo `xn--`** (Punycode); **sem** porta, caminho, barra final,
+   credenciais, query, fragmento, curinga, endereço IP ou forma numérica (`127.1`, `0x7f.1`, `2130706433`…). O
+   launcher não implementa um *parser* genérico de URLs: restringe o formato para que **toda origem aceita seja também aceita
+   pelo contrato do BFF** (`frontend/src/lib/ingresso-cidadao.ts`), sem que o Node a normalize para outra origem ou a rejeite
+   (verificado na R1: nove origens aceitas pelo launcher, todas aceitas pelo BFF);
+3. a prova interna: **exatamente** 64 caracteres hexadecimais **minúsculos**, lida de `/run/ingresso-cidadao/proxy-proof`, no
+   arquivo **inteiro** (leitura única limitada a 66 bytes), com **no máximo uma quebra de linha final**. São rejeitados: segunda
+   linha (inclusive vazia), conteúdo adicional, espaços, CR, maiúsculas, caracteres ou bytes inválidos (inclusive NUL, que um
+   `read` do *shell* descartaria em silêncio; e `@` ou `#` literais, que não se confundem com a quebra de linha), comprimento
+   diferente de 64 e arquivo vazio, ausente ou ilegível. Os bytes são validados em hexadecimal (`od`) a partir dessa única leitura,
+   e é essa mesma sequência que se torna a prova (sem segunda leitura do arquivo).
+
+Se qualquer condição falhar, o launcher exporta `BFF_CIDADAO_REMOTE_ENABLED=false`, remove origem, host derivado e prova do
+ambiente (inclusive uma prova que tenha sido injetada como variável), registra **somente o motivo** (nunca valores) e inicia o
+serviço normalmente: o listener cidadão responde `503` e o ingresso local segue funcionando. Quando habilita, exporta também
+`BFF_CIDADAO_REMOTE_HOST` (o FQDN), usado pelo Caddy. O launcher recusa a inicialização (código `78`) se
+`DEMO_CIDADAO_HTTP_PORT` for inválida, menor que 1024 ou igual a `DEMO_HTTPS_PORT`. Com configuração inválida, a habilitação
+efetiva é sempre `false` (a decisão é única e vale para o `proxy` e o `web`).
+
+Como o Compose entrega o mesmo `BFF_CIDADAO_REMOTE_ENABLED`/`BFF_CIDADAO_REMOTE_ORIGIN` (padrões `false` e vazio) e o mesmo
+arquivo ao `proxy` e ao `web`, os dois chegam à mesma decisão. **Qualquer divergência de habilitação, origem ou prova entre
+eles é bloqueio de ativação.** Para conferir sem imprimir a prova (tamanho e prefixo de 8 caracteres do SHA-256):
+
+```bash
+for s in proxy web; do
+  echo "== $s"
+  demo exec -T "$s" sh -c '
+    tr "\0" "\n" </proc/1/environ | grep -E "^BFF_CIDADAO_REMOTE_(ENABLED|ORIGIN|HOST)="
+    p="$(tr "\0" "\n" </proc/1/environ | sed -n "s/^BFF_CIDADAO_PROXY_PROOF=//p")"
+    printf "prova: %s caracteres, sha256=%s\n" "${#p}" "$(printf %s "$p" | sha256sum | cut -c1-8)"'
+done
+```
+
+### 25.4. Prova interna
+
+A prova é um segredo de 32 bytes aleatórios (`openssl rand -hex 32`), **independente** de qualquer outro segredo,
+armazenado **somente** em `<DEMO_STATE_DIR>/secrets/ingresso-cidadao/proxy-proof` (fora do repositório e das imagens), nunca
+em argumentos de processo, em variáveis `NEXT_PUBLIC_` nem em arquivos versionados. A **geração e o uso reais pertencem à
+etapa de ativação** (03.3-C); esta etapa usou apenas valores sintéticos.
+
+| Item | Valor |
+|---|---|
+| Diretório `secrets/ingresso-cidadao` | modo `0750`, grupo igual ao de `DEMO_SECRET_GID` |
+| Arquivo `proxy-proof` | modo `0640`, mesmo grupo |
+| Montagem | dedicada (`/run/ingresso-cidadao`), somente leitura, `create_host_path: false`, no `proxy` e no `web` |
+| `bff_oidc_env` | inalterado (carregamento `node --env-file` preservado) |
+
+O diretório precisa **existir antes de qualquer `up`**, mesmo com o ingresso remoto desabilitado: novos estados o recebem de
+`gerar_segredos` (seção 7.1); estados anteriores à DEPLOY-03.3-A devem criá-lo **explicitamente**, **vazio**, antes de recriar
+a stack:
+
+```bash
+install -d -m 0750 "$DEMO_RUNTIME_DIR/secrets/ingresso-cidadao"   # estado anterior; o grupo é o do usuário que prepara o estado
+```
+
+Essa preparação **não** é feita pelos procedimentos (nada é criado automaticamente). Eles apenas a **exigem**:
+`conferir_ingresso_cidadao` (chamada por `subir_stack`, seção 14) lê o modelo Compose efetivo e recusa, sem alterar nada, a subida
+cotidiana, a recriação do `proxy` ou do `web` e a atualização da stack quando o diretório de origem da montagem
+`/run/ingresso-cidadao` (idêntico no `proxy` e no `web`, `bind`, somente leitura, `create_host_path: false`) estiver ausente,
+não for um diretório ou não for legível e atravessável, ou quando `DEMO_HTTPS_PORT` e `DEMO_CIDADAO_HTTP_PORT` não forem
+portas válidas (1024-65535), distintas e idênticas às publicadas pelo `proxy`. Na recuperação, `validar_restaurado` executa a
+mesma checagem para o **destino**, antes do `stop` da origem e novamente na revalidação posterior à parada (seção 20.4).
+
+Sem o arquivo da prova, a stack sobe normalmente com o ingresso remoto desabilitado (compatível com estados anteriores).
+A leitura por grupo (`0640` + `group_add`) **não foi validada em um daemon nativo**: no Docker Desktop a propriedade dos
+arquivos aparece como a do usuário do contêiner (seção 7).
+
+### 25.5. Ciclo de habilitação e desabilitação (procedimento previsto; não executado nesta etapa)
+
+1. **Habilitar** (03.3-C, após a 03.3-B): gerar a prova com `umask 027` (`openssl rand -hex 32 > …/proxy-proof`, `chmod 640`),
+   definir `BFF_CIDADAO_REMOTE_ENABLED=true` e `BFF_CIDADAO_REMOTE_ORIGIN=https://<fqdn>` no `.env`, recriar **juntos**
+   `proxy` e `web` (`subir_stack -d --force-recreate --no-deps proxy web`, que confere antes o diretório da prova e as portas) e
+   conferir a configuração efetiva (25.3).
+2. **Testar os dois consumidores** depois de qualquer recriação: o ingresso local (POSTs cidadãos com
+   `X-BFF-Proxy-Proof: local:…` e login profissional) **e** o remoto (listener `8081`). Recriar apenas um dos serviços
+   deixa a configuração divergente: o BFF recusa por falha fechada (`403 INGRESSO_NAO_AUTORIZADO` ou `503 SERVICO_NAO_CONFIGURADO`).
+3. **Desabilitar**: `BFF_CIDADAO_REMOTE_ENABLED=false` (ou remover o arquivo da prova) e recriar `proxy` e `web`; o listener volta
+   a responder `503`. Gere uma **nova** prova a cada habilitação; descarte a anterior.
+4. **Recriar o `web` descarta as sessões profissionais em memória** (cada profissional autentica de novo com senha e TOTP).
+
+### 25.6. Decisões do listener e lista positiva
+
+Ordem das decisões no listener cidadão (`infra/demo/Caddyfile`):
+
+1. **Desabilitado → `503`, sem *upstream*.** Nos dois POSTs cidadãos a resposta é o JSON do BFF
+   (`SERVICO_NAO_CONFIGURADO`, `Cache-Control: no-store`); nos demais caminhos, texto simples.
+2. **Host diferente do host da origem configurada → `421`** (comparação literal: maiúsculas ou porta explícita também
+   resultam em `421`). A origem nunca é derivada de `Host`, `Origin`, `Forwarded` ou `X-Forwarded-*` recebidos.
+3. **Método e URI da lista positiva** → controles específicos e encaminhamento.
+4. **Todo o resto → `404`, sem *upstream*** (inclusive métodos não listados nas URIs permitidas).
+
+| Método | URI (literal, sem query) | Observação |
+|---|---|---|
+| `GET`, `HEAD` | `/`, `/ambulancia-banner.webp`, `/manifest.webmanifest`, `/icons/icon-192.png`, `/icons/icon-512.png`, `/icons/icon-maskable-512.png` | Recursos fixos conferidos em `frontend/public` e `app/manifest.ts` |
+| `POST` | `/api/v1/ocorrencias` | Registro; limite de 65536 bytes |
+| `POST` | `/api/v1/localizacoes/sugestao-endereco` | Sugestão; limite de 1024 bytes |
+
+Ficam **sem rota** (`404`): `/profissional`, `/api/profissional/*`, autenticação e sessão, Keycloak/OIDC, administração, consulta
+e avaliação de ocorrências (`GET /api/v1/ocorrencias` inclusive), `/api/v1/transcricoes` (transcrição e IA), `/_next/image`,
+saúde e métricas, e qualquer `/_next/*`. Isso é bloqueio de **rotas**: não garante a inexistência de código cliente
+compartilhado nos *bundles* estáticos.
+
+**Inventário pendente (DEPLOY-03.3-B), associado ao ID da imagem web.** Dependem do build e **não** foram liberados: as URLs
+efetivas de `app/icon.png` e `app/apple-icon.png` (com a *query* de versionamento do Next.js, se houver), os arquivos exatos
+sob `/_next/static/` usados pelo portal cidadão e as *queries* exatas de versionamento comprovadamente necessárias. Eles
+entram como itens exatos (nunca `/_next/static/*` nem `/_next/*`) na expressão `@get_head_permitido` do Caddyfile. Até lá, a
+página inicial não carrega seus *scripts* e estilos por esse ingresso, e **o ingresso não está apto para exposição**.
+
+### 25.7. Normalização de URI
+
+A comparação usa a URI **original** recebida (`{http.request.orig_uri}`) em uma expressão CEL de igualdade literal, antes
+de qualquer encaminhamento ou reescrita. Recebem `404` (sem *upstream*): codificação percentual simples ou dupla, segmentos de
+navegação, barras duplicadas ou invertidas, parâmetros de segmento (`;`), sufixos, barra final, variações de caixa, byte nulo
+e *queries* não autorizadas. Os testes usaram sockets crus (o cliente não normaliza o caminho). O Caddy não avalia o que o
+ngrok ou o *parser* HTTP já descartaram ou normalizaram antes dele.
+
+### 25.8. Fronteira de confiança e cabeçalhos
+
+- **Remoto:** `header_up -*` limpa **todos** os cabeçalhos do cliente e reconstrói somente: `Host` (host da origem
+  configurada), `X-Forwarded-Proto: https`, `X-BFF-Ingresso-Remoto: 1`, `X-BFF-Proxy-Proof: remoto:<segredo>` (lido do
+  ambiente em tempo de execução, `{env.…}`; o valor **nunca** aparece no Caddyfile adaptado) e, nos POSTs, `Origin`,
+  `Content-Type`, `Idempotency-Key` (somente no registro) e `Content-Encoding: identity` (quando presente). Nada é
+  fabricado quando o valor original falta: `Origin` e `Content-Type` ausentes recebem a recusa do BFF (`403 ORIGEM_NAO_PERMITIDA`,
+  `415`) e `Idempotency-Key` ausente no registro, `400 CHAVE_IDEMPOTENCIA_AUSENTE`, todas geradas no Caddy antes de encaminhar.
+  `Authorization`, `Proxy-Authorization`, `Cookie`, `Forwarded`, `X-Forwarded-*`, marcadores e provas forjados,
+  `X-Middleware-*`, `X-Nextjs-*`, `X-Matched-Path`, `X-Now-Route-Matches`, `RSC`, `Next-Action`, `Next-Router-*`, `Next-Url` e
+  `Next-Resume` não chegam ao *upstream*. Cabeçalhos condicionais (`If-None-Match`…) e `Accept-Encoding` também não são
+  reencaminhados. Não há reenvio automático de POST (`lb_retries` padrão, 0).
+- **Local, somente nos dois POSTs cidadãos:** os cabeçalhos internos do cliente são removidos. Com o modo remoto
+  habilitado, injeta-se `X-BFF-Proxy-Proof: local:<segredo>` e o marcador remoto fica ausente; desabilitado, nenhum dos dois é
+  encaminhado. O Caddy aplica as definições **antes** das remoções no mesmo conjunto: por isso, com o modo habilitado a
+  prova local é apenas *definida* (substitui qualquer valor do cliente). As demais rotas locais não mudam.
+- **Cabeçalhos singulares duplicados** (`Content-Type`, `Content-Encoding`, `Origin`, `Idempotency-Key`): o Caddy junta os
+  valores repetidos com vírgula; qualquer valor com vírgula (repetido ou combinado) é recusado **antes** da limpeza e do
+  encaminhamento, com o código do BFF (`415 TIPO_DE_CONTEUDO_NAO_SUPORTADO`, `403 ORIGEM_NAO_PERMITIDA`,
+  `400 CHAVE_IDEMPOTENCIA_INVALIDA`). `Content-Length` duplicado **idêntico** é colapsado pelo *parser* do Go e encaminhado uma vez;
+  o **divergente**, ou inválido, é recusado pelo *parser* (`400` em texto simples, sem o JSON do BFF), nunca pela configuração.
+
+### 25.9. Framing, corpo e prazos
+
+- Recusados com `400 CORPO_INVALIDO` (sem *upstream*): `Trailer` declarado, `Upgrade`, corpo declarado em `GET`/`HEAD`
+  (`Content-Length` diferente de zero) e POST **sem** `Content-Length`. Como o *parser* do Go remove `Transfer-Encoding` dos
+  cabeçalhos antes do Caddy, a recusa de `Transfer-Encoding` nos POSTs é obtida exigindo `Content-Length` (POST *chunked*, e o
+  conflito `Content-Length` + `Transfer-Encoding`, são recusados). Para `GET`/`HEAD` *chunked* o Caddy **não consegue observar**
+  o framing (nem os nomes de *trailers* declarados, que o servidor Go remove de `Trailer` antes do Caddy); por isso, nas seis
+  URIs da lista positiva, o `reverse_proxy` descarta o corpo: a diretiva `method POST` altera o método da requisição e o
+  `method GET`/`method HEAD` do próprio `reverse_proxy` **restaura o método original**. O Caddy 2.11.9 (`reverseproxy.go`,
+  `prepareRequest`, e a documentação do `reverse_proxy`) só omite o corpo quando o método é **alterado para** `GET`/`HEAD`; é
+  esse retorno que zera `Content-Length` e o corpo e impede o *framing* `chunked` e os *trailers*. O *upstream* recebe
+  `GET`/`HEAD` com o método original, **sem corpo, sem `Transfer-Encoding`, sem `Trailer` e sem *trailers* de requisição** (corpo
+  *chunked* de qualquer tamanho, *trailers* declarados ou não; o corpo recebido é descartado e a resposta é `200`). Somente o
+  `method GET`/`HEAD` no `reverse_proxy`, sem a alteração prévia, **não** funciona: não tem efeito sobre um `GET` que já é `GET` e
+  alteraria um `HEAD` para `GET`. A limpeza de cabeçalhos comuns (`header_up -*`) e `request_body max_size` também não eliminam o
+  *framing* nem os *trailers* (`max_size 1` ainda encaminhava corpo de 1 byte, `Transfer-Encoding` e *trailers* declarados). A
+  técnica depende do comportamento da versão fixada (2.11.9): reavalie-a ao atualizar a imagem. O registro de acesso continua
+  mostrando o método original. Não se confundem *trailers* de requisição com *trailers* de resposta nem com o HTTP `103`, cuja
+  validação com a imagem real permanece na DEPLOY-03.3-B. O listener não define `read_body`: a leitura do corpo descartado
+  depende do ritmo do cliente (limitação preexistente, sem relação com o encaminhamento).
+- Registro: `Content-Length` acima de 65536 → `413 CORPO_MUITO_GRANDE` antes de encaminhar; sugestão: acima de 1024.
+  `request_body max_size` complementa a proteção para o fluxo em *streaming*. Não se afirma ausência de encaminhamento
+  parcial quando o limite é excedido durante a leitura do fluxo. `request_buffers` **não** é usado: o corpo com comprimento
+  conhecido é repassado em *streaming* (verificado com upload de 3 s: o *upstream* recebeu o primeiro byte ≥ 2 s antes do último).
+- Os limites do BFF permanecem: 3 s de leitura, 10 s de comunicação com o Java e 13 s de prazo total no registro; quatro vagas
+  e 12 admissões por 60 s no registro remoto, quatro vagas e 30 por 60 s na sugestão; `Retry-After` preservado. Nenhum outro
+  mecanismo de *rate limiting* foi introduzido.
+- Se o agente do túnel encaminhar POSTs legítimos em *chunked*, esta configuração os recusará (`400`): é **bloqueio de
+  compatibilidade** a ser registrado na 03.3-C, sem enfraquecer a proteção sem revisão.
+
+### 25.10. Respostas remotas
+
+Do *upstream* são removidos `Set-Cookie`, `Location`, `Refresh`, `X-Powered-By`, `X-Nextjs-*`, `X-Middleware-*`,
+`X-Matched-Path` e `X-Now-Route-Matches`. Respostas `300`, `301`, `302`, `303`, `305`, `307` e `308` do *upstream* viram
+`502` genérico, sem `Location`; um `304` legítimo é preservado (sem `Location`). Os códigos relevantes (`201`, `422`, `429`
+com `Retry-After`, `5xx`) e os comprovantes chegam ao cliente inalterados; uma conexão fechada pelo *upstream* vira `502`
+gerado pelo Caddy, sem nova tentativa. As respostas geradas pelo próprio Caddy não carregam cookies nem redirecionamentos.
+
+### 25.11. Sanitização de logs
+
+Veja a seção 17. Nos dois ingressos são removidos por inteiro `request>headers`, `resp_headers` e `request>uri`; o nível
+global permanece `INFO`. Foram exercitados canários distintos (chave de idempotência, descrição, coordenadas, *query*,
+`Cookie`, `Authorization`, `Proxy-Authorization`, `Referer`, `Location`, corpo de erro e *trailer* do *upstream*, e a própria
+prova) em sucesso, recusa (`403`, `404`, `413`, `415`, `421`), erro de *upstream* (`500`, conexão fechada, redirecionamento) e
+inicialização, em ambos os ingressos: **nenhum** apareceu nos registros do `proxy`. A validação dos logs **deve anteceder** a
+instalação de qualquer nova imagem web na stack persistente.
+
+### 25.12. Validação em laboratório e limitações comprovadas
+
+Executados em projeto Compose descartável e exclusivo (portas `127.0.0.1:18081`/`18443`), com o `proxy` real (via `extends`,
+imagem Caddy 2.11.9 fixada por digest, launcher e montagens reais), um *upstream* Node sintético com contador de chamadas, o
+serviço `web` real apenas para comparar a configuração efetiva do launcher, certificados e prova **sintéticos**:
+
+- Compose válido (`config`), publicações somente em loopback, Caddyfile válido e formatado (`caddy fmt`/`validate`);
+- launcher em `ash` (Caddy) e `dash` (Node), 34 casos (flag, origem, prova);
+- 303 verificações do ingresso remoto e 174 de configuração (fechado por padrão, valores inválidos, prova ausente, ingresso
+  local), **todas aprovadas**; as recusas anteriores ao encaminhamento foram corroboradas pelo contador do *upstream*;
+- `proxy` e `web` com a mesma configuração efetiva nos cenários habilitado, `false`, origem inválida e variáveis ausentes.
+
+**Correções focais da R1 (mesmo laboratório descartável, valores e identidades sintéticos; stack persistente, bancos, imagens,
+Java, frontend e dependências intactos):**
+
+- *Launcher* (formato da origem e arquivo da prova): 107 casos idênticos em `ash` (Caddy) e `dash` (imagem web real); origem
+  confrontada com o contrato real do BFF (`ingresso-cidadao.ts`, executado sem modificação no Node 22.23.5 da imagem web): das 71
+  origens avaliadas, as 9 aceitas pelo launcher são aceitas pelo BFF e nenhuma é normalizada pelo Node para outra origem;
+  `xn--0.example` e as formas numéricas (`127.1`, `0x7f.0.0.1`, `2130706433`, `1.2.3`) são recusadas. Em 29 verificações com
+  origem ou prova inválidas, o HTTPS local e o `POST` local seguem funcionando e o listener cidadão responde `503`.
+- `proxy` e `web` real (mesmo launcher): ambiente efetivo (habilitação, origem, host e prova, esta somente por tamanho e prefixo do
+  SHA-256) idêntico em 12 cenários (válido com e sem quebra de linha final, `false`, ausente, `TRUE`, `xn--`, IP, porta, segunda
+  linha, NUL, prova ausente, CRLF).
+- `GET`/`HEAD` (A-V-F4): 305 verificações, inclusive controle positivo da instrumentação (o *upstream* sintético registra
+  corpo, `Transfer-Encoding` e *trailers* quando enviados direto): nas seis URIs, nenhum corpo, `Transfer-Encoding`, `Trailer` ou
+  *trailer* de requisição chega ao *upstream* em `GET`/`HEAD` simples, `Content-Length: 0` e *chunked* (vazio, 1 byte, 5 bytes,
+  100 KiB e 300 KiB, com *trailers* declarados ou não), com o método original; corpo declarado e `Trailer` declarado com
+  `Content-Length` recebem `400`; 14 caminhos não permitidos (`GET`, `HEAD`, `GET` *chunked* e `POST`) com zero encaminhamentos;
+  regressão dos dois `POST` cidadãos (limites de 65536 e 1024 bytes, `POST` *chunked* e com `Trailer`, `Origin` e
+  `Idempotency-Key`, remoção de credenciais, *streaming* sem *buffering*).
+- Recuperação (A-V-F1 e A-V-F2): as funções **extraídas deste manual** foram executadas com seis contêineres de origem sintéticos
+  *criados, não iniciados* e estados sintéticos (68 verificações): origem legada e atualizada reconhecidas; IP externo ou vazio,
+  porta adicional ou inesperada, protocolo `udp`, porta de destino incorreta, vínculo ausente, publicação duplicada em outro IP e
+  configuração ambígua (portas iguais ou inválidas) recusados; diretório da prova ausente, arquivo no lugar do diretório, sem
+  permissão, link quebrado e portas inválidas recusados por `subir_stack` **sem** `up`; na troca, um destino sem a montagem é
+  recusado **antes do `stop` da origem** (zero `stop`, zero `up`), uma origem com publicação indevida também, e o diretório que
+  desaparece depois do `stop` é pego pela revalidação (um `stop`, zero `up`). As barreiras de banco e do backup foram simuladas
+  (somente elas); `stop` e `up` foram registrados sem execução. `oidc_efetivo` aprovou a configuração válida e recusou portas
+  iguais e porta cidadã abaixo de 1024.
+- Evidências operacionais: `docker compose config` e `caddy fmt`/`validate`/`adapt` na configuração final; a prova não aparece nos
+  argumentos de nenhum processo do `proxy`, no `docker inspect`, no `Caddyfile` adaptado (o valor vem de `{env.…}` em tempo de
+  execução) nem no `compose config`; 15 canários sintéticos (11 enviados nas requisições: chave de idempotência, descrição,
+  coordenadas, *query*, `Cookie`, `Authorization`, `Proxy-Authorization`, `Referer`, *trailer* de requisição, prova forjada e
+  parâmetros OIDC; e 4 literais do *upstream* sintético: `Set-Cookie`, `Location`, corpo de erro e *trailer* de resposta) e a própria
+  prova (inclusive com os prefixos `remoto:` e `local:`) **não** aparecem nos registros do `proxy`, nos dois ingressos, em sucesso,
+  recusa e erro do *upstream*. Um Caddy descartável com o registro padrão (sem filtro) mostrou o canário da *query* e do cabeçalho,
+  o que valida a busca; os campos do registro de acesso são somente método, host, protocolo, endereço remoto, TLS, status,
+  duração e tamanhos.
+
+Observação de ambiente: no Docker Desktop validado, o `Source` dos *binds* reportado por `docker inspect` apareceu de forma
+**não determinística** com o prefixo `/host_mnt`; as funções do manual comparam esse caminho literalmente e, nesse caso, recusam
+(falha segura, preexistente à R1). O harness da R1 normalizou o prefixo somente na leitura do `docker inspect`.
+
+Limitações comprovadas (**não** afirmam proteção sobre o que não foi exercitado):
+
+- `OPTIONS *` é respondido (`200` vazio) pelo servidor HTTP do Go antes do Caddy, sem *upstream*; `CONNECT` recebe `421`.
+- `Transfer-Encoding` em `GET`/`HEAD` não é observável pelo Caddy; o corpo, o *framing* e os *trailers* de requisição deles não são
+  encaminhados ao *upstream* (25.9). A validação do `POST` *chunked* através do túnel permanece na 03.3-C.
+- *Trailers* e respostas informativas (`103`) enviados pelo *upstream* **são repassados** ao cliente (o *trailer* sintético chegou).
+  Cabe verificar na imagem real que o Next.js não os emite; não há proteção configurada contra eles.
+- Sem `Accept-Encoding` do cliente, o Caddy pede `gzip` ao *upstream* e entrega o corpo sem compressão ao cliente.
+- A comparação do `Host` é literal; a leitura de grupo dos arquivos de prova não foi validada em daemon nativo (25.4).
+- Nada comprova OIDC, MFA, avaliação profissional, Java, bancos nem o comportamento real do Next.js: o *upstream* é sintético.
+
+### 25.13. Pendências das próximas etapas (não executadas)
+
+**DEPLOY-03.3-B** (aplicação real, local): consulta atualizada de *advisories*; *build* local autorizado; novas *tags* e IDs
+das imagens e preservação das anteriores; *backup* consistente; conferência das identidades físicas dos bancos; aplicação da
+migration `V4`; **inventário definitivo dos *assets*** (25.6) associado ao ID da imagem web; validação da stack local
+atualizada; login, MFA, consulta, avaliação, autoria e *logout* reais; listener cidadão fechado; criação do diretório
+`secrets/ingresso-cidadao` nos estados existentes (25.4).
+
+**DEPLOY-03.3-C** (túnel): confirmação da conta gratuita e do domínio do ngrok; credencial nova do agente; Basic Auth
+temporário; desativação da inspeção e da captura integral; validação do *framing* e da normalização através do agente
+(incluindo o bloqueio de compatibilidade de POST em *chunked*, 25.9); testes externos autorizados; QR Code sem credenciais;
+encerramento seguro do acesso.
