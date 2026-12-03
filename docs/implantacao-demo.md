@@ -17,9 +17,10 @@ restauração lógica.
 - `bash`, `openssl`, `jq` e `flock` (util-linux; validado com 2.41.6) no host: certificados descartáveis, barreiras
   operacionais e provisionamento com exclusão mútua. Para o navegador de demonstração: um navegador Chromium/Firefox e
   `certutil` (NSS).
-- As imagens já preparadas localmente (a stack **não baixa nem constrói**): `pre-hospitalar/api:deploy01-r1`,
-  `pre-hospitalar/web:deploy01` e as três imagens oficiais fixadas por digest (seção 2). A dupla `deploy03.3-b-4d3b0c5`
-  (seção 25.14) também está construída localmente, mas **só** substitui estas referências na atualização persistente autorizada.
+- As imagens já preparadas localmente (a stack **não baixa nem constrói**) do conjunto escolhido (seção 2): `anterior`
+  (`pre-hospitalar/api:deploy01-r1`, `pre-hospitalar/web:deploy01`, PostgreSQL 17.11, Keycloak 26.8.1 e Caddy 2.11.9), `nova` (dupla
+  `deploy03.3-b-4d3b0c5` com os mesmos auxiliares, **só** na atualização persistente autorizada) ou `definitiva` (dupla `deploy03.3-b-4d3b0c5`,
+  PostgreSQL 17.12, Keycloak 26.8.2-3 e Caddy 2.11.9; adotado na DEPLOY-03.3-B2.1, seção 25.15), todas fixadas por referência literal e digest.
 - Armazenamento de imagens **containerd** no daemon, com os metadados `Descriptor`, e **API Docker 1.49 ou superior** (suporte a `docker image
   inspect --platform`; observados Docker 29.10.1 e API 1.55), em plataforma `linux/amd64`: `verificar_imagens` recusa, sem alterar nada,
   quando esses recursos faltam (seção 2.2). Este guia não altera configurações do daemon nem migra o armazenamento de imagens.
@@ -106,11 +107,11 @@ reverificar_imagens() { # nova verificação COMPLETA (verificar_imagens) no mod
   local m modo          # Sem aprovação (ausente, invalidada por uma recusa ou sem modo registrado) a operação é recusada e nada é alterado.
   exigir_sessao || { invalidar_aprovacao_imagens; return 1; }   # sessão recusada: a aprovação do estado identificável também é invalidada
   m="$DEMO_RUNTIME_DIR/trabalho/etapas/imagens"
-  [ -f "$m" ] || { falhar "sem aprovação atual das imagens; execute verificar_imagens anterior|nova antes desta operação; nenhum serviço foi alterado"; return 1; }
-  modo="$(cat "$m")" || { falhar "marcador das imagens ilegível; execute verificar_imagens anterior|nova; nenhum serviço foi alterado"; return 1; }
+  [ -f "$m" ] || { falhar "sem aprovação atual das imagens; execute verificar_imagens anterior|nova|definitiva antes desta operação; nenhum serviço foi alterado"; return 1; }
+  modo="$(cat "$m")" || { falhar "marcador das imagens ilegível; execute verificar_imagens anterior|nova|definitiva; nenhum serviço foi alterado"; return 1; }
   case "$modo" in
-    anterior|nova) ;;
-    *) falhar "marcador das imagens sem modo válido (aprovação obsoleta); execute verificar_imagens anterior|nova; nenhum serviço foi alterado"; return 1 ;;
+    anterior|nova|definitiva) ;;
+    *) falhar "marcador das imagens sem modo válido (aprovação obsoleta); execute verificar_imagens anterior|nova|definitiva; nenhum serviço foi alterado"; return 1 ;;
   esac
   verificar_imagens "$modo" || {
     if [ -e "$m" ] || [ -L "$m" ]; then falhar "imagens NÃO aprovadas no modo $modo e a aprovação anterior NÃO foi invalidada (ver a recusa acima); nenhum serviço foi alterado"
@@ -295,10 +296,10 @@ barreira_identidade() { # novo | restaurado <diretório-do-backup>
 
 ```bash funcoes
 # Etapas da preparação inicial (seções 0 a 12), na ordem do documento.
-preparar_estado() { # [anterior|nova [diretório-do-backup]]; sem argumento = anterior (preparação inicial). Na recuperação (seção 20.2) o modo e o
+preparar_estado() { # [anterior|nova|definitiva [diretório-do-backup]]; sem argumento = anterior (preparação inicial). Na recuperação (seção 20.2) o modo e o
   local modo=anterior ref_api ref_web id_api id_web rev ref_pg man_pg ref_kc man_kc versao_kc ref_px man_px   # backup são obrigatórios: a compatibilidade
-  [ "$#" -le 2 ] || { falhar "uso: preparar_estado [anterior|nova [diretório-do-backup]]"; return 1; }       # é comprovada ANTES de criar o estado e a dupla
-  [ "$#" -eq 0 ] || modo="$1"                                                                                # do modo é gravada no .env antes de verificar_imagens
+  [ "$#" -le 2 ] || { falhar "uso: preparar_estado [anterior|nova|definitiva [diretório-do-backup]]"; return 1; }   # é comprovada ANTES de criar o estado e as
+  [ "$#" -eq 0 ] || modo="$1"                                                       # cinco referências e BUILD_REVISION do modo são gravadas no .env antes de verificar_imagens
   definir_conjunto "$modo" || return 1
   if [ "$#" -eq 2 ]; then
     conferir_compatibilidade_backup "$2" "$modo" || { falhar "estado NÃO preparado: compatibilidade entre o backup e o modo $modo não comprovada (seção 20.2.1); nada foi criado"; return 1; }
@@ -313,9 +314,11 @@ preparar_estado() { # [anterior|nova [diretório-do-backup]]; sem argumento = an
   chmod 750 "$DEMO_RUNTIME_DIR" "$DEMO_RUNTIME_DIR"/{ca,tls,secrets,referencias,referencias/app-postgres,referencias/identity-postgres,backups}
   chmod 700 "$DEMO_RUNTIME_DIR/ca-privada" "$DEMO_RUNTIME_DIR/trabalho"
   cp infra/demo/.env.example "$DEMO_RUNTIME_DIR/.env" || return 1
-  sed -i "s|^DEMO_STATE_DIR=.*|DEMO_STATE_DIR=$DEMO_RUNTIME_DIR|; s|^DEMO_SECRET_GID=.*|DEMO_SECRET_GID=$(id -g)|; s|^DEMO_HTTPS_PORT=.*|DEMO_HTTPS_PORT=$PORTA_HTTPS|; s|^DEMO_IDENTITY_PROXY_SUBNET=.*|DEMO_IDENTITY_PROXY_SUBNET=$SUBREDE|; s|^DEMO_IDENTITY_PROXY_IP=.*|DEMO_IDENTITY_PROXY_IP=$IP_PROXY|; s|^DEMO_API_IMAGE=.*|DEMO_API_IMAGE=$ref_api|; s|^DEMO_WEB_IMAGE=.*|DEMO_WEB_IMAGE=$ref_web|; s|^BUILD_REVISION=.*|BUILD_REVISION=$rev|" "$DEMO_RUNTIME_DIR/.env" || return 1
+  sed -i "s|^DEMO_STATE_DIR=.*|DEMO_STATE_DIR=$DEMO_RUNTIME_DIR|; s|^DEMO_SECRET_GID=.*|DEMO_SECRET_GID=$(id -g)|; s|^DEMO_HTTPS_PORT=.*|DEMO_HTTPS_PORT=$PORTA_HTTPS|; s|^DEMO_IDENTITY_PROXY_SUBNET=.*|DEMO_IDENTITY_PROXY_SUBNET=$SUBREDE|; s|^DEMO_IDENTITY_PROXY_IP=.*|DEMO_IDENTITY_PROXY_IP=$IP_PROXY|; s|^DEMO_API_IMAGE=.*|DEMO_API_IMAGE=$ref_api|; s|^DEMO_WEB_IMAGE=.*|DEMO_WEB_IMAGE=$ref_web|; s|^DEMO_POSTGRES_IMAGE=.*|DEMO_POSTGRES_IMAGE=$ref_pg|; s|^DEMO_KEYCLOAK_IMAGE=.*|DEMO_KEYCLOAK_IMAGE=$ref_kc|; s|^DEMO_PROXY_IMAGE=.*|DEMO_PROXY_IMAGE=$ref_px|; s|^BUILD_REVISION=.*|BUILD_REVISION=$rev|" "$DEMO_RUNTIME_DIR/.env" || return 1
   chmod 640 "$DEMO_RUNTIME_DIR/.env"
-  { [ "$(param DEMO_API_IMAGE)" = "$ref_api" ] && [ "$(param DEMO_WEB_IMAGE)" = "$ref_web" ]; } || { falhar "dupla do modo $modo não configurada no .env"; return 1; }
+  { [ "$(param DEMO_API_IMAGE)" = "$ref_api" ] && [ "$(param DEMO_WEB_IMAGE)" = "$ref_web" ] && [ "$(param DEMO_POSTGRES_IMAGE)" = "$ref_pg" ] \
+      && [ "$(param DEMO_KEYCLOAK_IMAGE)" = "$ref_kc" ] && [ "$(param DEMO_PROXY_IMAGE)" = "$ref_px" ] && [ "$(param BUILD_REVISION)" = "$rev" ]; } \
+    || { falhar "conjunto do modo $modo (cinco referências de imagem e BUILD_REVISION) não configurado no .env"; return 1; }
   if [ "$#" -eq 2 ]; then   # vínculo do destino ao backup e ao modo comprovados acima; restaurar_par o exige igual antes do primeiro pg_restore
     ( umask 077; vinculo_restauracao "$2" "$modo" > "$DEMO_RUNTIME_DIR/trabalho/backup-autorizado" ) && [ -s "$DEMO_RUNTIME_DIR/trabalho/backup-autorizado" ] \
       || { falhar "vínculo entre o destino e o backup não registrado (trabalho/backup-autorizado); estado não concluído"; return 1; }
@@ -325,16 +328,16 @@ preparar_estado() { # [anterior|nova [diretório-do-backup]]; sem argumento = an
 }
 # Referências LITERAIS aprovadas. Em cada modo o .env deve conter exatamente as duas referências da dupla (alias, referência
 # por digest, ID completo ou curto, ou outra tag que resolva para o mesmo ID é recusado) e cada referência deve resolver para o ID
-# completo fixado. As três imagens oficiais devem ser exatamente as referências por digest abaixo, com o digest do índice e o do
+# completo fixado. As três imagens oficiais devem ser exatamente as referências por digest do modo, com o digest do índice e o do
 # manifesto linux/amd64 confirmados nos metadados locais do Docker (somente leitura; exige o armazenamento de imagens containerd,
 # que fornece "Descriptor"; metadados ausentes recusam). Não executa pull nem altera imagens. Depois destas conferências locais,
 # conferir_modelo_imagens confere o modelo EFETIVO do Compose (variáveis exportadas no shell vencem o .env) e a plataforma (inclusive
 # DOCKER_DEFAULT_PLATFORM do ambiente resolvido pelo Compose: shell ou --env-file), e só então o marcador "imagens" (com o modo) é
 # gravado; qualquer nova verificação invalida antes a aprovação anterior, inclusive antes da conferência da sessão.
-definir_conjunto() { # anterior|nova; FONTE ÚNICA das referências aprovadas. Define, nas variáveis locais do CHAMADOR: ref_api ref_web id_api id_web rev
+definir_conjunto() { # anterior|nova|definitiva; FONTE ÚNICA das referências aprovadas. Define, nas variáveis locais do CHAMADOR: ref_api ref_web id_api id_web rev
   ref_pg="postgres:17.11@sha256:31ba9c94a03ada9988f2bb493a22a75eef3a185884533e5cdbcd498ea835b08f"; man_pg="sha256:0b81cec82228160abfa753aeaad0609b709eb26eeb950f2e404ad2326e1cc370"
   ref_kc="quay.io/keycloak/keycloak:26.8.1@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332"; man_kc="sha256:de6ed510b59cfcd25f129ba4118696fa10d4165eee921a8d846178b6d35d30f7"
-  versao_kc="26.8.1"   # ref_pg man_pg ref_kc man_kc versao_kc ref_px man_px (auxiliares da B1, iguais nos dois modos; os corretivos são recusados até a adoção)
+  versao_kc="26.8.1"   # ref_pg man_pg ref_kc man_kc versao_kc ref_px man_px (auxiliares da B1 nos modos históricos anterior e nova; o modo definitiva os substitui abaixo)
   ref_px="caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"; man_px="sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424"
   case "$1" in
     anterior) ref_api="pre-hospitalar/api:deploy01-r1"; ref_web="pre-hospitalar/web:deploy01"; rev="deploy01"
@@ -343,7 +346,13 @@ definir_conjunto() { # anterior|nova; FONTE ÚNICA das referências aprovadas. D
     nova)     ref_api="pre-hospitalar/api:deploy03.3-b-4d3b0c5"; ref_web="pre-hospitalar/web:deploy03.3-b-4d3b0c5"; rev="4d3b0c55c4ad2e522fad4549ff793366d3d07eeb"
               id_api="sha256:28b20bf7ed8157d019dfbc97e95771ede2aa93de649f780b06c0b85da937ff69"
               id_web="sha256:ebfbc8912db7e5f691b45755f5aedf323353afaade98f3f2184067b4717e42be" ;;
-    *) falhar "modo de verificação desconhecido (use anterior ou nova)"; return 1 ;;
+    definitiva) ref_api="pre-hospitalar/api:deploy03.3-b-4d3b0c5"; ref_web="pre-hospitalar/web:deploy03.3-b-4d3b0c5"; rev="4d3b0c55c4ad2e522fad4549ff793366d3d07eeb"
+              id_api="sha256:28b20bf7ed8157d019dfbc97e95771ede2aa93de649f780b06c0b85da937ff69"
+              id_web="sha256:ebfbc8912db7e5f691b45755f5aedf323353afaade98f3f2184067b4717e42be"
+              ref_pg="postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"; man_pg="sha256:e711be2c7ff64c9eb8883fc87571621be6caa2f943d825a49e5d20ac5b0221d7"
+              ref_kc="quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3"; man_kc="sha256:75b5c435a83b530caba5923922f93d47b2e3f8b4ad9e79200581122996653e55"
+              versao_kc="" ;;   # versão de schema (migration_model) NÃO comprovada: só é observada na implantação autorizada; vazia recusa a compatibilidade de backups
+    *) falhar "modo de verificação desconhecido (use anterior, nova ou definitiva)"; return 1 ;;
   esac
 }
 conferir_imagem_fixada() { # nome valor-no-.env referência-aprovada digest-do-manifesto-linux/amd64
@@ -393,12 +402,12 @@ conferir_modelo_imagens() { # api web postgres keycloak proxy (referências apro
       || { falhar "imagem de $s sem manifesto linux/amd64 ou metadados de plataforma insuficientes"; return 1; }
   done <<<"$lin"
 }
-verificar_imagens() { # [anterior|nova]; sem argumento equivale a "anterior"; qualquer outro valor (inclusive vazio) é recusado
+verificar_imagens() { # [anterior|nova|definitiva]; sem argumento equivale a "anterior"; qualquer outro valor (inclusive vazio) é recusado
   invalidar_aprovacao_imagens || return 1   # Uma nova verificação INVALIDA a aprovação anterior antes da sessão e de qualquer conferência; só o sucesso integral grava o marcador.
   exigir_sessao || return 1
   local marcador="$DEMO_RUNTIME_DIR/trabalho/etapas/imagens"
   exigir_etapa estado || return 1
-  [ "$#" -le 1 ] || { falhar "uso: verificar_imagens [anterior|nova]"; return 1; }
+  [ "$#" -le 1 ] || { falhar "uso: verificar_imagens [anterior|nova|definitiva]"; return 1; }
   local par="anterior" ref_api ref_web id_api id_web rev ref_pg man_pg ref_kc man_kc versao_kc ref_px man_px api web pg kc px
   [ "$#" -eq 0 ] || par="$1"
   definir_conjunto "$par" || return 1
@@ -607,10 +616,10 @@ conferir_registro_imagens() { # diretório-do-backup; integridade e vínculo do 
       and (.keycloak.versao_schema | type == "array")' "$b/imagens.json" >/dev/null 2>&1 \
     || { falhar "registro das imagens incoerente ou não vinculado a este backup (manifesto, projeto, data ou histórico Flyway divergentes); compatibilidade NÃO comprovada"; return 1; }
 }
-conjunto_do_backup() { # diretório-do-backup; imprime a dupla (anterior|nova) registrada nos contêineres no momento do backup, com os auxiliares aprovados
+conjunto_do_backup() { # diretório-do-backup; imprime o conjunto (anterior|nova|definitiva) registrado nos contêineres no momento do backup, com os auxiliares do conjunto
   # (auxiliares: referência, ID do índice E manifesto linux/amd64 aprovados; api/web: referência e ID fixados, com manifesto e plataforma já conferidos no registro)
   local b="$1" m ref_api ref_web id_api id_web rev ref_pg man_pg ref_kc man_kc versao_kc ref_px man_px
-  for m in anterior nova; do
+  for m in anterior nova definitiva; do
     definir_conjunto "$m" || return 1
     if jq -e --arg a "$ref_api" --arg ia "$id_api" --arg w "$ref_web" --arg iw "$id_web" --arg pg "$ref_pg" --arg kc "$ref_kc" --arg px "$ref_px" \
         --arg mpg "$man_pg" --arg mkc "$man_kc" --arg mpx "$man_px" '.imagens as $i
@@ -621,11 +630,11 @@ conjunto_do_backup() { # diretório-do-backup; imprime a dupla (anterior|nova) r
       printf '%s\n' "$m"; return 0
     fi
   done
-  falhar "imagens registradas no backup não correspondem a nenhum conjunto aprovado (referência, ID ou manifesto linux/amd64 divergente, mistura das duplas ou auxiliar não adotado, como PostgreSQL 17.12 ou Keycloak 26.8.2-3): compatibilidade NÃO comprovada; recuperação suspensa"; return 1
+  falhar "imagens registradas no backup não correspondem a nenhum conjunto aprovado (referência, ID ou manifesto linux/amd64 divergente, mistura entre os conjuntos anterior, nova e definitiva ou auxiliar fora deles): compatibilidade NÃO comprovada; recuperação suspensa"; return 1
 }
-conferir_compatibilidade_backup() { # diretório-do-backup anterior|nova; somente leitura de arquivos. Comprova POSITIVAMENTE (seção 20.2.1) que o conjunto
+conferir_compatibilidade_backup() { # diretório-do-backup anterior|nova|definitiva; somente leitura de arquivos. Comprova POSITIVAMENTE (seção 20.2.1) que o conjunto
   local b="${1:-}" modo="${2:-}" v fly dupla kcv ref_api ref_web id_api id_web rev ref_pg man_pg ref_kc man_kc versao_kc ref_px man_px   # do modo serve ao backup
-  [ "$#" -eq 2 ] || { falhar "uso: conferir_compatibilidade_backup <diretório-do-backup> anterior|nova"; return 1; }
+  [ "$#" -eq 2 ] || { falhar "uso: conferir_compatibilidade_backup <diretório-do-backup> anterior|nova|definitiva"; return 1; }
   validar_backup "$b" >/dev/null || return 1
   conferir_registro_imagens "$b" || return 1
   definir_conjunto "$modo" || return 1
@@ -637,9 +646,14 @@ conferir_compatibilidade_backup() { # diretório-do-backup anterior|nova; soment
   esac
   dupla="$(conjunto_do_backup "$b")" || return 1
   case "$fly|$dupla" in
-    "anterior à V4|anterior" | "posterior à V4|nova") ;;
+    "anterior à V4|anterior" | "posterior à V4|nova" | "posterior à V4|definitiva") ;;
     *) falhar "histórico Flyway do backup ($fly) incoerente com a dupla registrada nos contêineres ($dupla); compatibilidade NÃO comprovada"; return 1 ;;
   esac
+  if [ "$dupla" = definitiva ] || [ "$modo" = definitiva ]; then   # sem downgrade presumido nem atualização do schema de identidade por meio de uma recuperação
+    [ "$dupla" = "$modo" ] || { falhar "backup do conjunto $dupla recusado no modo $modo: um backup do conjunto definitiva (PostgreSQL 17.12 e Keycloak 26.8.2-3) só é recuperado no modo definitiva, e o modo definitiva não recupera backups dos conjuntos históricos (downgrade e atualização do schema de identidade não são presumidos); compatibilidade NÃO comprovada"; return 1; }
+  fi
+  [ -n "$versao_kc" ] \
+    || { falhar "versão de schema do Keycloak do conjunto $modo ainda não comprovada (migration_model só é observado na implantação autorizada): aceitação do backup condicionada à validação da implantação; recuperação bloqueada; compatibilidade NÃO comprovada"; return 1; }
   kcv="$(jq -c '.keycloak.versao_schema' "$b/imagens.json")"
   [ "$kcv" = "[\"$versao_kc\"]" ] \
     || { falhar "versão efetiva do Keycloak registrada no backup ($kcv) indeterminada ou diferente da aceita pelo conjunto autorizado ($versao_kc); compatibilidade NÃO comprovada"; return 1; }
@@ -768,7 +782,7 @@ restaurar_par() { # diretório-do-backup; backup, compatibilidade com o modo APR
   exigir_sessao || return 1
   validar_backup "$b" || return 1
   modo="$(cat "$DEMO_RUNTIME_DIR/trabalho/etapas/imagens" 2>/dev/null)"
-  case "$modo" in anterior|nova) ;; *) falhar "restauração NÃO iniciada: sem aprovação das imagens do destino com modo válido (execute verificar_imagens anterior|nova); nenhum pg_restore executado"; return 1 ;; esac
+  case "$modo" in anterior|nova|definitiva) ;; *) falhar "restauração NÃO iniciada: sem aprovação das imagens do destino com modo válido (execute verificar_imagens anterior|nova|definitiva); nenhum pg_restore executado"; return 1 ;; esac
   conferir_compatibilidade_backup "$b" "$modo" \
     || { falhar "restauração NÃO iniciada: backup incompatível com o modo aprovado $modo ou compatibilidade não comprovada (seção 20.2.1); nenhum pg_restore executado"; return 1; }
   vin="$(vinculo_restauracao "$b" "$modo")" || return 1
@@ -1036,6 +1050,8 @@ Node, sessões em memória (perdidas quando o BFF reinicia; RP-Initiated Logout 
 | `web` (dupla nova, DEPLOY-03.3-B1; **não** instalada na stack persistente) | `pre-hospitalar/web:deploy03.3-b-4d3b0c5` | ID local `sha256:ebfbc8912db7e5f691b45755f5aedf323353afaade98f3f2184067b4717e42be` |
 | `app-postgres`, `identity-postgres` | `postgres:17.11@sha256:31ba9c94a03ada9988f2bb493a22a75eef3a185884533e5cdbcd498ea835b08f` | índice multiplataforma (PostgreSQL 17.11) |
 | `keycloak` | `quay.io/keycloak/keycloak:26.8.1@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332` | índice multiplataforma |
+| `app-postgres`, `identity-postgres` (conjunto `definitiva`, DEPLOY-03.3-B2.1) | `postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9` | índice multiplataforma (PostgreSQL 17.12) |
+| `keycloak` (conjunto `definitiva`, DEPLOY-03.3-B2.1) | `quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` | índice multiplataforma (Keycloak 26.8.2) |
 | `proxy` | `caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` | índice multiplataforma (Caddy v2.11.9) |
 
 Os IDs locais das imagens das aplicações **não** são digests de manifesto de registry. As imagens de terceiros são
@@ -1057,36 +1073,42 @@ leitura; **não** confrontado com o registry):
 |---|---|---|
 | `postgres:17.11` | `sha256:31ba9c94a03ada9988f2bb493a22a75eef3a185884533e5cdbcd498ea835b08f` | `sha256:0b81cec82228160abfa753aeaad0609b709eb26eeb950f2e404ad2326e1cc370` |
 | `quay.io/keycloak/keycloak:26.8.1` | `sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332` | `sha256:de6ed510b59cfcd25f129ba4118696fa10d4165eee921a8d846178b6d35d30f7` |
+| `postgres:17.12-trixie` (B2.1) | `sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9` | `sha256:e711be2c7ff64c9eb8883fc87571621be6caa2f943d825a49e5d20ac5b0221d7` |
+| `quay.io/keycloak/keycloak:26.8.2-3` (B2.1) | `sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` | `sha256:75b5c435a83b530caba5923922f93d47b2e3f8b4ad9e79200581122996653e55` |
 | `caddy:2.11.9-alpine` | `sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` | `sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424` |
 
-`verificar_imagens` (seção 2.2) exige exatamente essas referências e esses digests. Nas imagens das aplicações, o ID é o digest do
-índice local gerado pelo *build* (não existe em registry).
+`verificar_imagens` (seção 2.2) exige exatamente essas referências e esses digests, conforme o modo. Nas imagens das aplicações, o ID é o
+digest do índice local gerado pelo *build* (não existe em registry). As duas imagens da B2.1 foram obtidas **somente** por digest (o *pull*
+por `tag@digest` não cria a tag local: `RepoTags` mostra `repositório@sha256:…`); a verificação usa a referência literal `tag@digest`, que
+resolve para o mesmo índice, e **não** exige *retag*.
 
-**Conjuntos de imagens.** O guia distingue quatro conjuntos; as referências literais e os IDs aprovados **não** foram substituídos:
+**Conjuntos de imagens.** O guia distingue três conjuntos aprovados (modos de `verificar_imagens`); as referências literais e os IDs dos modos
+históricos **não** foram substituídos:
 
-| Conjunto | Conteúdo | `verificar_imagens` |
-|---|---|---|
-| Dupla anterior (DEPLOY-02) | `api:deploy01-r1` e `web:deploy01` | aceita no modo `anterior` |
-| Dupla definitiva (DEPLOY-03.3-B1) | `api:deploy03.3-b-4d3b0c5` e `web:deploy03.3-b-4d3b0c5` | aceita no modo `nova` |
-| Auxiliares utilizados na B1 | PostgreSQL 17.11, Keycloak 26.8.1 e Caddy 2.11.9 (tabela acima) | aceitos nos dois modos |
-| Auxiliares corretivos (selecionados na B1-V2) | PostgreSQL 17.12 e Keycloak 26.8.2-3 (tabela abaixo) | **recusados** até a adoção (7.4 abaixo) |
+| Modo | API e web | PostgreSQL (dois serviços) | Keycloak | Caddy | Uso |
+|---|---|---|---|---|---|
+| `anterior` | `api:deploy01-r1` e `web:deploy01` (DEPLOY-02) | 17.11 | 26.8.1 | 2.11.9 | histórico (preparação inicial sem argumento) |
+| `nova` | `api:deploy03.3-b-4d3b0c5` e `web:deploy03.3-b-4d3b0c5` (B1) | 17.11 | 26.8.1 | 2.11.9 | histórico (atualização persistente do Caminho A, 25.14.10) |
+| `definitiva` | `api:deploy03.3-b-4d3b0c5` e `web:deploy03.3-b-4d3b0c5` (B1) | **17.12** | **26.8.2-3** | 2.11.9 | implantação definitiva (B2.1; provisionamento novo na B2.2) |
 
-**Auxiliares corretivos selecionados para a implantação definitiva (decisão consolidada; NÃO presentes no daemon consultado, NÃO
-utilizados e NÃO validados operacionalmente).** Identificados pela auditoria DEPLOY-03.3-B1-V e mantidos pela B1-V2:
+Misturas entre os conjuntos (por exemplo, a dupla da B1 com PostgreSQL 17.12 e Keycloak 26.8.1, ou os auxiliares corretivos num modo
+histórico) são **recusadas**.
 
-| Serviço | Referência selecionada | Decisão |
+**Auxiliares corretivos adotados (DEPLOY-03.3-B2.1; decisão consolidada na B1-V2, não reaberta).** Obtidos por *pull* autorizado por digest
+(`linux/amd64`), com ID local, digest do índice, `RepoDigests` e manifesto `linux/amd64` conferidos, e validados por sondas efêmeras
+(seção 25.15). **Não** foram validados operacionalmente (nenhum cluster, servidor ou *bootstrap* real):
+
+| Serviço | Referência adotada | Decisão |
 |---|---|---|
 | `app-postgres`, `identity-postgres` | `postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9` (manifesto `linux/amd64` `sha256:e711be2c7ff64c9eb8883fc87571621be6caa2f943d825a49e5d20ac5b0221d7`) | **ATUALIZAR** os dois serviços para o PostgreSQL 17.12; a major 17 e o `PGDATA` compatível são preservados (25.14.11) |
-| `keycloak` | `quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` (manifesto `linux/amd64` `sha256:75b5c435a83b530caba5923922f93d47b2e3f8b4ad9e79200581122996653e55`) | **ATUALIZAR** para o 26.8.2-3. A B1-V2 corroborou o pacote `java-21-openjdk-headless` corrigido na versão selecionada; a disponibilidade de AVX-512 VBMI e as *flags* efetivas da JVM atual permaneceram **indeterminadas** e **não** reabrem a decisão: são verificações da implantação (25.14.11) |
+| `keycloak` | `quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` (manifesto `linux/amd64` `sha256:75b5c435a83b530caba5923922f93d47b2e3f8b4ad9e79200581122996653e55`) | **ATUALIZAR** para o 26.8.2-3 (o produto se identifica como `Keycloak 26.8.2`, JVM `21.0.13.1`). A disponibilidade de AVX-512 VBMI e as *flags* efetivas da JVM permanecem **indeterminadas** e **não** reabrem a decisão: são verificações da implantação (25.14.11) |
 
-**Adoção dos auxiliares corretivos (pré-condição da implantação definitiva).** O verificador atual aceita **exclusivamente** os conjuntos
-anteriormente aprovados; os auxiliares corretivos **não** são aceitos automaticamente e as referências operacionais da B1 **não** foram
-substituídas. A futura execução **autorizada** deve, nesta ordem: (1) confirmar a proveniência e a identidade dos candidatos (*pull* autorizado
-por digest, ID local, digest do índice, `RepoDigests` e manifesto `linux/amd64`); (2) validar os artefatos obtidos; (3) atualizar, em tarefa
-própria, as referências permitidas e os metadados esperados do verificador (`ref_pg`, `ref_kc` e os digests de manifesto em
-`verificar_imagens`) e os exemplos de `.env`, **sem** enfraquecer as recusas; (4) validar o conjunto aprovado para a operação
-correspondente; (5) somente então executar o procedimento autorizado (25.14.10). Antes disso, os procedimentos que exigem os auxiliares
-corretivos permanecem **bloqueados**; esta etapa **não** implementou essa adoção.
+**Adoção dos auxiliares corretivos.** Os passos previstos foram cumpridos na B2.1: (1) proveniência e identidade; (2) validação dos artefatos
+por sondas efêmeras; (3) inclusão do modo `definitiva` em `definir_conjunto` (fonte única), sem alterar os modos históricos e **sem**
+enfraquecer as recusas, e `.env.example` com o conjunto definitivo; (4) validação focal do conjunto (25.15). O passo (5), executar o
+procedimento autorizado, pertence à B2.2 (provisionamento novo, Caminho B). A versão de schema gravada pelo Keycloak 26.8.2-3 em
+`migration_model` **não** foi observada: até a observação operacional, a recuperação de backups do conjunto `definitiva` permanece
+**bloqueada** (20.2.1).
 
 Se o daemon não resolver o DNS do registry (falha intermitente do Docker Desktop observada), um caminho que não altera
 configuração global é copiar o índice completo com `skopeo copy --all docker://<ref>@sha256:<digest> oci-archive:img.tar:<tag>`
@@ -1187,14 +1209,17 @@ verificar_imagens
 
 `verificar_imagens` aceita um único modo opcional. Sem argumento ou com `anterior`, exige a dupla da DEPLOY-02 (todas as chamadas
 deste guia sem argumento usam este modo); com `nova`, exige a dupla da DEPLOY-03.3-B (`nova` só deve ser usado na atualização persistente
-autorizada e na recuperação conforme a seção 20.2.1). **Em cada modo** o `.env` deve conter exatamente as referências literais da dupla
+autorizada e na recuperação conforme a seção 20.2.1); com `definitiva`, exige o conjunto definitivo (25.15: a mesma dupla da DEPLOY-03.3-B com
+PostgreSQL 17.12 e Keycloak 26.8.2-3). **Em cada modo** o `.env` deve conter exatamente as referências literais da dupla
 (seção 2) e cada uma deve resolver para o ID completo fixado: alias, referência por digest, `tag@digest`, ID completo ou curto e outra tag
-que resolva para o mesmo ID são recusados, assim como as misturas entre as duas duplas e qualquer referência que resolva para ID divergente
-ou ausente. As três imagens oficiais devem ser exatamente as referências por digest da seção 2, com o digest do índice, o `RepoDigests` e o
+que resolva para o mesmo ID são recusados, assim como as misturas entre os conjuntos e qualquer referência que resolva para ID divergente
+ou ausente. As três imagens oficiais devem ser exatamente as referências por digest **do modo** (seção 2), com o digest do índice, o `RepoDigests` e o
 digest do manifesto `linux/amd64` confirmados nos metadados locais do Docker. Modo desconhecido, vazio, com caixa diferente ou com mais de um
 argumento, `.env` sem os parâmetros e metadados insuficientes (por exemplo, sem `Descriptor`) são recusados. A função não executa *pull*,
-*retag* nem altera imagens. Nos dois modos, as imagens oficiais continuam sendo as da campanha B1 (PostgreSQL 17.11, Keycloak 26.8.1,
-Caddy 2.11.9); os auxiliares corretivos da seção 2 são **recusados** até a adoção descrita lá.
+*retag* nem altera imagens. Nos modos históricos (`anterior` e `nova`), as imagens oficiais continuam sendo as da campanha B1 (PostgreSQL 17.11,
+Keycloak 26.8.1, Caddy 2.11.9) e os auxiliares corretivos são **recusados**; no modo `definitiva`, só os auxiliares corretivos (com o mesmo
+Caddy) são aceitos. `preparar_estado [modo]` grava no `.env` do estado as **cinco** referências e o `BUILD_REVISION` do modo (de
+`definir_conjunto`), de modo que o conteúdo do `.env.example` (hoje o conjunto `definitiva`) não altera os modos históricos.
 
 **Modelo efetivo do Compose (B1-R2).** O `.env` **não** é a fonte final: o Docker Compose dá precedência às variáveis **exportadas no
 shell** sobre o arquivo de ambiente, de modo que `DEMO_API_IMAGE=… docker compose up` ou uma variável exportada numa sessão anterior
@@ -1268,7 +1293,8 @@ Validação focal da B1-R2 (seção 25.14.13): os 63 casos foram preservados (co
 62 casos novos cobrem o modelo efetivo, as variáveis exportadas, a plataforma, os marcadores, a subida e a atualização focal. A B1-R3
 (seção 25.14.14) reexecutou esses 125 casos e acrescentou 61 (plataforma do ambiente resolvido, marcadores, entradas e fluxos de recuperação).
 A B1-R4 (seção 25.14.15) acrescentou 56 casos focais (plataforma estruturada, marcadores, manifestos, inatividade dos escritores e vínculo da
-restauração) e reexecutou as regressões da R2 e da R3.
+restauração) e reexecutou as regressões da R2 e da R3. A B2.1 (seção 25.15) acrescentou 68 casos focais do modo `definitiva` (aceitação dos três
+modos, misturas, *overrides*, plataforma, marcadores, `preparar_estado` e compatibilidade de backups).
 
 ## 3. Redes
 
@@ -1969,7 +1995,7 @@ Em uma **nova sessão**, a partir da raiz do repositório, cole os blocos `bash 
 ORIGEM_ESTADO="${ORIGEM_ESTADO:-$HOME/.local/state/pre-hospitalar/demo}"   # estado do ambiente de origem (somente leitura)
 ORIGEM_PROJETO="${ORIGEM_PROJETO:-}"                                         # OBRIGATÓRIO: projeto de origem a interromper na troca (confirmação explícita)
 B="${B:-}"                                                                   # diretório do backup de origem (backups/<carimbo>)
-IMAGENS_MODO="${IMAGENS_MODO:-}"                                             # OBRIGATÓRIO: anterior | nova, COMPROVADO pelo registro do backup (seção 20.2.1); vazio é recusado
+IMAGENS_MODO="${IMAGENS_MODO:-}"                                             # OBRIGATÓRIO: anterior | nova | definitiva, COMPROVADO pelo registro do backup (seção 20.2.1); vazio é recusado
 export DEMO_RUNTIME_DIR="${DEMO_RUNTIME_DIR:-$HOME/.local/state/pre-hospitalar/demo-restauracao}"
 PROJETO="${PROJETO:-pre-hospitalar-restauracao}"
 PORTA_HTTPS="${PORTA_HTTPS:-8443}"
@@ -2001,8 +2027,9 @@ provisionar_restaurado
 
 Os blocos são **modelos** com parâmetros: defina `ORIGEM_ESTADO`, `ORIGEM_PROJETO`, `B` e `IMAGENS_MODO` (seção 20.2.1) com os valores
 reais antes de colá-los. A ordem do bloco 1 é deliberada: `preparar_estado "$IMAGENS_MODO" "$B"` comprova a compatibilidade entre o backup e o
-modo (`conferir_compatibilidade_backup`) **antes** de criar o estado, copia o `.env.example` (que traz a dupla anterior) e grava nele, pelo mesmo
-mecanismo dos demais parâmetros, a dupla do modo (`DEMO_API_IMAGE`, `DEMO_WEB_IMAGE` e `BUILD_REVISION`, conferidas em seguida); só depois
+modo (`conferir_compatibilidade_backup`) **antes** de criar o estado, copia o `.env.example` (que traz o conjunto `definitiva`) e grava nele, pelo mesmo
+mecanismo dos demais parâmetros, o conjunto do modo (`DEMO_API_IMAGE`, `DEMO_WEB_IMAGE`, `DEMO_POSTGRES_IMAGE`, `DEMO_KEYCLOAK_IMAGE`,
+`DEMO_PROXY_IMAGE` e `BUILD_REVISION`, conferidos em seguida); só depois
 `verificar_imagens "$IMAGENS_MODO"` confere imagens, modelo efetivo e plataforma, e só com essa aprovação as etapas seguintes (segredos,
 certificados e `preparar_clusters`) prosseguem. Uma incompatibilidade não cria o estado; como cada etapa exige a anterior, nenhum cluster é
 preparado. `preparar_estado` também grava o vínculo do destino com o backup e o modo (`trabalho/backup-autorizado`, seção 20.1): trocar `B` entre
@@ -2023,11 +2050,16 @@ precisa ser **positivamente comprovado** pelo registro vinculado ao backup (seç
 - o backup não passa em `validar_backup`, ou o registro `imagens.json`/`IMAGENS.SHA256SUMS` falta, tem checksum divergente ou não está vinculado a
   **este** backup (SHA-256 do `SHA256SUMS`, projeto, data ou histórico Flyway diferentes);
 - o histórico Flyway do backup não é exatamente `1` a `3` (anterior à `V4`) ou `1` a `4` (posterior à `V4`), todas com `sucesso` verdadeiro;
-- as imagens registradas nos contêineres não formam um conjunto aprovado (dupla anterior ou nova com os IDs fixados, PostgreSQL 17.11, Keycloak
-  26.8.1 e Caddy 2.11.9 por referência e ID), inclusive misturas e os auxiliares corretivos ainda não adotados (PostgreSQL 17.12, Keycloak 26.8.2-3);
-- o histórico Flyway é incoerente com a dupla registrada (dupla anterior com `V4`, ou dupla nova sem `V4`);
+- as imagens registradas nos contêineres não formam um conjunto aprovado (`anterior` ou `nova`: dupla com os IDs fixados, PostgreSQL 17.11,
+  Keycloak 26.8.1 e Caddy 2.11.9; `definitiva`: dupla da B1, PostgreSQL 17.12, Keycloak 26.8.2-3 e Caddy 2.11.9; auxiliares por referência, ID e
+  manifesto `linux/amd64`), inclusive misturas entre os conjuntos;
+- o histórico Flyway é incoerente com o conjunto registrado (dupla anterior com `V4`, ou dupla nova/definitiva sem `V4`);
+- o backup é do conjunto `definitiva` e o modo pedido é histórico (`anterior` ou `nova`), ou o modo pedido é `definitiva` e o backup é de um
+  conjunto histórico (B2.1: nem *downgrade* nem atualização do schema de identidade por meio de uma recuperação são presumidos);
+- a versão de schema do Keycloak aceita pelo modo ainda não foi comprovada (modo `definitiva`, até a observação de `migration_model` na
+  implantação autorizada: aceitação **condicionada** à validação da implantação);
 - a versão efetiva do Keycloak registrada no banco do backup é indeterminada (nenhuma ou mais de uma) ou diferente da aceita pelo conjunto
-  autorizado (`26.8.1`);
+  autorizado (`26.8.1` nos modos históricos);
 - o backup é posterior à `V4` e o modo pedido é `anterior`.
 
 Não há migrations reversas e **nenhuma restauração real foi executada ou validada nesta etapa** (os fluxos foram exercitados por simulação,
@@ -2037,8 +2069,14 @@ seção 25.14.14). Critério aplicado:
 |---|---|---|---|
 | Aplicação **anterior à migration `V4`** | `.app.flyway` com `1` a `3` e dupla **anterior** registrada nos contêineres | `anterior` (reproduz o estado do backup) **ou** `nova` (a API definitiva aplica a `V4`, aditiva, na primeira inicialização) | Escolher `nova` é uma decisão de atualização, não de recuperação |
 | Aplicação **posterior à `V4`** | `.app.flyway` com `1` a `4` e dupla **nova** registrada | **somente `nova`** | **Não** presumir que a API anterior suporta um banco com a `V4` (o Flyway da imagem anterior desconhece a migration) |
-| Identidade **anterior à atualização do Keycloak** | Keycloak 26.8.1 registrado (referência e ID) **e** `migration_model` = `["26.8.1"]` | Keycloak 26.8.1 (o aceito hoje pelo verificador) | A subida posterior com o 26.8.2-3 só ocorre após a adoção (seção 2), como atualização, não como recuperação |
-| Identidade **posterior à atualização do Keycloak** | Keycloak 26.8.2-3 registrado | **recusado** | **Não** presumir que o Keycloak anterior suporta o schema atualizado; o verificador atual **recusa** esta imagem até a adoção (seção 2): a recuperação fica **bloqueada** até lá, e a adoção deverá estender `definir_conjunto` e este critério |
+| Identidade **anterior à atualização do Keycloak** | Keycloak 26.8.1 registrado (referência e ID) **e** `migration_model` = `["26.8.1"]` | Keycloak 26.8.1 (modos `anterior` e `nova`) | O modo `definitiva` **recusa** estes backups: subir o 26.8.2-3 sobre eles seria uma atualização, não uma recuperação |
+| Conjunto **`definitiva`** (Keycloak 26.8.2-3 e PostgreSQL 17.12 registrados, `V4` aplicada) | Conjunto `definitiva` registrado (referência, ID e manifesto) **e** `migration_model` igual à versão comprovada | **somente `definitiva`**, e só depois de comprovada a versão de schema | **Recusado** nos modos históricos (sem *downgrade* presumido). No modo `definitiva`, **bloqueado** até que a implantação autorizada observe o valor efetivo de `migration_model` (o produto se identifica como `26.8.2`, mas o valor gravado **não** é presumido) e uma etapa própria o registre em `definir_conjunto` |
+
+**Ferramentas corrigidas na recuperação (B2.1).** `restaurar_par` executa `pg_restore` **dentro** dos contêineres do destino: um destino
+`definitiva` usa as ferramentas da 17.12 e um destino histórico usa as da 17.11 da sua imagem aprovada. Nenhum mecanismo de restauração histórica
+com cliente PostgreSQL 17.12 efêmero (por exemplo, no *namespace* de rede do destino) foi implementado; os procedimentos históricos permanecem
+como estão, e as recuperações que dependam de ferramentas corretivas ainda não validadas para esse uso permanecem **bloqueadas** até uma
+preparação específica.
 
 **Backups sem o registro com manifestos** (anteriores à B1-R3, sem `imagens.json`, inclusive os feitos com anotação manual do operador, e os de
 formato `registro-imagens-v1`, que só existiram nas simulações da B1-R3) **não** têm compatibilidade presumida. Eles **não** são declarados perdidos
@@ -2057,8 +2095,8 @@ outra restauração são recusados), a aprovação atual das imagens do destino
 entre o histórico restaurado e o do backup **não** basta: um modo incompatível é recusado mesmo com históricos iguais), o histórico Flyway
 restaurado igual ao do backup (`barreira_jdbc`) e a versão do Keycloak do banco de identidade **restaurado** igual à registrada. Se uma
 atualização do Keycloak alterar o schema de identidade e precisar ser revertida, use a **imagem anterior em conjunto com o backup compatível
-anterior à atualização**, nunca a imagem anterior sobre o banco já atualizado. A restauração lógica usa a major 17 do PostgreSQL; após a
-adoção, use as ferramentas corrigidas da 17.12 (seção 25.14.11).
+anterior à atualização**, nunca a imagem anterior sobre o banco já atualizado. A restauração lógica usa a major 17 do PostgreSQL; as ferramentas
+corrigidas da 17.12 são as do próprio destino `definitiva` (ver "Ferramentas corrigidas na recuperação" acima e 25.14.11).
 
 ### 20.3. Restauração parcial
 
@@ -2869,23 +2907,26 @@ este guia.
 **Caminho B: origem anterior indisponível:** provisionamento definitivo **novo** (seções "Preparação inicial" a 13) somente mediante
 autorização explícita e específica, **não** escolhido unilateralmente por este guia, e **sem** declarar os dados perdidos ou inexistentes. As
 referências de imagem do `.env` serão as da decisão autorizada, conferidas por `verificar_imagens` no modo correspondente; se a decisão
-incluir os auxiliares corretivos, a adoção da seção 2 precede o provisionamento.
+incluir os auxiliares corretivos, a adoção da seção 2 precede o provisionamento (concluída na B2.1: modo `definitiva`, ambiente proposto e
+sequência em 25.15).
 
 #### 25.14.11. Condições pendentes antes da implantação definitiva e da exposição remota (não executadas)
 
 - **PostgreSQL (decisão: ATUALIZAR PARA 17.12):** a atualização de **ambos** os serviços (`app-postgres` e `identity-postgres`) é condição da
-  implantação definitiva; a referência selecionada está na seção 2 (não baixada) e a major 17 é preservada, assim como o `PGDATA`
-  compatível. Antes: confirmar a identidade dos clusters (passo 2 de 25.14.10) e fazer *backup* lógico pareado verificado antes da alteração
-  persistente; usar ferramentas corrigidas (17.12) nas operações de restauração; inspecionar índices, extensões e condições efetivamente
-  aplicáveis às notas da versão (não consultadas) e avaliar as recomendações de `REINDEX` pertinentes. Pré-condição: adoção dos
-  auxiliares corretivos (seção 2). Nada disso foi executado (sem *pull*, *backup*, restauração ou atualização).
+  implantação definitiva; a referência adotada está na seção 2 (obtida e validada por sondas na B2.1, 25.15) e a major 17 é preservada, assim
+  como o `PGDATA` compatível. Numa atualização de clusters existentes (Caminho A): confirmar a identidade dos clusters (passo 2 de 25.14.10) e
+  fazer *backup* lógico pareado verificado antes da alteração persistente; usar ferramentas corrigidas (17.12) nas operações de restauração;
+  inspecionar índices, extensões e condições efetivamente aplicáveis às notas da versão (não consultadas) e avaliar as recomendações de
+  `REINDEX` pertinentes (clusters **novos** do Caminho B já nascem na 17.12). Pré-condição cumprida: adoção dos auxiliares corretivos (B2.1).
+  Além do *pull* e das sondas da B2.1, nada disso foi executado (sem *backup*, restauração ou atualização).
 - **Keycloak (decisão: ATUALIZAR PARA 26.8.2-3):** a decisão **não** depende mais da investigação anteriormente pendente. Para a
   futura implantação autorizada, registrar: a versão efetiva do Java; a inspeção dos recursos de CPU disponibilizados pelo daemon e das
   *flags* efetivas da JVM (AVX-512 VBMI e intrínseco Base64 permaneceram indeterminados na B1-V2); a preservação dos clientes, contas, tema e
   credenciais; a preservação do *realm* existente **sem reimportação indevida**; e a validação de login, TOTP, MFA, consulta, avaliação,
   autoria e *logout*. Se for preciso reverter uma atualização que altere o schema de identidade, usar a imagem anterior com o *backup*
-  compatível anterior à atualização (20.2.1); **não** presumir compatibilidade de *downgrade* do banco. Pré-condição: adoção dos
-  auxiliares corretivos (seção 2). O Keycloak **não** foi atualizado.
+  compatível anterior à atualização (20.2.1); **não** presumir compatibilidade de *downgrade* do banco. Pré-condição cumprida: adoção dos
+  auxiliares corretivos (B2.1; versão do Java da imagem observada por sonda: OpenJDK `21.0.13.1`; recursos de CPU e *flags* efetivas da JVM
+  ainda **não** observados; valor de `migration_model` a observar na implantação). Nenhum Keycloak foi atualizado ou iniciado.
 - **Caddy (decisão: MANTER 2.11.9 e a base Alpine):** preservar o digest aprovado (`caddy:2.11.9-alpine@sha256:003a9780…6836f0`), o listener
   cidadão HTTP/1, `admin off`, o *log* de acesso, a lista literal de *assets*, os filtros de cabeçalhos e as publicações em *loopback*.
   Condições **anteriores à exposição remota**: `read_body` configurado **exclusivamente** no listener cidadão (prazo inicial candidato de
@@ -3083,3 +3124,148 @@ qualquer `pg_restore`) e novamente em `validar_restaurado` (antes da troca), al�
 concorrentes sobre os diretórios de estado e contêineres criados fora destes procedimentos. A implantação definitiva e a exposição pública permanecem
 **bloqueadas**/**não autorizadas**. Evidências: `~/.local/state/pre-hospitalar-lab-b1-r4/evidencias/` (fora do repositório, com `MANIFESTO.sha256`);
 as da B1, R1, R2 e R3 foram reconferidas sem modificação.
+
+### 25.15. Adoção dos auxiliares corretivos e modo `definitiva` (DEPLOY-03.3-B2.1)
+
+#### 25.15.1. Estado e escopo
+
+Executada em 2026-12-03 sobre `feat/acesso-remoto-demonstracao` (HEAD `71c0b8c`), contexto `desktop-linux` (Docker 29.10.1, Engine 29.6.2,
+API 1.55, Compose 5.3.1, armazenamento containerd, `linux/amd64`). Alterados somente este documento, o `README.md` e o `infra/demo/.env.example`;
+o `Caddyfile` (SHA-256 `d84105315012db5c9abd724dcb7f13b73c5dff6582d33ae5681b91b7177193cb`), o `infra/compose.demo.yaml` (modelo efetivo e
+comentários), os *launchers*, o guard dos clusters e o provisionador de identidade **não** foram alterados. As imagens da aplicação **não** foram
+reconstruídas e nenhuma imagem foi removida, substituída ou retagueada. **Nenhum** ambiente persistente, diretório de estado, segredo,
+certificado, rede ou volume foi criado; nenhum *bootstrap*, importação de *realm*, migration, backup ou restauração real foi executado.
+
+#### 25.15.2. Imagens obtidas e identidades
+
+*Pull* autorizado das **duas** referências corretivas, exclusivamente por digest e com `--platform linux/amd64` (sem tags flutuantes):
+
+| Referência | ID local = `Descriptor.digest` (índice OCI) | `RepoDigests` | Manifesto `linux/amd64` |
+|---|---|---|---|
+| `postgres:17.12-trixie@sha256:97fb5337…af1a9` | `sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9` | `postgres@sha256:97fb5337…af1a9` | `sha256:e711be2c7ff64c9eb8883fc87571621be6caa2f943d825a49e5d20ac5b0221d7` (`linux/amd64`) |
+| `quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e…8b3` | `sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` | `quay.io/keycloak/keycloak@sha256:7e66a96e…8b3` | `sha256:75b5c435a83b530caba5923922f93d47b2e3f8b4ad9e79200581122996653e55` (`linux/amd64`) |
+
+Todos os valores coincidem com os aprovados. As imagens anteriores (duplas `deploy01-r1`/`deploy01`, `api:deploy01`, `deploy03.3-b-4d3b0c5`,
+PostgreSQL 17.11, Keycloak 26.8.1, Caddy 2.11.9) permaneceram com os mesmos IDs; a listagem do daemon só ganhou as duas entradas novas.
+
+#### 25.15.3. Sondas efêmeras
+
+Contêineres descartáveis com `--rm`, `--network none`, `--pull never`, sem credenciais e sem volumes persistentes; no PostgreSQL, `tmpfs` sobre o
+`VOLUME` declarado (`/var/lib/postgresql/data`), o que impede volume anônimo, e as capacidades do serviço no Compose; no Keycloak, `--cap-drop ALL`.
+O *entrypoint* padrão do PostgreSQL (`docker-entrypoint.sh`) **nunca** foi executado (substituído pelo binário consultado); no Keycloak só foram
+usadas consultas de versão e ajuda. Nenhum contêiner, volume ou rede residual (conferido por diferença das listagens e por rótulo próprio).
+
+| Componente | Verificação | Resultado (código de saída) |
+|---|---|---|
+| PostgreSQL 17.12 | `postgres --version`; `pg_restore`, `pg_dump`, `psql`, `pg_isready` e `pg_controldata --version` | `17.12 (Debian 17.12-1.pgdg13+1)` em todos (0) |
+| PostgreSQL 17.12 | `gosu` (1.20) e `gosu postgres pg_controldata --version`, com as capacidades do serviço | disponíveis (0) |
+| PostgreSQL 17.12 | `docker-entrypoint.sh` e `docker-enforce-initdb.sh` (usados pelo guard), `bash` 5.2.37, `PGDATA` | presentes; `docker-enforce-initdb.sh` idêntico ao da 17.11; `docker-entrypoint.sh` difere só em `/var/run/postgresql` → `/run/postgresql` (`/var/run` é link para `/run`) (0) |
+| PostgreSQL 17.12 | guard do repositório (`proteger-postgres-app.sh --verificar` e `--identificar`) sobre `PGDATA` vazio | recusa esperada, `cluster inexistente` (78), sem iniciar servidor |
+| Keycloak 26.8.2-3 | `kc.sh --version` (direto e pelo `keycloak-launcher.sh` do repositório) | `Keycloak 26.8.2`, JVM `21.0.13.1` (0) |
+| Keycloak 26.8.2-3 | `java -version` | OpenJDK `21.0.13.1` 2026-11-17 LTS, Red Hat (0) |
+| Keycloak 26.8.2-3 | `bootstrap-admin user --help` e `import --help` | sintaxe **idêntica** à do 26.8.1 (`--username`, `--password:env`, `--no-prompt`, `--file`, `--override`) (0) |
+| Keycloak 26.8.2-3 | `start --help` | única diferença para o 26.8.1: `--proxy-trusted-addresses` passou a aceitar também *hostname* e porta; o IP literal usado continua válido (0) |
+| Keycloak 26.8.2-3 | `bash` (5.1.8, *launcher* e *healthcheck*) e `/opt/keycloak/bin/kc.sh` | presentes; usuário `1000` (0) |
+
+As mesmas sondas foram executadas nas imagens 17.11 e 26.8.1 como referência de comparação. A sonda **não** comprova inicialização de cluster,
+*bootstrap*, importação, migração do schema de identidade nem a versão gravada em `migration_model`: o produto se identifica como `26.8.2`, mas
+esse valor **não** é presumido como o registrado no banco.
+
+#### 25.15.4. Modo `definitiva`
+
+- `definir_conjunto definitiva` (fonte única): dupla `pre-hospitalar/{api,web}:deploy03.3-b-4d3b0c5` com os IDs fixados, `BUILD_REVISION`
+  `4d3b0c55c4ad2e522fad4549ff793366d3d07eeb`, PostgreSQL 17.12 e Keycloak 26.8.2-3 por referência literal, índice e manifesto `linux/amd64`, Caddy
+  2.11.9 inalterado e `versao_kc` **vazia** (versão de schema não comprovada). Os modos `anterior` e `nova` mantêm literalmente os valores históricos.
+- `verificar_imagens definitiva`, `reverificar_imagens`, `subir_stack` e `restaurar_par` reconhecem o terceiro modo com as **mesmas** guardas:
+  referências literais, IDs, digests, manifestos, modelo efetivo do Compose, plataforma, invalidação do marcador antes de qualquer conferência,
+  rechecagem antes de cada operação que inicia ou recria serviços, recusa de misturas e propagação explícita das falhas.
+- `preparar_estado [modo]` grava as **cinco** referências e o `BUILD_REVISION` do modo; o `.env.example` traz o conjunto `definitiva`, mas não
+  influencia os modos históricos.
+- `atualizar_aplicacao` (Caminho A) continua exigindo o modo `nova` (não alterada).
+
+#### 25.15.5. Recuperação e limitações de compatibilidade
+
+- O registro `registro-imagens-v2`, `trabalho/backup-autorizado` e o vínculo entre backup e restauração foram preservados sem alteração.
+- `conjunto_do_backup` reconhece o conjunto `definitiva` (referências, IDs e manifestos). `conferir_compatibilidade_backup` exige `V4` para ele,
+  **recusa** um backup `definitiva` nos modos históricos e um backup histórico no modo `definitiva` e, enquanto a versão de schema do Keycloak
+  26.8.2-3 não for comprovada, **recusa** também o backup `definitiva` no próprio modo (aceitação condicionada à validação da implantação). Uma
+  versão vazia registrada no backup não satisfaz a comparação.
+- Para liberar a recuperação de backups `definitiva`, a implantação autorizada deve observar o valor efetivo de `migration_model`
+  (`SQL_KEYCLOAK_VERSAO`) e uma etapa própria deve registrá-lo em `definir_conjunto`, com nova validação focal.
+- Restauração histórica com cliente PostgreSQL 17.12 efêmero **não** implementada (20.2.1); procedimentos históricos preservados.
+- O provisionador de identidade e o registro do `temp-bootstrap` foram validados com o 26.8.1 (o atributo `is_temporary_admin` e o código de
+  retorno do `bootstrap-admin` foram conferidos nessa versão); o comportamento com o 26.8.2-3 só será observado na B2.2. Os recursos de CPU e as
+  *flags* efetivas da JVM continuam pendentes (25.14.11).
+
+#### 25.15.6. Ambiente proposto para a B2.2 (NÃO criado)
+
+Provisionamento definitivo **novo** (Caminho B, 25.14.10), sem reutilizar a origem anterior não localizada:
+
+| Parâmetro | Valor |
+|---|---|
+| Contexto Docker | `desktop-linux` |
+| Projeto Compose (`PROJETO`) | `pre-hospitalar-demo-definitivo` |
+| Diretório de estado (`DEMO_RUNTIME_DIR`) | `~/.local/state/pre-hospitalar/demo-definitiva` (caminho **físico**, `pwd -P`) |
+| Porta HTTPS (`PORTA_HTTPS`) | `8443`, somente `127.0.0.1` |
+| Porta do ingresso cidadão | `8081` (padrão de `DEMO_CIDADAO_HTTP_PORT`), somente `127.0.0.1`, listener **fechado** (`503`) |
+| Sub-rede / IP do proxy | `10.213.77.0/24` / `10.213.77.10` |
+| Conjunto de imagens | modo `definitiva` |
+
+Preservados: publicações somente em *loopback*, ingresso remoto **desabilitado** (`BFF_CIDADAO_REMOTE_ENABLED=false`, sem prova interna), IA
+**desabilitada** (fixada no Compose) e isolamento das rotas profissionais. Na inspeção da B2.1 as portas `8443` e `8081` estavam livres, a sub-rede
+não colidia com redes Docker existentes e nem o estado nem volumes do projeto existiam; isso deve ser reconferido no início da B2.2.
+
+Sequência prevista (modelo; **não** executada), numa nova sessão, a partir da raiz do repositório, depois dos blocos `bash funcoes`. Ela segue os
+blocos `bash preparar` das seções 0 a 12, com uma única diferença: **o modo explícito** em `preparar_estado` e `verificar_imagens` (sem argumento
+seria `anterior`); as etapas seguintes leem o modo do marcador por `reverificar_imagens`:
+
+```bash
+# B2.2 (modelo): confirme antes que "docker context show" responde desktop-linux.
+export DEMO_RUNTIME_DIR="$HOME/.local/state/pre-hospitalar/demo-definitiva"
+PROJETO=pre-hospitalar-demo-definitivo
+PORTA_HTTPS=8443
+SUBREDE=10.213.77.0/24
+IP_PROXY=10.213.77.10
+umask 077
+preparar_estado definitiva
+verificar_imagens definitiva
+gerar_segredos
+gerar_certificados
+preparar_clusters
+barreira_jdbc novo
+bootstrap_identidade
+iniciar_api_primeira_vez
+provisionar_inicial
+```
+
+Depois: ativação do TOTP (seção 13) e os registros pendentes de 25.14.11 (valor de `migration_model`, versão do Java, recursos de CPU e
+*flags* da JVM, preservação de clientes, contas, tema e credenciais; login, MFA, consulta, avaliação, autoria e *logout*). Cada etapa só prossegue
+com o retorno `0` da anterior; uma recusa exige ler o diagnóstico e, em estado incerto, descartar o estado e o projeto antes de repetir.
+
+#### 25.15.7. Validação focal
+
+Funções extraídas literalmente dos blocos `bash funcoes` deste documento, sem *stubs* das funções alteradas; configuração, estados e backups
+**sintéticos** em diretório temporário; `docker` restrito a leituras reais (`image inspect`, inclusive `--platform linux/amd64`, `version`, `info`,
+`volume ls`, `compose config`, inclusive a consulta estruturada por stdin) e toda outra chamada **interceptada** (registrada, sem chegar ao daemon).
+
+- **Reprodução antes da alteração (RED):** os 68 casos contra o documento do HEAD reprovaram **33** pelo motivo esperado (modo desconhecido,
+  marcador sem modo válido, conjunto não reconhecido); contra o documento do HEAD com o novo `.env.example`, reprovaram **37**, entre eles a
+  preparação dos modos `anterior` e `nova` (inclusive com backup), que gravaria PostgreSQL 17.12 e Keycloak 26.8.2-3 nos modos históricos.
+- **Depois da alteração:** **68 de 68 conformes**, cada um com código de saída, motivo da recusa e estado do marcador conferidos: aceitação dos
+  três modos (4); misturas, tags flutuantes, alias por digest, modo inválido e argumentos (16); *overrides* exportados incompatíveis (5); plataforma
+  `linux/arm64` exportada e no `.env`, com controle `linux/amd64` (3); marcador invalidado após recusa, rechecagem aprovada e recusada, `subir_stack`
+  alcançando o `up` **somente** após rechecagem aprovada (único caso com chamada interceptada) e marcador inválido (8); `preparar_estado` com as
+  cinco referências e o `BUILD_REVISION` de cada modo, seguido de `verificar_imagens` aprovada, e modo inválido sem criar estado (5); compatibilidade
+  de backups, guardas históricas preservadas (registro ausente, formato v1, `V4` no modo anterior) e recusa do backup `definitiva` em destino
+  histórico (21); `restaurar_par` recusando antes de qualquer `pg_restore` (incompatibilidade, autorização ausente ou divergente, marcador ausente) (6).
+- **Mutantes:** sem a guarda da versão vazia, sem a recusa cruzada entre `definitiva` e os modos históricos e sem a gravação dos auxiliares em
+  `preparar_estado`, o conjunto reprova 2, 5 e 4 casos, respectivamente.
+- **Configuração:** `bash -n` dos blocos operacionais e `docker compose config --quiet` com configuração sintética; modelo efetivo do Compose
+  idêntico ao do HEAD. As campanhas da B1 (R1 a R4) **não** foram repetidas integralmente.
+
+#### 25.15.8. Evidências
+
+`~/.local/state/pre-hospitalar-lab-b2-1/evidencias/` (fora do repositório, com `MANIFESTO.sha256` próprio): estado inicial do Git e do Docker,
+identidades das imagens, registros do *pull*, sondas com códigos de saída e listagens antes e depois, *harness*, funções extraídas, resultados
+RED, GREEN e dos mutantes e conferências finais. Sem credenciais nem configurações sensíveis (somente dados sintéticos). As evidências das
+etapas anteriores não foram modificadas. A implantação definitiva (B2.2) depende de autorização explícita; a exposição pública **não** está autorizada.
