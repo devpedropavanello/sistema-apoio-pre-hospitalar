@@ -7,6 +7,7 @@ import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.command.Ava
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.AutorAvaliacao;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaId;
 import com.jayway.jsonpath.JsonPath;
+import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,10 +23,15 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import javax.sql.DataSource;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,6 +48,7 @@ import java.util.function.IntFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -68,6 +75,9 @@ class RegistrarOcorrenciaIdempotenciaHttpIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private DataSource dataSource;
 
     @Autowired
     private AvaliarOcorrenciaUseCase avaliarOcorrenciaUseCase;
@@ -418,6 +428,79 @@ class RegistrarOcorrenciaIdempotenciaHttpIntegrationTest {
         assertEquals(201, resposta.statusCode());
         assertEquals(1, contarOcorrencias());
         assertEquals(0, contarReservas());
+    }
+
+    @Test
+    void esperaPorLockExcedidaDevolveFalhaSanitizadaLiberaAConexaoEPermiteReenvioManualComAMesmaChave()
+            throws Exception {
+        String chave = UUID.randomUUID().toString();
+        int conexoesAtivasAntes = conexoesAtivas();
+        HttpResponse<String> falha;
+
+        try (Connection bloqueador = abrirBloqueadorDaChave(chave)) {
+            try {
+                falha = postarComLimite(corpo("A"), chave, Duration.ofSeconds(10));
+                assertEquals(conexoesAtivasAntes, conexoesAtivas());
+            } finally {
+                bloqueador.rollback();
+            }
+        }
+
+        assertEquals(500, falha.statusCode());
+        assertEquals("no-store", falha.headers().firstValue("Cache-Control").orElseThrow());
+        assertTrue(falha.headers().firstValue("Content-Type").orElseThrow().startsWith("application/problem+json"));
+        assertEquals("ERRO_INTERNO", JsonPath.read(falha.body(), "$.codigo"));
+        assertFalse(falha.body().contains(chave));
+        assertFalse(falha.body().contains(marcador));
+        assertFalse(falha.body().toLowerCase().contains("lock"));
+        assertFalse(falha.body().contains("55P03"));
+        assertEquals(0, contarOcorrencias());
+        assertEquals(0, contarReservas());
+
+        HttpResponse<String> reenvio = postar(corpo("A"), chave);
+
+        assertEquals(201, reenvio.statusCode());
+        assertEquals(1, contarOcorrencias());
+        assertEquals(1, contarReservas());
+    }
+
+    private Connection abrirBloqueadorDaChave(String chave) throws SQLException {
+        Connection conexao = DriverManager.getConnection(
+                container.getJdbcUrl(), container.getUsername(), container.getPassword());
+        try {
+            TestcontainersConfiguration.verificarConexao(container, conexao);
+            conexao.setAutoCommit(false);
+            try (PreparedStatement insercao = conexao.prepareStatement("""
+                    INSERT INTO ocorrencia_idempotencias (chave, versao_hash, hash_comando, ocorrencia_id)
+                    VALUES (?::uuid, 1, ?, ?::uuid)
+                    """)) {
+                insercao.setString(1, chave);
+                insercao.setString(2, "c".repeat(64));
+                insercao.setString(3, UUID.randomUUID().toString());
+                insercao.executeUpdate();
+            }
+            return conexao;
+        } catch (SQLException | RuntimeException erro) {
+            conexao.close();
+            throw erro;
+        }
+    }
+
+    private int conexoesAtivas() {
+        HikariDataSource hikari = assertInstanceOf(HikariDataSource.class, dataSource);
+        return hikari.getHikariPoolMXBean().getActiveConnections();
+    }
+
+    private HttpResponse<String> postarComLimite(String corpo, String chave, Duration limite) throws Exception {
+        HttpRequest requisicao = HttpRequest.newBuilder(URI.create(url()))
+                .header("Content-Type", "application/json")
+                .header(CABECALHO, chave)
+                .timeout(limite)
+                .POST(HttpRequest.BodyPublishers.ofString(corpo))
+                .build();
+        HttpResponse<String> resposta = cliente.send(requisicao, HttpResponse.BodyHandlers.ofString());
+        rastrear(resposta);
+        return resposta;
     }
 
     private void assertRespostaFormatoInvalido(HttpResponse<String> resposta, String campo) {

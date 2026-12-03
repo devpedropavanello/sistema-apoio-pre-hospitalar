@@ -14,6 +14,23 @@ import java.util.UUID;
 public interface SpringDataOcorrenciaIdempotenciaRepository
         extends Repository<OcorrenciaIdempotenciaJpaEntity, UUID> {
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    @Query(
+            value = """
+                    SELECT set_config(
+                               'lock_timeout',
+                               CASE WHEN CAST(s.setting AS bigint) BETWEEN 1 AND :limiteMilissegundos
+                                    THEN s.setting
+                                    ELSE CAST(:limiteMilissegundos AS text)
+                               END,
+                               true)
+                      FROM pg_settings s
+                     WHERE s.name = 'lock_timeout'
+                    """,
+            nativeQuery = true
+    )
+    String limitarEsperaPorLockNaTransacao(@Param("limiteMilissegundos") long limiteMilissegundos);
+
     @Modifying(flushAutomatically = false, clearAutomatically = false)
     @Transactional(propagation = Propagation.MANDATORY)
     @Query(

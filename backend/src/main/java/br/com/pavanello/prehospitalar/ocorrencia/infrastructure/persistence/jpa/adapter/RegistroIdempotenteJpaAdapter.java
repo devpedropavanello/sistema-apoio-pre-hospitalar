@@ -7,10 +7,13 @@ import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.RegistroId
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaId;
 import br.com.pavanello.prehospitalar.ocorrencia.infrastructure.persistence.jpa.repository.SpringDataOcorrenciaIdempotenciaRepository;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
 
 public final class RegistroIdempotenteJpaAdapter implements RegistroIdempotenteRepository {
+
+    private static final Duration LIMITE_DE_ESPERA_POR_LOCK = Duration.ofSeconds(3);
 
     private final SpringDataOcorrenciaIdempotenciaRepository repository;
 
@@ -29,6 +32,8 @@ public final class RegistroIdempotenteJpaAdapter implements RegistroIdempotenteR
                 ocorrenciaId,
                 "Identificador da ocorrência não pode ser nulo"
         );
+
+        repository.limitarEsperaPorLockNaTransacao(LIMITE_DE_ESPERA_POR_LOCK.toMillis());
 
         int linhasAfetadas = repository.reservar(
                 chaveValidada.valor(),
