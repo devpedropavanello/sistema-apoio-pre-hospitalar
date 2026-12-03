@@ -215,9 +215,13 @@ http://:{$DEMO_CIDADAO_HTTP_PORT} {
 	}
 	@host_incorreto expression `{http.request.hostport} != {env.BFF_CIDADAO_REMOTE_HOST}`
 
+	# Lista positiva LITERAL dos recursos do portal cidadão (sem curingas em /_next/). Os nomes com hash
+	# e as queries dos ícones pertencem a UMA imagem web (pre-hospitalar/web:deploy03.3-b-4d3b0c5,
+	# ID sha256:ebfbc8912db7e5f691b45755f5aedf323353afaade98f3f2184067b4717e42be): outro build gera
+	# outros nomes e exige novo inventário (docs/implantacao-demo.md, seção 25.14).
 	@get_head_permitido {
 		method GET HEAD
-		expression `{http.request.orig_uri} in ["/", "/ambulancia-banner.webp", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png"]`
+		expression `{http.request.orig_uri} in ["/", "/ambulancia-banner.webp", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png", "/apple-icon.png?apple-icon.0ql4dfk7fgm86.png", "/icon.png?icon.2mc23sftgriuw.png", "/_next/static/chunks/3fy4xog9gv-h9.css", "/_next/static/chunks/1rt8i_fst_7qb.css", "/_next/static/chunks/1pcw6gskne7pf.js", "/_next/static/chunks/0li7vzj18bfpo.js", "/_next/static/chunks/3jn_x8ihwq16e.js", "/_next/static/chunks/0iumlkwknlbd6.js", "/_next/static/chunks/turbopack-2u1d16houkiyo.js", "/_next/static/chunks/3qfy96eoyh-ek.js", "/_next/static/chunks/41vyt0bmv2704.js", "/_next/static/chunks/1o3bobm-zp1-g.js"]`
 	}
 	@head_permitido method HEAD
 	@post_registro {
