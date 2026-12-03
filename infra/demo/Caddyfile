@@ -1,14 +1,40 @@
-# Ingresso HTTPS local da stack de demonstração (compose.demo.yaml).
+# Ingressos da stack de demonstração (compose.demo.yaml).
 #
 # Parâmetros públicos vêm do ambiente do contêiner (infra/demo/.env.example):
-#   DEMO_PORTAL_HOST, DEMO_IDENTITY_HOST, DEMO_HTTPS_PORT.
-# O certificado e a chave do servidor são montados somente leitura em /run/tls (SAN dos dois
-# hosts). Não há ACME, nem interface administrativa, nem porta HTTP adicional.
+#   DEMO_PORTAL_HOST, DEMO_IDENTITY_HOST, DEMO_HTTPS_PORT, DEMO_CIDADAO_HTTP_PORT.
+# O ambiente efetivo do ingresso remoto vem do ingresso-cidadao-launcher.sh (BFF_CIDADAO_REMOTE_*,
+# BFF_CIDADAO_PROXY_PROOF), lido em tempo de execução por {env.*}. A prova NUNCA usa {$...}, que
+# expandiria o valor literal na adaptação do Caddyfile.
+#
+# Há dois ingressos:
+#   1. HTTPS local (DEMO_HTTPS_PORT): portal, área profissional e identidade. O certificado e a
+#      chave do servidor são montados somente leitura em /run/tls (SAN dos dois hosts).
+#   2. HTTP cidadão dedicado (DEMO_CIDADAO_HTTP_PORT): somente o portal cidadão, em lista positiva,
+#      destino futuro de um túnel. Nasce FECHADO (503) e só abre com a habilitação efetiva.
+# Não há ACME nem interface administrativa.
 {
 	admin off
 	auto_https off
 	servers {
 		strict_sni_host on
+	}
+	servers :{$DEMO_CIDADAO_HTTP_PORT} {
+		protocols h1
+		timeouts {
+			read_header 10s
+		}
+	}
+	log {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				request>uri delete
+				resp_headers delete
+			}
+		}
+		level INFO
 	}
 }
 
@@ -33,32 +59,103 @@
 	header_up X-Forwarded-Proto https
 }
 
-# Registro de acesso sem query string (URI, Referer e Location), cookies, autorização ou corpos:
-# o callback OIDC e a autorização PAR carregam code, state e request_uri na query e nos
-# redirecionamentos.
+# Registro de acesso dos dois ingressos: removem-se por inteiro os cabeçalhos da requisição e da
+# resposta e a URI (a query carrega code, state e request_uri do OIDC e pode carregar dados do
+# cidadão). Sobram método, status, duração, host, endereço remoto e identificação do logger.
 (registro) {
 	log {
 		output stdout
 		format filter {
 			wrap json
 			fields {
-				request>uri regexp \?.* ?[redigido]
-				request>headers>Referer regexp \?.* ?[redigido]
-				resp_headers>Location regexp \?.* ?[redigido]
-				request>headers>Cookie delete
-				request>headers>Authorization delete
-				request>headers>Proxy-Authorization delete
-				resp_headers>Set-Cookie delete
+				request>headers delete
+				resp_headers delete
+				request>uri delete
 			}
 		}
 	}
 }
 
+# Resposta de erro no formato do BFF: erro_bff <matcher> <status> <corpo-json>.
+(erro_bff) {
+	handle {args[0]} {
+		header Content-Type "application/json; charset=utf-8"
+		header Cache-Control no-store
+		header X-Content-Type-Options nosniff
+		respond {args[2]} {args[1]}
+	}
+}
+
+# Cabeçalhos do upstream que nunca chegam ao cliente remoto (cookies, redirecionamentos, refresh
+# e informações internas do Next.js). Redirecionamentos 3xx (exceto 304) viram 502 genérico.
+(resposta_remota) {
+	header_down -Set-Cookie
+	header_down -Location
+	header_down -Refresh
+	header_down -X-Powered-By
+	header_down -X-Nextjs-*
+	header_down -X-Middleware-*
+	header_down -X-Matched-Path
+	header_down -X-Now-Route-Matches
+	@redirecionamento status 300 301 302 303 305 307 308
+	handle_response @redirecionamento {
+		respond "Resposta inesperada do serviço" 502
+	}
+}
+
+# Fronteira de confiança do ingresso remoto: nada do cliente atravessa; somente o necessário é
+# reconstruído. "-*" limpa todos os cabeçalhos antes das definições; Host e Proto vêm da
+# configuração confiável e as provas, do launcher.
+(remoto_base) {
+	header_up -*
+	header_up Host {env.BFF_CIDADAO_REMOTE_HOST}
+	header_up X-Forwarded-Proto https
+	header_up X-BFF-Ingresso-Remoto 1
+	header_up X-BFF-Proxy-Proof "remoto:{env.BFF_CIDADAO_PROXY_PROOF}"
+}
+
+# Local: nos POSTs cidadãos o cliente nunca fornece os cabeçalhos internos. O Caddy aplica as
+# definições ANTES das remoções no mesmo conjunto: por isso, com o modo remoto habilitado a prova
+# local é apenas definida (o valor do cliente é substituído) e somente o marcador é removido; sem
+# o modo remoto, ambos são removidos e nada é injetado.
+(local_cidadao_sem_marcador) {
+	header_up -X-BFF-Ingresso-Remoto
+}
+
 https://{$DEMO_PORTAL_HOST}:{$DEMO_HTTPS_PORT} {
 	tls /run/tls/server.pem /run/tls/server-key.pem
 	import registro
-	reverse_proxy web:3000 {
-		import encaminhar
+
+	@post_cidadao_local_com_prova {
+		method POST
+		path /api/v1/ocorrencias /api/v1/localizacoes/sugestao-endereco
+		vars {env.BFF_CIDADAO_REMOTE_ENABLED} true
+	}
+	@post_cidadao_local {
+		method POST
+		path /api/v1/ocorrencias /api/v1/localizacoes/sugestao-endereco
+	}
+
+	route {
+		handle @post_cidadao_local_com_prova {
+			reverse_proxy web:3000 {
+				import encaminhar
+				import local_cidadao_sem_marcador
+				header_up X-BFF-Proxy-Proof "local:{env.BFF_CIDADAO_PROXY_PROOF}"
+			}
+		}
+		handle @post_cidadao_local {
+			reverse_proxy web:3000 {
+				import encaminhar
+				import local_cidadao_sem_marcador
+				header_up -X-BFF-Proxy-Proof
+			}
+		}
+		handle {
+			reverse_proxy web:3000 {
+				import encaminhar
+			}
+		}
 	}
 }
 
@@ -90,4 +187,177 @@ https://{$DEMO_IDENTITY_HOST}:{$DEMO_HTTPS_PORT} {
 https://:{$DEMO_HTTPS_PORT} {
 	tls /run/tls/server.pem /run/tls/server-key.pem
 	respond "Host não autorizado" 421
+}
+
+# Ingresso HTTP cidadão dedicado (destino futuro de um túnel). Ordem das decisões:
+#   1. ingresso desabilitado: 503, sem upstream (POSTs cidadãos: SERVICO_NAO_CONFIGURADO no
+#      formato do BFF);
+#   2. Host diferente do host da origem configurada: 421;
+#   3. método e URI da lista positiva: controles específicos e encaminhamento;
+#   4. todo o resto: 404, sem upstream.
+# A comparação usa a URI ORIGINAL, literal (sem decodificar, normalizar nem aceitar query): formas
+# codificadas, com segmentos de navegação, barras duplicadas ou invertidas, parâmetros de segmento,
+# sufixos e queries não pertencem à lista e recebem 404. A origem autorizada nunca é derivada de
+# Host, Origin, Forwarded ou X-Forwarded-* recebidos.
+http://:{$DEMO_CIDADAO_HTTP_PORT} {
+	import registro
+
+	@desabilitado not vars {env.BFF_CIDADAO_REMOTE_ENABLED} true
+	@post_registro_desabilitado {
+		method POST
+		expression `{http.request.orig_uri} == "/api/v1/ocorrencias"`
+		not vars {env.BFF_CIDADAO_REMOTE_ENABLED} true
+	}
+	@post_sugestao_desabilitado {
+		method POST
+		expression `{http.request.orig_uri} == "/api/v1/localizacoes/sugestao-endereco"`
+		not vars {env.BFF_CIDADAO_REMOTE_ENABLED} true
+	}
+	@host_incorreto expression `{http.request.hostport} != {env.BFF_CIDADAO_REMOTE_HOST}`
+
+	@get_head_permitido {
+		method GET HEAD
+		expression `{http.request.orig_uri} in ["/", "/ambulancia-banner.webp", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png"]`
+	}
+	@head_permitido method HEAD
+	@post_registro {
+		method POST
+		expression `{http.request.orig_uri} == "/api/v1/ocorrencias"`
+	}
+	@post_sugestao {
+		method POST
+		expression `{http.request.orig_uri} == "/api/v1/localizacoes/sugestao-endereco"`
+	}
+
+	@trailer_declarado header Trailer *
+	@upgrade_solicitado header Upgrade *
+	@corpo_declarado_em_get expression `!{http.request.header.Content-Length}.matches("^0*$")`
+
+	@origem_ausente_ou_duplicada expression `{http.request.header.Origin} == "" || {http.request.header.Origin}.contains(",")`
+	@tipo_ausente_ou_duplicado expression `{http.request.header.Content-Type} == "" || {http.request.header.Content-Type}.contains(",")`
+	@codificacao_duplicada expression `{http.request.header.Content-Encoding}.contains(",")`
+	@codificacao_nao_identity {
+		header Content-Encoding *
+		expression `!{http.request.header.Content-Encoding}.matches("^(?i)identity$")`
+	}
+	@com_codificacao header Content-Encoding *
+	@chave_ausente not header Idempotency-Key *
+	@chave_duplicada expression `{http.request.header.Idempotency-Key}.contains(",")`
+	@sem_comprimento not header Content-Length *
+	@registro_grande expression `{http.request.header.Content-Length}.matches("^0*([1-9][0-9]{5,}|[7-9][0-9]{4}|6[6-9][0-9]{3}|65[6-9][0-9]{2}|655[4-9][0-9]|6553[7-9])$")`
+	@sugestao_grande expression `{http.request.header.Content-Length}.matches("^0*([1-9][0-9]{4,}|[2-9][0-9]{3}|1[1-9][0-9]{2}|10[3-9][0-9]|102[5-9])$")`
+
+	route {
+		import erro_bff @post_registro_desabilitado 503 `{"codigo":"SERVICO_NAO_CONFIGURADO","mensagem":"O serviço de registro não está configurado."}`
+		import erro_bff @post_sugestao_desabilitado 503 `{"codigo":"SERVICO_NAO_CONFIGURADO","mensagem":"O serviço de sugestão de endereço não está configurado."}`
+		handle @desabilitado {
+			respond "Ingresso remoto desabilitado" 503
+		}
+		handle @host_incorreto {
+			respond "Host não autorizado" 421
+		}
+
+		handle @get_head_permitido {
+			route {
+				handle @trailer_declarado {
+					respond "Requisição inválida" 400
+				}
+				handle @upgrade_solicitado {
+					respond "Requisição inválida" 400
+				}
+				handle @corpo_declarado_em_get {
+					respond "Requisição inválida" 400
+				}
+				# GET/HEAD chegam ao upstream sem corpo, Transfer-Encoding nem trailers de requisição: o Caddy
+				# 2.11.9 só descarta o corpo se o método for ALTERADO para GET/HEAD no reverse_proxy. Por isso o
+				# método é trocado antes (method POST) e restaurado no reverse_proxy (method GET|HEAD).
+				handle @head_permitido {
+					route {
+						method POST
+						reverse_proxy web:3000 {
+							method HEAD
+							import remoto_base
+							import resposta_remota
+						}
+					}
+				}
+				method POST
+				reverse_proxy web:3000 {
+					method GET
+					import remoto_base
+					import resposta_remota
+				}
+			}
+		}
+
+		handle @post_registro {
+			route {
+				import erro_bff @trailer_declarado 400 `{"codigo":"CORPO_INVALIDO","mensagem":"O corpo da requisição é inválido ou incompatível com o contrato."}`
+				import erro_bff @upgrade_solicitado 400 `{"codigo":"CORPO_INVALIDO","mensagem":"O corpo da requisição é inválido ou incompatível com o contrato."}`
+				import erro_bff @origem_ausente_ou_duplicada 403 `{"codigo":"ORIGEM_NAO_PERMITIDA","mensagem":"A origem da requisição não é permitida."}`
+				import erro_bff @chave_ausente 400 `{"codigo":"CHAVE_IDEMPOTENCIA_AUSENTE","mensagem":"O cabeçalho Idempotency-Key é obrigatório."}`
+				import erro_bff @chave_duplicada 400 `{"codigo":"CHAVE_IDEMPOTENCIA_INVALIDA","mensagem":"O cabeçalho Idempotency-Key deve conter um único UUID v4 válido."}`
+				import erro_bff @tipo_ausente_ou_duplicado 415 `{"codigo":"TIPO_DE_CONTEUDO_NAO_SUPORTADO","mensagem":"O Content-Type deve ser application/json."}`
+				import erro_bff @codificacao_duplicada 415 `{"codigo":"TIPO_DE_CONTEUDO_NAO_SUPORTADO","mensagem":"O Content-Type deve ser application/json."}`
+				import erro_bff @codificacao_nao_identity 415 `{"codigo":"TIPO_DE_CONTEUDO_NAO_SUPORTADO","mensagem":"O Content-Type deve ser application/json."}`
+				import erro_bff @registro_grande 413 `{"codigo":"CORPO_MUITO_GRANDE","mensagem":"O corpo da requisição excede o tamanho permitido."}`
+				import erro_bff @sem_comprimento 400 `{"codigo":"CORPO_INVALIDO","mensagem":"O corpo da requisição é inválido ou incompatível com o contrato."}`
+				request_body {
+					max_size 65536
+				}
+				handle @com_codificacao {
+					reverse_proxy web:3000 {
+						import remoto_base
+						import resposta_remota
+						header_up Origin {http.request.header.Origin}
+						header_up Content-Type {http.request.header.Content-Type}
+						header_up Idempotency-Key {http.request.header.Idempotency-Key}
+						header_up Content-Encoding identity
+					}
+				}
+				reverse_proxy web:3000 {
+					import remoto_base
+					import resposta_remota
+					header_up Origin {http.request.header.Origin}
+					header_up Content-Type {http.request.header.Content-Type}
+					header_up Idempotency-Key {http.request.header.Idempotency-Key}
+				}
+			}
+		}
+
+		handle @post_sugestao {
+			route {
+				import erro_bff @trailer_declarado 400 `{"codigo":"CORPO_INVALIDO","mensagem":"O corpo da requisição é inválido ou incompatível com o contrato."}`
+				import erro_bff @upgrade_solicitado 400 `{"codigo":"CORPO_INVALIDO","mensagem":"O corpo da requisição é inválido ou incompatível com o contrato."}`
+				import erro_bff @origem_ausente_ou_duplicada 403 `{"codigo":"ORIGEM_NAO_PERMITIDA","mensagem":"A origem da requisição não é permitida."}`
+				import erro_bff @tipo_ausente_ou_duplicado 415 `{"codigo":"TIPO_DE_CONTEUDO_NAO_SUPORTADO","mensagem":"O Content-Type deve ser application/json com codificação UTF-8."}`
+				import erro_bff @codificacao_duplicada 415 `{"codigo":"TIPO_DE_CONTEUDO_NAO_SUPORTADO","mensagem":"O Content-Type deve ser application/json com codificação UTF-8."}`
+				import erro_bff @codificacao_nao_identity 415 `{"codigo":"TIPO_DE_CONTEUDO_NAO_SUPORTADO","mensagem":"O Content-Type deve ser application/json com codificação UTF-8."}`
+				import erro_bff @sugestao_grande 413 `{"codigo":"CORPO_MUITO_GRANDE","mensagem":"O corpo da requisição excede o tamanho permitido."}`
+				import erro_bff @sem_comprimento 400 `{"codigo":"CORPO_INVALIDO","mensagem":"O corpo da requisição é inválido ou incompatível com o contrato."}`
+				request_body {
+					max_size 1024
+				}
+				handle @com_codificacao {
+					reverse_proxy web:3000 {
+						import remoto_base
+						import resposta_remota
+						header_up Origin {http.request.header.Origin}
+						header_up Content-Type {http.request.header.Content-Type}
+						header_up Content-Encoding identity
+					}
+				}
+				reverse_proxy web:3000 {
+					import remoto_base
+					import resposta_remota
+					header_up Origin {http.request.header.Origin}
+					header_up Content-Type {http.request.header.Content-Type}
+				}
+			}
+		}
+
+		handle {
+			respond "Não encontrado" 404
+		}
+	}
 }
