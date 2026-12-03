@@ -12,29 +12,87 @@ export class LimiteExcedidoError extends CorpoIlegivelError {
   }
 }
 
+export class TamanhoDivergenteError extends CorpoIlegivelError {
+  constructor() {
+    super("Tamanho do corpo diverge do declarado");
+    this.name = "TamanhoDivergenteError";
+  }
+}
+
+export class LeituraInterrompidaError extends Error {
+  constructor() {
+    super("Leitura do corpo interrompida");
+    this.name = "LeituraInterrompidaError";
+  }
+}
+
+export function encerrarLeitor(leitor: ReadableStreamDefaultReader<Uint8Array>, cancelar: boolean): void {
+  if (cancelar) {
+    void leitor.cancel().catch(() => undefined);
+  }
+  try {
+    leitor.releaseLock();
+  } catch {
+    return;
+  }
+}
+
 export async function lerTextoLimitado(
   corpo: ReadableStream<Uint8Array> | null,
   limiteBytes: number,
+  sinal?: AbortSignal,
+  tamanhoDeclarado?: number,
 ): Promise<string> {
   if (corpo === null) {
+    if (tamanhoDeclarado !== undefined && tamanhoDeclarado !== 0) {
+      throw new TamanhoDivergenteError();
+    }
     return "";
+  }
+  if (sinal?.aborted) {
+    throw new LeituraInterrompidaError();
   }
 
   const leitor = corpo.getReader();
   const pedacos: Uint8Array[] = [];
   let total = 0;
+  let cancelar = false;
 
-  for (;;) {
-    const { done, value } = await leitor.read();
-    if (done) {
-      break;
+  let sinalizarInterrupcao: () => void = () => undefined;
+  const interrupcao = new Promise<never>((_, rejeitar) => {
+    sinalizarInterrupcao = () => rejeitar(new LeituraInterrompidaError());
+  });
+  interrupcao.catch(() => undefined);
+  sinal?.addEventListener("abort", sinalizarInterrupcao, { once: true });
+
+  try {
+    for (;;) {
+      const { done, value } = await (sinal === undefined ? leitor.read() : Promise.race([leitor.read(), interrupcao]));
+      if (done) {
+        break;
+      }
+      total += value.byteLength;
+      if (total > limiteBytes) {
+        cancelar = true;
+        throw new LimiteExcedidoError();
+      }
+      if (tamanhoDeclarado !== undefined && total > tamanhoDeclarado) {
+        cancelar = true;
+        throw new TamanhoDivergenteError();
+      }
+      pedacos.push(value);
     }
-    total += value.byteLength;
-    if (total > limiteBytes) {
-      await leitor.cancel().catch(() => undefined);
-      throw new LimiteExcedidoError();
+    if (tamanhoDeclarado !== undefined && total !== tamanhoDeclarado) {
+      throw new TamanhoDivergenteError();
     }
-    pedacos.push(value);
+  } catch (falha) {
+    if (falha instanceof LeituraInterrompidaError) {
+      cancelar = true;
+    }
+    throw falha;
+  } finally {
+    sinal?.removeEventListener("abort", sinalizarInterrupcao);
+    encerrarLeitor(leitor, cancelar);
   }
 
   const decodificador = new TextDecoder("utf-8", { fatal: true });

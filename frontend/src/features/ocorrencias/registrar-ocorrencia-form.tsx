@@ -4,6 +4,14 @@ import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type
 
 import type { ErroValidacao, RegistroOcorrenciaPayload } from "../../lib/ocorrencias/tipos";
 import { TAMANHO_MAXIMO_DESCRICAO, TAMANHO_MAXIMO_ENDERECO, validarRegistro } from "../../lib/ocorrencias/validacao";
+import {
+  criarTentativaRegistro,
+  enviarTentativaRegistro,
+  type MotivoDeRecusa,
+  type MotivoDeReenvio,
+  type ResultadoEnvio,
+  type TentativaRegistro,
+} from "./cliente-registro";
 import { IconePublico } from "./icone-publico";
 import { LocalizacaoAtual } from "./localizacao-atual";
 import {
@@ -34,9 +42,7 @@ import { RelatoPorAudio } from "./relato-por-audio/relato-por-audio";
 import { useLocalizacaoAtual, type EstadoLocalizacao } from "./use-localizacao-atual";
 import { useSugestaoEndereco } from "./use-sugestao-endereco";
 
-const ROTA_BFF = "/api/v1/ocorrencias";
 const FORMATO_LIMITE = new Intl.NumberFormat("pt-BR");
-const TEMPO_LIMITE_CLIENTE_MS = 15_000;
 
 type Campo = "descricao" | "telefone" | "endereco" | "dispositivo";
 type ErroDoCampo = { codigo: string; mensagem: string };
@@ -53,7 +59,15 @@ const TEXTO_ENVIANDO = "Enviando o registro…";
 const TEXTO_VALIDACAO = "Corrija os campos destacados antes de enviar.";
 const TEXTO_SUCESSO = "Registro recebido pelo protótipo, que não aciona o SAMU.";
 const TEXTO_INCERTO =
-  "Não foi possível confirmar o registro. A ocorrência pode ter sido registrada. Um novo envio pode criar um registro duplicado; seus dados continuam preenchidos.";
+  "Não foi possível confirmar o registro. A ocorrência pode ter sido registrada. Seus dados foram mantidos e bloqueados nesta tentativa: use “Reenviar mesma tentativa” para confirmar sem duplicar ou “Iniciar nova tentativa”, que pode criar um registro duplicado. Não recarregue nem feche esta página: a tentativa só existe nesta janela e se perde ao recarregar.";
+const TEXTO_INCERTEZA_PERSISTE =
+  "A tentativa anterior ainda pode ter sido registrada; a resposta mais recente não resolve essa dúvida. Seus dados continuam bloqueados nesta tentativa. Use “Reenviar mesma tentativa” ou “Iniciar nova tentativa”, que pode criar um registro duplicado. Não recarregue nem feche esta página.";
+const TEXTO_CONFLITO =
+  "A chave desta tentativa já está associada a outro conteúdo, e nenhuma nova chave foi criada. A ocorrência pode ter sido registrada. Seus dados foram mantidos. “Iniciar nova tentativa” pode criar um registro duplicado.";
+const TEXTO_SEM_CRIPTOGRAFIA =
+  "Este navegador não oferece o recurso necessário para identificar o envio com segurança (use uma conexão HTTPS e um navegador atualizado). Nada foi enviado; seus dados continuam preenchidos.";
+const TEXTO_DESCARTE =
+  "A tentativa atual pode ter sido registrada. Iniciar uma nova tentativa gera uma nova identificação e pode criar um registro duplicado. Seus dados continuam preenchidos e editáveis.";
 
 const FORMATO_TELEFONE = "Use +, código do país, DDD e número.";
 
@@ -218,95 +232,34 @@ function estiloDaConfirmacao(endereco: EnderecoDoRascunho): string | undefined {
   return endereco.proveniencia.tipo === "sugestao" ? estilos.confirmacaoSugestao : estilos.confirmacaoPendente;
 }
 
-function ehObjeto(valor: unknown): valor is Record<string, unknown> {
-  return typeof valor === "object" && valor !== null && !Array.isArray(valor);
-}
+const TEXTO_DA_RECUSA: Record<MotivoDeRecusa, string> = {
+  CORPO_INVALIDO: "O registro não foi confirmado: revise os dados informados e tente novamente.",
+  CORPO_MUITO_GRANDE: "O conteúdo informado é grande demais para ser enviado. Reduza o texto e tente novamente.",
+  FORMATO_NAO_SUPORTADO:
+    "Não foi possível enviar o registro: o formato dos dados não é suportado pelo serviço. Tente novamente mais tarde.",
+  CHAVE_INVALIDA: "Não foi possível identificar este envio. O registro não foi enviado; tente novamente.",
+};
 
-async function lerJson(resposta: Response): Promise<unknown> {
-  try {
-    return (await resposta.json()) as unknown;
-  } catch {
-    return undefined;
+function textoDoReenvio(motivo: MotivoDeReenvio, retryAfterSegundos: number | undefined): string {
+  switch (motivo) {
+    case "LIMITE_DE_ENVIOS":
+      return retryAfterSegundos === undefined
+        ? "Há envios demais no momento. O registro não foi enviado. Aguarde alguns instantes e use “Reenviar mesma tentativa”."
+        : `Há envios demais no momento. O registro não foi enviado. Aguarde ${retryAfterSegundos} s e use “Reenviar mesma tentativa”.`;
+    case "SERVICO_INDISPONIVEL":
+      return "O serviço de registro está indisponível no momento. O registro não foi enviado; use “Reenviar mesma tentativa” mais tarde.";
+    case "ENVIO_EXPIRADO":
+      return "O envio demorou demais para chegar ao servidor. O registro não foi enviado; use “Reenviar mesma tentativa”.";
+    case "ORIGEM_RECUSADA":
+      return "O servidor recusou esta solicitação. O registro não foi enviado; use “Reenviar mesma tentativa” ou revise o acesso.";
   }
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const INSTANTE_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
-
-function identificadorConfirmado(corpo: unknown): string | undefined {
-  if (
-    ehObjeto(corpo) &&
-    typeof corpo.id === "string" &&
-    UUID.test(corpo.id) &&
-    corpo.status === "RECEBIDA" &&
-    typeof corpo.registradaEm === "string" &&
-    INSTANTE_ISO.test(corpo.registradaEm)
-  ) {
-    return corpo.id;
-  }
-  return undefined;
-}
-
-type Desfecho =
-  | { tipo: "confirmado"; identificador: string }
-  | { tipo: "campos"; erros: ErrosPorCampo }
-  | { tipo: "mensagem"; mensagem: Mensagem };
-
-async function interpretarResposta(resposta: Response): Promise<Desfecho> {
-  const corpo = await lerJson(resposta);
-
-  if (resposta.status === 201) {
-    const identificador = identificadorConfirmado(corpo);
-    return identificador === undefined
-      ? { tipo: "mensagem", mensagem: { tipo: "incerto", texto: TEXTO_INCERTO } }
-      : { tipo: "confirmado", identificador };
-  }
-
-  if (resposta.status === 422) {
-    if (ehObjeto(corpo) && typeof corpo.campo === "string" && typeof corpo.codigo === "string") {
-      const controle = campoDoContrato(corpo.campo);
-      if (controle !== undefined) {
-        return { tipo: "campos", erros: { [controle]: erroDoCampo(controle, corpo.codigo) } };
-      }
-    }
-    return {
-      tipo: "mensagem",
-      mensagem: { tipo: "erro", texto: "Os dados não foram aceitos. Revise as informações e tente novamente." },
-    };
-  }
-
-  switch (resposta.status) {
-    case 400:
-      return {
-        tipo: "mensagem",
-        mensagem: { tipo: "erro", texto: "O registro não foi confirmado: revise os dados informados e tente novamente." },
-      };
-    case 413:
-      return {
-        tipo: "mensagem",
-        mensagem: { tipo: "erro", texto: "O conteúdo informado é grande demais para ser enviado. Reduza o texto e tente novamente." },
-      };
-    case 415:
-      return {
-        tipo: "mensagem",
-        mensagem: {
-          tipo: "erro",
-          texto: "Não foi possível enviar o registro: o formato dos dados não é suportado pelo serviço. Tente novamente mais tarde.",
-        },
-      };
-    default:
-      if (resposta.status === 503 && ehObjeto(corpo) && corpo.codigo === "SERVICO_NAO_CONFIGURADO") {
-        return {
-          tipo: "mensagem",
-          mensagem: {
-            tipo: "erro",
-            texto: "O serviço de registro está indisponível no momento. O registro não foi enviado; tente novamente mais tarde.",
-          },
-        };
-      }
-      return { tipo: "mensagem", mensagem: { tipo: "incerto", texto: TEXTO_INCERTO } };
-  }
-}
+type SituacaoDaTentativa = {
+  readonly tentativa: TentativaRegistro;
+  readonly incerta: boolean;
+  readonly conflito: boolean;
+};
 
 function descreverCampo(base: string, campo: Campo, temErro: boolean): string {
   return temErro ? `${base}-${campo}-dica ${base}-${campo}-erro` : `${base}-${campo}-dica`;
@@ -321,6 +274,8 @@ export function RegistrarOcorrenciaForm() {
   const [erros, setErros] = useState<ErrosPorCampo>({});
   const [mensagem, setMensagem] = useState<Mensagem | null>(null);
   const [enviando, setEnviando] = useState(false);
+  const [situacaoDaTentativa, setSituacaoDaTentativa] = useState<SituacaoDaTentativa | null>(null);
+  const [confirmandoDescarte, setConfirmandoDescarte] = useState(false);
   const [registrosConfirmados, setRegistrosConfirmados] = useState(0);
   const localizacao = useLocalizacaoAtual();
   const sugestao = useSugestaoEndereco();
@@ -341,6 +296,10 @@ export function RegistrarOcorrenciaForm() {
   }
 
   const envioEmAndamento = useRef(false);
+  const tentativaAtual = useRef<SituacaoDaTentativa | null>(null);
+  const geracaoDoEnvio = useRef(0);
+  const montagem = useRef<AbortController | null>(null);
+  const confirmarDescarteRef = useRef<HTMLButtonElement>(null);
   const descricaoRef = useRef<HTMLTextAreaElement>(null);
   const telefoneRef = useRef<HTMLInputElement>(null);
   const enderecoRef = useRef<HTMLInputElement>(null);
@@ -348,6 +307,23 @@ export function RegistrarOcorrenciaForm() {
   const declaracaoRef = useRef<HTMLInputElement>(null);
   const botaoEnviarRef = useRef<HTMLButtonElement>(null);
   const focoAposEnvio = useRef<ErrosPorCampo | null>(null);
+
+  const travado = enviando || situacaoDaTentativa !== null;
+
+  useEffect(() => {
+    const controlador = new AbortController();
+    montagem.current = controlador;
+    return () => {
+      geracaoDoEnvio.current += 1;
+      controlador.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (confirmandoDescarte) {
+      confirmarDescarteRef.current?.focus();
+    }
+  }, [confirmandoDescarte]);
 
   const capturaElegivel =
     dispositivoNoLocal === true && localizacao.estado.situacao === "obtida" ? localizacao.estado : undefined;
@@ -449,6 +425,9 @@ export function RegistrarOcorrenciaForm() {
   }
 
   function aplicarTranscricao(texto: string, modo: ModoDeAplicacao): ResultadoDaAplicacao {
+    if (envioEmAndamento.current || tentativaAtual.current !== null) {
+      return { ok: false, motivo: "texto-vazio" };
+    }
     const resultado = combinarDescricao(descricao, texto, modo);
     if (resultado.ok) {
       setDescricao(resultado.descricao);
@@ -457,9 +436,102 @@ export function RegistrarOcorrenciaForm() {
     return resultado;
   }
 
+  function registrarSituacao(proxima: SituacaoDaTentativa | null): void {
+    tentativaAtual.current = proxima;
+    setSituacaoDaTentativa(proxima);
+    setConfirmandoDescarte(false);
+  }
+
+  function limparRascunhoConfirmado(identificador: string): void {
+    setDescricao("");
+    setTelefone("");
+    setEndereco(ENDERECO_VAZIO);
+    setDispositivoNoLocal(undefined);
+    localizacao.descartar();
+    sugestao.descartar();
+    setRegistrosConfirmados((total) => total + 1);
+    setMensagem({ tipo: "sucesso", texto: TEXTO_SUCESSO, identificador });
+  }
+
+  function tratarResultado(atual: SituacaoDaTentativa, resultado: ResultadoEnvio): void {
+    if (resultado.tipo === "confirmado") {
+      registrarSituacao(null);
+      limparRascunhoConfirmado(resultado.comprovante.id);
+      return;
+    }
+    if (resultado.tipo === "incerto") {
+      registrarSituacao({ ...atual, incerta: true });
+      setMensagem({ tipo: "incerto", texto: atual.incerta ? TEXTO_INCERTEZA_PERSISTE : TEXTO_INCERTO });
+      return;
+    }
+    if (resultado.tipo === "conflito") {
+      registrarSituacao({ ...atual, incerta: true, conflito: true });
+      setMensagem({ tipo: "incerto", texto: TEXTO_CONFLITO });
+      return;
+    }
+    if (atual.incerta) {
+      registrarSituacao(atual);
+      setMensagem({ tipo: "incerto", texto: TEXTO_INCERTEZA_PERSISTE });
+      return;
+    }
+    if (resultado.tipo === "reenviavel") {
+      registrarSituacao(atual);
+      setMensagem({ tipo: "erro", texto: textoDoReenvio(resultado.motivo, resultado.retryAfterSegundos) });
+      return;
+    }
+    if (resultado.tipo === "recusado") {
+      registrarSituacao(null);
+      setMensagem({ tipo: "erro", texto: TEXTO_DA_RECUSA[resultado.motivo] });
+      return;
+    }
+    const controle = campoDoContrato(resultado.campo);
+    if (controle === undefined) {
+      registrarSituacao({ ...atual, incerta: true });
+      setMensagem({ tipo: "incerto", texto: TEXTO_INCERTO });
+      return;
+    }
+    registrarSituacao(null);
+    const invalidos: ErrosPorCampo = { [controle]: erroDoCampo(controle, resultado.codigo) };
+    setErros(invalidos);
+    setMensagem({ tipo: "validacao", texto: TEXTO_VALIDACAO });
+    focoAposEnvio.current = invalidos;
+  }
+
+  async function executarEnvio(atual: SituacaoDaTentativa): Promise<void> {
+    envioEmAndamento.current = true;
+    geracaoDoEnvio.current += 1;
+    const minhaGeracao = geracaoDoEnvio.current;
+    registrarSituacao(atual);
+    sugestao.invalidar();
+    localizacao.cancelarCapturaPendente(localizacao.estado);
+    setErros({});
+    setEnviando(true);
+    setMensagem({ tipo: "enviando", texto: TEXTO_ENVIANDO });
+
+    try {
+      const resultado = await enviarTentativaRegistro(atual.tentativa, montagem.current?.signal);
+      if (minhaGeracao === geracaoDoEnvio.current) {
+        tratarResultado(atual, resultado);
+      }
+    } finally {
+      if (minhaGeracao === geracaoDoEnvio.current) {
+        envioEmAndamento.current = false;
+        setEnviando(false);
+      }
+    }
+  }
+
   async function aoEnviar(evento: FormEvent<HTMLFormElement>): Promise<void> {
     evento.preventDefault();
     if (envioEmAndamento.current) {
+      return;
+    }
+
+    const existente = tentativaAtual.current;
+    if (existente !== null) {
+      if (!existente.conflito) {
+        await executarEnvio(existente);
+      }
       return;
     }
 
@@ -485,51 +557,33 @@ export function RegistrarOcorrenciaForm() {
       telefoneContato: telefone,
       localizacao: projecao.localizacao,
     };
-
-    envioEmAndamento.current = true;
-    sugestao.invalidar();
-    localizacao.cancelarCapturaPendente();
-    setErros({});
-    setEnviando(true);
-    setMensagem({ tipo: "enviando", texto: TEXTO_ENVIANDO });
-
-    const controlador = new AbortController();
-    const temporizador = setTimeout(() => controlador.abort(), TEMPO_LIMITE_CLIENTE_MS);
-
-    try {
-      const resposta = await fetch(ROTA_BFF, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(payload),
-        cache: "no-store",
-        credentials: "omit",
-        signal: controlador.signal,
-      });
-      const desfecho = await interpretarResposta(resposta);
-
-      if (desfecho.tipo === "confirmado") {
-        setDescricao("");
-        setTelefone("");
-        setEndereco(ENDERECO_VAZIO);
-        setDispositivoNoLocal(undefined);
-        localizacao.descartar();
-        sugestao.descartar();
-        setRegistrosConfirmados((total) => total + 1);
-        setMensagem({ tipo: "sucesso", texto: TEXTO_SUCESSO, identificador: desfecho.identificador });
-      } else if (desfecho.tipo === "campos") {
-        setErros(desfecho.erros);
-        setMensagem({ tipo: "validacao", texto: TEXTO_VALIDACAO });
-        focoAposEnvio.current = desfecho.erros;
-      } else {
-        setMensagem(desfecho.mensagem);
-      }
-    } catch {
-      setMensagem({ tipo: "incerto", texto: TEXTO_INCERTO });
-    } finally {
-      clearTimeout(temporizador);
-      envioEmAndamento.current = false;
-      setEnviando(false);
+    const tentativa = criarTentativaRegistro(payload);
+    if (tentativa === undefined) {
+      setMensagem({ tipo: "erro", texto: TEXTO_SEM_CRIPTOGRAFIA });
+      return;
     }
+    await executarEnvio({ tentativa, incerta: false, conflito: false });
+  }
+
+  function aoIniciarNovaTentativa(): void {
+    if (envioEmAndamento.current || tentativaAtual.current === null) {
+      return;
+    }
+    if (tentativaAtual.current.incerta) {
+      setConfirmandoDescarte(true);
+      return;
+    }
+    aoConfirmarNovaTentativa();
+  }
+
+  function aoConfirmarNovaTentativa(): void {
+    if (envioEmAndamento.current) {
+      return;
+    }
+    geracaoDoEnvio.current += 1;
+    registrarSituacao(null);
+    setMensagem(null);
+    descricaoRef.current?.focus();
   }
 
   return (
@@ -550,7 +604,7 @@ export function RegistrarOcorrenciaForm() {
             placeholder="Descreva o que aconteceu..."
             value={descricao}
             onChange={aoAlterar("descricao", setDescricao)}
-            readOnly={enviando}
+            readOnly={travado}
             required
             aria-required="true"
             aria-invalid={erros.descricao !== undefined}
@@ -571,7 +625,7 @@ export function RegistrarOcorrenciaForm() {
           key={registrosConfirmados}
           descricaoAtual={descricao}
           aoAplicar={aplicarTranscricao}
-          aplicacaoBloqueada={enviando}
+          aplicacaoBloqueada={travado}
         />
       </div>
 
@@ -594,7 +648,7 @@ export function RegistrarOcorrenciaForm() {
             placeholder="+5500000000000"
             value={telefone}
             onChange={aoAlterar("telefone", setTelefone)}
-            readOnly={enviando}
+            readOnly={travado}
             required
             aria-required="true"
             aria-invalid={erros.telefone !== undefined}
@@ -630,7 +684,7 @@ export function RegistrarOcorrenciaForm() {
             placeholder="Rua, número, bairro e cidade."
             value={endereco.texto}
             onChange={aoAlterar("endereco", aoEditarEndereco)}
-            readOnly={enviando}
+            readOnly={travado}
             required={enderecoObrigatorio}
             aria-required={enderecoObrigatorio}
             aria-invalid={erros.endereco !== undefined}
@@ -650,7 +704,7 @@ export function RegistrarOcorrenciaForm() {
               ref={botaoConfirmarRef}
               type="button"
               className={`${estilos.botaoSecundario} ${estilos.botaoDestaque} ${estilos.botaoLargo}`}
-              disabled={enviando}
+              disabled={travado}
               aria-describedby={erros.endereco !== undefined ? `${base}-endereco-erro` : undefined}
               onClick={aoConfirmarEndereco}
             >
@@ -661,7 +715,7 @@ export function RegistrarOcorrenciaForm() {
               <button
                 type="button"
                 className={estilos.botaoSecundario}
-                disabled={enviando}
+                disabled={travado}
                 onClick={aoInformarOutroEndereco}
               >
                 Informar outro endereço
@@ -679,7 +733,7 @@ export function RegistrarOcorrenciaForm() {
 
         <LocalizacaoAtual
           estado={localizacao.estado}
-          desabilitado={enviando}
+          desabilitado={travado}
           dispositivoNoLocal={dispositivoNoLocal}
           erroDaDeclaracao={erros.dispositivo?.mensagem}
           refDaDeclaracao={declaracaoRef}
@@ -698,10 +752,42 @@ export function RegistrarOcorrenciaForm() {
       </div>
 
       <div className={estilos.envio}>
-        <button type="submit" className={estilos.botao} ref={botaoEnviarRef} disabled={enviando}>
+        <button
+          type="submit"
+          className={estilos.botao}
+          ref={botaoEnviarRef}
+          disabled={enviando || situacaoDaTentativa?.conflito === true}
+        >
           <IconePublico nome="envio" className={estilos.icone} />
-          {enviando ? "Enviando…" : "Enviar ocorrência"}
+          {enviando ? "Enviando…" : situacaoDaTentativa === null ? "Enviar ocorrência" : "Reenviar mesma tentativa"}
         </button>
+
+        {situacaoDaTentativa !== null && !enviando ? (
+          <div className={estilos.acoes}>
+            <button type="button" className={estilos.botaoSecundario} onClick={aoIniciarNovaTentativa}>
+              Iniciar nova tentativa
+            </button>
+          </div>
+        ) : null}
+
+        {confirmandoDescarte && !enviando ? (
+          <div className={`${estilos.mensagem} ${estilos.incerto}`} role="group" aria-label="Confirmar nova tentativa">
+            <p>{TEXTO_DESCARTE}</p>
+            <div className={estilos.acoes}>
+              <button
+                type="button"
+                ref={confirmarDescarteRef}
+                className={estilos.botaoSecundario}
+                onClick={aoConfirmarNovaTentativa}
+              >
+                Confirmar nova tentativa
+              </button>
+              <button type="button" className={estilos.botaoSecundario} onClick={() => setConfirmandoDescarte(false)}>
+                Manter tentativa atual
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         <div role="status" aria-live="polite" aria-atomic="true" className={estilos.regiaoStatus}>
           {mensagem !== null ? (

@@ -17,6 +17,7 @@ const MARCADOR_SENSIVEL = "segredo-interno-12.5,-45.25";
 const MENSAGENS = {
   CORPO_INVALIDO: "O corpo da requisição é inválido ou incompatível com o contrato.",
   ORIGEM_NAO_PERMITIDA: "A origem da requisição não é permitida.",
+  INGRESSO_NAO_AUTORIZADO: "O ingresso da requisição não é permitido.",
   CORPO_MUITO_GRANDE: "O corpo da requisição excede o tamanho permitido.",
   TIPO_DE_CONTEUDO_NAO_SUPORTADO: "O Content-Type deve ser application/json com codificação UTF-8.",
   CONCORRENCIA_EXCEDIDA: "Há consultas demais em andamento. Tente novamente em instantes.",
@@ -1022,5 +1023,246 @@ describe("route.ts de /api/v1/localizacoes/sugestao-endereco", () => {
     vi.stubEnv("BFF_TRANSCRICAO_ALLOWED_ORIGINS", ORIGEM);
 
     await esperarErro(await postar(), 503, "SERVICO_NAO_CONFIGURADO");
+  });
+});
+
+describe("ingresso remoto da sugestão de endereço", () => {
+  const ORIGEM_REMOTA = "https://demo.exemplo.test";
+  const SEGREDO = "segredo-sintetico-de-teste-0123456789abcdef";
+  const AMBIENTE = { habilitado: "true", origem: ORIGEM_REMOTA, prova: SEGREDO };
+  const REMOTO = {
+    "x-bff-ingresso-remoto": "1",
+    "x-bff-proxy-proof": `remoto:${SEGREDO}`,
+  };
+  const LOCAL = { "x-bff-proxy-proof": `local:${SEGREDO}` };
+
+  function criarRemoto(ambiente: Record<string, string> = AMBIENTE, extras: Partial<OpcoesSugestaoEnderecoHandler> = {}): Handler {
+    return criar({ obterAmbienteIngresso: () => ambiente, ...extras });
+  }
+
+  it("aceita o ingresso remoto com a origem remota configurada, sem depender de BFF_LOCALIZACAO_ALLOWED_ORIGINS", async () => {
+    const handler = criarRemoto(AMBIENTE, { obterOrigensPermitidas: () => undefined });
+
+    const resposta = await handler(requisicao({ origem: ORIGEM_REMOTA, headers: REMOTO }));
+
+    expect(resposta.status).toBe(200);
+    expect(await resposta.json()).toEqual({ situacao: "DISPONIVEL", enderecoSugerido: ALFA });
+  });
+
+  it.each([
+    ["ausente", null],
+    ["divergente", "https://outro.exemplo.test"],
+    ["origem local", ORIGEM],
+    ["duplicada", `${ORIGEM_REMOTA}, ${ORIGEM_REMOTA}`],
+  ])("rejeita Origin %s no ingresso remoto com 403", async (_nome, origem) => {
+    const resposta = await criarRemoto()(requisicao({ origem, headers: REMOTO }));
+
+    await esperarErro(resposta, 403, "ORIGEM_NAO_PERMITIDA");
+  });
+
+  it("rejeita prova incorreta com 403 INGRESSO_NAO_AUTORIZADO sem vazar o segredo", async () => {
+    const resposta = await criarRemoto()(
+      requisicao({ origem: ORIGEM_REMOTA, headers: { ...REMOTO, "x-bff-proxy-proof": `remoto:${SEGREDO}x` } }),
+    );
+
+    expect(resposta.status).toBe(403);
+    const texto = await resposta.text();
+    expect(JSON.parse(texto)).toMatchObject({ codigo: "INGRESSO_NAO_AUTORIZADO" });
+    expect(texto).not.toContain(SEGREDO);
+  });
+
+  it("responde 503 nos dois ramos quando o modo remoto está habilitado com configuração inválida", async () => {
+    const ambiente = { habilitado: "true", origem: "http://demo.exemplo.test", prova: SEGREDO };
+
+    const remoto = await criarRemoto(ambiente)(requisicao({ origem: ORIGEM_REMOTA, headers: REMOTO }));
+    const local = await criarRemoto(ambiente)(requisicao({ headers: LOCAL }));
+
+    await esperarErro(remoto, 503, "SERVICO_NAO_CONFIGURADO");
+    await esperarErro(local, 503, "SERVICO_NAO_CONFIGURADO");
+  });
+
+  it("preserva o ramo local com a lista BFF_LOCALIZACAO_ALLOWED_ORIGINS e rejeita a origem remota nele", async () => {
+    const handler = criarRemoto(AMBIENTE, { obterOrigensPermitidas: () => `${ORIGEM},${ORIGEM_REMOTA}` });
+
+    const local = await handler(requisicao({ headers: LOCAL }));
+    const comOrigemRemota = await handler(requisicao({ origem: ORIGEM_REMOTA, headers: LOCAL }));
+    const semProva = await handler(requisicao());
+
+    expect(local.status).toBe(200);
+    await esperarErro(comOrigemRemota, 403, "ORIGEM_NAO_PERMITIDA");
+    await esperarErro(semProva, 403, "INGRESSO_NAO_AUTORIZADO");
+  });
+
+  it("com o modo remoto desabilitado, rejeita os cabeçalhos reservados e preserva o contrato local", async () => {
+    const handler = criar();
+
+    const reservado = await handler(requisicao({ headers: { "x-bff-ingresso-remoto": "1" } }));
+    const comum = await handler(requisicao());
+
+    await esperarErro(reservado, 403, "INGRESSO_NAO_AUTORIZADO");
+    expect(comum.status).toBe(200);
+  });
+
+  it("preserva a cota de 30 admissões por janela e o Retry-After documentado", async () => {
+    const relogio = { agora: 0 };
+    const handler = criar({ agora: () => relogio.agora });
+    for (let i = 0; i < 30; i++) {
+      await handler(requisicao());
+    }
+
+    const recusada = await handler(requisicao());
+
+    expect(recusada.status).toBe(429);
+    expect(recusada.headers.get("Retry-After")).toBe("60");
+    expect(await recusada.json()).toMatchObject({ codigo: "QUOTA_EXCEDIDA" });
+  });
+});
+
+describe("Content-Encoding no ingresso remoto da sugestão de endereço", () => {
+  const ORIGEM_REMOTA = "https://demo.exemplo.test";
+  const SEGREDO = "segredo-sintetico-de-teste-0123456789abcdef";
+  const AMBIENTE = { habilitado: "true", origem: ORIGEM_REMOTA, prova: SEGREDO };
+  const REMOTO = { "x-bff-ingresso-remoto": "1", "x-bff-proxy-proof": `remoto:${SEGREDO}` };
+  const LOCAL = { "x-bff-proxy-proof": `local:${SEGREDO}` };
+
+  function criarRemoto(): Handler {
+    return criar({ obterAmbienteIngresso: () => AMBIENTE });
+  }
+
+  it.each(["gzip", "br", "deflate", "identity, gzip", "gzip, identity", "identity;q=0", "compress", ""])(
+    "rejeita Content-Encoding %j com 415 antes de ler o corpo",
+    async (codificacao) => {
+      const pendente = streamPendente();
+      const request = requisicao({
+        origem: ORIGEM_REMOTA,
+        corpo: pendente.stream,
+        headers: { ...REMOTO, "content-encoding": codificacao },
+      });
+
+      await esperarErro(await criarRemoto()(request), 415, "TIPO_DE_CONTEUDO_NAO_SUPORTADO");
+      expect(pendente.leituras()).toBe(0);
+      expect(request.bodyUsed).toBe(false);
+    },
+  );
+
+  it.each([
+    ["ausente", {}],
+    ["identity", { "content-encoding": "identity" }],
+    ["IDENTITY com espaços", { "content-encoding": " IDENTITY " }],
+  ])("aceita Content-Encoding %s", async (_nome, extras) => {
+    const resposta = await criarRemoto()(requisicao({ origem: ORIGEM_REMOTA, headers: { ...REMOTO, ...extras } }));
+
+    expect(resposta.status).toBe(200);
+  });
+
+  it("não consome a vaga nem a quota ao rejeitar a codificação", async () => {
+    const handler = criarRemoto();
+
+    for (let i = 0; i < 40; i++) {
+      await esperarErro(
+        await handler(requisicao({ origem: ORIGEM_REMOTA, headers: { ...REMOTO, "content-encoding": "gzip" } })),
+        415,
+        "TIPO_DE_CONTEUDO_NAO_SUPORTADO",
+      );
+    }
+
+    expect((await handler(requisicao({ origem: ORIGEM_REMOTA, headers: REMOTO }))).status).toBe(200);
+  });
+
+  it("preserva o ramo local: não avalia Content-Encoding", async () => {
+    const resposta = await criarRemoto()(requisicao({ headers: { ...LOCAL, "content-encoding": "gzip" } }));
+
+    expect(resposta.status).toBe(200);
+  });
+
+  it("preserva o ramo local com o modo remoto desabilitado", async () => {
+    const resposta = await criar()(requisicao({ headers: { "content-encoding": "gzip" } }));
+
+    expect(resposta.status).toBe(200);
+  });
+});
+
+describe("liberação do leitor do corpo da sugestão de endereço", () => {
+  it("libera o leitor após o sucesso", async () => {
+    const stream = streamDe([bytes(json({ latitude: 0, longitude: 0 }))]);
+
+    expect((await criar()(requisicao({ corpo: stream }))).status).toBe(200);
+    expect(stream.locked).toBe(false);
+  });
+
+  it("libera o leitor após corpo acima do limite", async () => {
+    const stream = streamDe([bytes(" ".repeat(LIMITE_CORPO + 1))]);
+
+    await esperarErro(await criar()(requisicao({ corpo: stream })), 413, "CORPO_MUITO_GRANDE");
+    expect(stream.locked).toBe(false);
+  });
+
+  it("libera o leitor após bloco não binário", async () => {
+    const stream = new ReadableStream({
+      start(controlador) {
+        controlador.enqueue("texto" as unknown as Uint8Array);
+        controlador.close();
+      },
+    });
+
+    await esperarErro(await criar()(requisicao({ corpo: stream as ReadableStream<Uint8Array> })), 400, "CORPO_INVALIDO");
+    expect(stream.locked).toBe(false);
+  });
+
+  it("libera o leitor após erro de leitura, sem expor a causa", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error(MARCADOR_SENSIVEL);
+      },
+    });
+
+    const resposta = await criar()(requisicao({ corpo: stream }));
+
+    expect(resposta.status).toBe(400);
+    expect(await resposta.text()).not.toContain(MARCADOR_SENSIVEL);
+    expect(stream.locked).toBe(false);
+  });
+
+  it("libera o leitor e a vaga ao cancelamento do cliente, ainda que o cancelamento do stream não termine", async () => {
+    const handler = criar();
+    const controlador = new AbortController();
+    const pendente = streamPendente(() => new Promise<void>(() => undefined));
+
+    const resposta = handler(requisicao({ corpo: pendente.stream, sinal: controlador.signal }));
+    await microtarefas();
+    controlador.abort();
+
+    await esperarErro(await resposta, 499, "REQUISICAO_CANCELADA");
+    expect(pendente.stream.locked).toBe(false);
+    await esperarQuatroVagasLivres(handler);
+  });
+
+  it("libera o leitor e a vaga após rejeição do cancelamento do stream", async () => {
+    const handler = criar();
+    const controlador = new AbortController();
+    const pendente = streamPendente(() => Promise.reject(new Error(MARCADOR_SENSIVEL)));
+
+    const resposta = handler(requisicao({ corpo: pendente.stream, sinal: controlador.signal }));
+    await microtarefas();
+    controlador.abort();
+
+    await esperarErro(await resposta, 499, "REQUISICAO_CANCELADA");
+    expect(pendente.stream.locked).toBe(false);
+    await esperarQuatroVagasLivres(handler);
+  });
+
+  it("libera o leitor e a vaga ao prazo de 3 s, limpando o temporizador", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const handler = criar();
+    const pendente = streamPendente(() => new Promise<void>(() => undefined));
+
+    const resposta = handler(requisicao({ corpo: pendente.stream }));
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    await esperarErro(await resposta, 504, "TEMPO_ESGOTADO");
+    expect(pendente.stream.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+    await esperarQuatroVagasLivres(handler);
   });
 });

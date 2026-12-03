@@ -96,7 +96,7 @@ function talvezBotaoAudio(nome: string | RegExp): HTMLButtonElement | null {
 }
 
 function botaoRegistrar(): HTMLButtonElement {
-  return screen.getByRole("button", { name: /enviar ocorrência|enviando/i }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: /enviar ocorrência|reenviar mesma tentativa|enviando/i }) as HTMLButtonElement;
 }
 
 function playerDoAudio(): HTMLAudioElement | null {
@@ -427,7 +427,7 @@ describe("RegistrarOcorrenciaForm — o trabalho de áudio é preservado quando 
     },
     {
       nome: "erro HTTP 400",
-      resposta: async () => json(400, { codigo: "REQUISICAO_INVALIDA" }),
+      resposta: async () => json(400, { codigo: "CORPO_INVALIDO" }),
       mensagem: /não foi confirmado/i,
     },
     {

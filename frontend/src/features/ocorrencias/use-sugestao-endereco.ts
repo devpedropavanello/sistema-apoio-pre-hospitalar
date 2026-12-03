@@ -126,7 +126,7 @@ export function useSugestaoEndereco(): SugestaoEndereco {
             method: "POST",
             headers: { "Content-Type": "application/json", Accept: "application/json" },
             body: JSON.stringify({ latitude, longitude }),
-            credentials: "omit",
+            credentials: "same-origin",
             cache: "no-store",
             redirect: "error",
             signal: abortador.signal,
