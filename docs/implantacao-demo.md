@@ -18,7 +18,11 @@ restauração lógica.
   operacionais e provisionamento com exclusão mútua. Para o navegador de demonstração: um navegador Chromium/Firefox e
   `certutil` (NSS).
 - As imagens já preparadas localmente (a stack **não baixa nem constrói**): `pre-hospitalar/api:deploy01-r1`,
-  `pre-hospitalar/web:deploy01` e as três imagens oficiais fixadas por digest (seção 2).
+  `pre-hospitalar/web:deploy01` e as três imagens oficiais fixadas por digest (seção 2). A dupla `deploy03.3-b-4d3b0c5`
+  (seção 25.14) também está construída localmente, mas **só** substitui estas referências na atualização persistente autorizada.
+- Armazenamento de imagens **containerd** no daemon, com os metadados `Descriptor`, e **API Docker 1.49 ou superior** (suporte a `docker image
+  inspect --platform`; observados Docker 29.10.1 e API 1.55), em plataforma `linux/amd64`: `verificar_imagens` recusa, sem alterar nada,
+  quando esses recursos faltam (seção 2.2). Este guia não altera configurações do daemon nem migra o armazenamento de imagens.
 - Portas `8443` (ingresso HTTPS local) e `8081` (ingresso HTTP do portal cidadão, `DEMO_CIDADAO_HTTP_PORT`) livres em
   `127.0.0.1`, uma sub-rede privada livre (por padrão `10.213.77.0/24`) e capacidade da VM Docker
   de cerca de 1,1 GiB para os seis serviços (observado: ver "Métricas observadas").
@@ -41,7 +45,14 @@ nem contra alterações deliberadas de um operador privilegiado. A troca de ambi
 mútua (`flock`) do provisionador (seção 12), adquirida **antes** de qualquer leitura decisória e mantida até o fim da
 operação Compose e do registro do resultado; uma execução concorrente é recusada (código `75`) sem modificar `troca.estado`
 e sem executar `stop`, `start` ou `up` (a preparação do arquivo de lock pode alterar os metadados dele). Não há retorno
-automatizado à origem: falhas e interrupções da troca exigem recuperação manual controlada (seção 20.4). As
+automatizado à origem: falhas e interrupções da troca exigem recuperação manual controlada (seção 20.4). Toda
+operação que **inicia ou recria** serviços (`subir_stack`, `preparar_clusters`, `bootstrap_identidade`, a religação dos escritores no backup, a subida
+da troca, os provisionadores, a recuperação administrativa — inclusive a redefinição da senha operacional da seção 12.3 — e
+`atualizar_aplicacao`) **refaz a verificação completa das imagens** (`reverificar_imagens`, seção 2.2) antes de agir e só prossegue com o
+retorno `0`; na troca, essa verificação e a compatibilidade com o backup são exigidas **antes** da parada da origem (seção 20.4). Um
+`docker compose up`, `run`, `start` ou `restart` **direto** (inclusive `demo start`/`demo restart`, `docker start`/`docker restart` e
+`provisionar-identidade.sh --recuperar-autoridade` chamado diretamente), fora destas funções, **contorna a barreira** e **não** é um
+procedimento deste guia: `start` e `restart` reutilizam contêineres já criados sem conferir a imagem efetivamente associada a eles. As
 etapas da preparação são encadeadas por marcadores em `<DEMO_STATE_DIR>/trabalho/etapas/`: cada etapa exige o marcador da
 anterior e grava o próprio somente em caso de sucesso, de modo que, após uma falha, as etapas seguintes também recusam.
 
@@ -82,12 +93,47 @@ conferir_ingresso_cidadao() { # somente leitura: portas HTTPS e cidadã válidas
   { [ -d "$src" ] && [ -r "$src" ] && [ -x "$src" ]; } \
     || { falhar "diretório da prova ausente, não é diretório ou inacessível: $src; crie-o vazio ANTES do up (install -d -m 0750 \"$src\", seção 25.4); nenhum serviço foi alterado"; return 1; }
 }
-subir_stack() { # argumentos do "up" (ex.: -d --wait --no-build --pull never [serviços]); só executa o "up" se a checagem do ingresso cidadão passar
+invalidar_aprovacao_imagens() { # remove trabalho/etapas/imagens ANTES da sessão e de qualquer conferência, se o estado for identificável com segurança
+  local d="${DEMO_RUNTIME_DIR:-}" e m   # Estado não identificável (vazio, relativo, caminho que não é o FÍSICO — link simbólico no próprio diretório, num
+  e="$d/trabalho/etapas"                # ancestral, em trabalho ou em trabalho/etapas, ".", ".." ou "//" —, sem trabalho/etapas): recusa SEM alterar arquivos.
+  { [[ "$d" == /?* ]] && [ "$(cd -P -- "$d" 2>/dev/null && pwd -P)" = "$d" ] && [ ! -L "$d/trabalho" ] && [ ! -L "$e" ] && [ -d "$e" ] \
+      && [ "$(cd -P -- "$e" 2>/dev/null && pwd -P)" = "$e" ]; } \
+    || { falhar "diretório de estado não identificável com segurança (DEMO_RUNTIME_DIR ausente, relativo, diferente do caminho físico — link simbólico no diretório, em ancestral ou em trabalho/etapas, ou caminho não normalizado — ou sem trabalho/etapas); nenhum arquivo foi alterado"; return 1; }
+  m="$e/imagens"
+  { rm -f -- "$m" && [ ! -e "$m" ] && [ ! -L "$m" ]; } 2>/dev/null || { falhar "a aprovação anterior das imagens não pôde ser invalidada (a remoção falhou; o marcador antigo pode permanecer); operação interrompida"; return 1; }
+}
+reverificar_imagens() { # nova verificação COMPLETA (verificar_imagens) no modo da última aprovação, imediatamente antes de uma operação que inicie ou recrie serviços
+  local m modo          # Sem aprovação (ausente, invalidada por uma recusa ou sem modo registrado) a operação é recusada e nada é alterado.
+  exigir_sessao || { invalidar_aprovacao_imagens; return 1; }   # sessão recusada: a aprovação do estado identificável também é invalidada
+  m="$DEMO_RUNTIME_DIR/trabalho/etapas/imagens"
+  [ -f "$m" ] || { falhar "sem aprovação atual das imagens; execute verificar_imagens anterior|nova antes desta operação; nenhum serviço foi alterado"; return 1; }
+  modo="$(cat "$m")" || { falhar "marcador das imagens ilegível; execute verificar_imagens anterior|nova; nenhum serviço foi alterado"; return 1; }
+  case "$modo" in
+    anterior|nova) ;;
+    *) falhar "marcador das imagens sem modo válido (aprovação obsoleta); execute verificar_imagens anterior|nova; nenhum serviço foi alterado"; return 1 ;;
+  esac
+  verificar_imagens "$modo" || {
+    if [ -e "$m" ] || [ -L "$m" ]; then falhar "imagens NÃO aprovadas no modo $modo e a aprovação anterior NÃO foi invalidada (ver a recusa acima); nenhum serviço foi alterado"
+    else falhar "imagens efetivas NÃO aprovadas no modo $modo (a aprovação anterior foi invalidada); nenhum serviço foi alterado"; fi
+    return 1; }
+}
+subir_stack() { # argumentos do "up" (ex.: -d --wait --no-build --pull never [serviços]); o "up" só é executado se a verificação ATUAL das imagens e a checagem do ingresso cidadão passarem
+  reverificar_imagens || return 1
   conferir_ingresso_cidadao || return 1
   demo up "$@"
 }
 exigir_etapa() { [ -f "$DEMO_RUNTIME_DIR/trabalho/etapas/$1" ] || { falhar "etapa '$1' não concluída; corrija a falha anterior"; return 1; }; }
 recusar_repeticao() { [ ! -f "$DEMO_RUNTIME_DIR/trabalho/etapas/$1" ] || { falhar "etapa '$1' já concluída neste estado; não será repetida"; return 1; }; }
+exigir_saudaveis() { # serviço...; confirmação POSITIVA: exatamente um contêiner em execução e com saúde "healthy" por serviço (o "--no-deps" não substitui esta checagem)
+  local s id st
+  for s in "$@"; do
+    id="$(docker ps -q --no-trunc --filter "label=com.docker.compose.project=$PROJETO" --filter "label=com.docker.compose.service=$s" --filter status=running)" \
+      || { falhar "$s: consulta ao Docker falhou; saúde não confirmada"; return 1; }
+    [ "$(printf '%s\n' "$id" | grep -c .)" = 1 ] || { falhar "$s: esperado exatamente um contêiner em execução no projeto $PROJETO"; return 1; }
+    st="$(docker inspect -f '{{.State.Health.Status}}' "$id" 2>/dev/null)" || { falhar "$s: inspeção da saúde falhou; saúde não confirmada"; return 1; }
+    [ "$st" = healthy ] || { falhar "$s: saúde '$st' (esperado healthy); nenhum serviço foi alterado"; return 1; }
+  done
+}
 consumidores_inativos() { # projeto serviço...; confirmação POSITIVA: só autoriza ausência confirmada ou contêineres exited/created
   local p="$1" s ids id st; shift   # coerentes; falha de consulta, resposta malformada e estados ativos/transitórios recusam
   for s in "$@"; do
@@ -130,6 +176,7 @@ SQL_TABELAS="select count(*) from information_schema.tables where table_schema n
 SQL_FLYWAY="select coalesce(json_agg(json_build_object('versao', version, 'checksum', checksum, 'sucesso', success) order by installed_rank), '[]') from flyway_schema_history"
 SQL_CONTAGENS="select coalesce(json_object_agg(table_name, (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from public.%I', table_name), false, true, '')))[1]::text::bigint), '{}') from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'"
 SQL_IDENTIDADE="select json_build_object('realms', (select coalesce(json_agg(name order by name), '[]') from realm), 'clientes', (select coalesce(json_agg(c.client_id order by c.client_id), '[]') from client c join realm r on r.id = c.realm_id where r.name = 'pre-hospitalar' and c.client_id in ('pre-hospitalar-bff', 'pre-hospitalar-api')), 'contas', (select coalesce(json_object_agg(u.username, u.id), '{}') from user_entity u join realm r on r.id = u.realm_id where r.name = 'pre-hospitalar' and u.username in ('central-demo', 'regulador-demo', 'operador-demo')), 'credenciais', (select coalesce(json_object_agg(x.k, x.n), '{}') from (select u.username || ':' || c.type as k, count(*) as n from credential c join user_entity u on u.id = c.user_id join realm r on r.id = u.realm_id where r.name = 'pre-hospitalar' group by 1) x))"
+SQL_KEYCLOAK_VERSAO="select coalesce(json_agg(version order by version), '[]') from migration_model where update_time = (select max(update_time) from migration_model)"   # versão registrada pelo último Keycloak que iniciou sobre o banco
 SQL_OIDC="select coalesce((select json_build_object('habilitado', c.enabled, 'redirect_uris', (select coalesce(json_agg(x.value order by x.value), '[]') from redirect_uris x where x.client_id = c.id), 'web_origins', (select coalesce(json_agg(w.value order by w.value), '[]') from web_origins w where w.client_id = c.id), 'frontend_url', (select a.value from realm_attribute a where a.realm_id = r.id and a.name = 'frontendUrl')) from client c join realm r on r.id = c.realm_id where r.name = 'pre-hospitalar' and c.client_id = 'pre-hospitalar-bff')::text, 'null')"
 ```
 
@@ -248,9 +295,17 @@ barreira_identidade() { # novo | restaurado <diretório-do-backup>
 
 ```bash funcoes
 # Etapas da preparação inicial (seções 0 a 12), na ordem do documento.
-preparar_estado() {
+preparar_estado() { # [anterior|nova [diretório-do-backup]]; sem argumento = anterior (preparação inicial). Na recuperação (seção 20.2) o modo e o
+  local modo=anterior ref_api ref_web id_api id_web rev ref_pg man_pg ref_kc man_kc versao_kc ref_px man_px   # backup são obrigatórios: a compatibilidade
+  [ "$#" -le 2 ] || { falhar "uso: preparar_estado [anterior|nova [diretório-do-backup]]"; return 1; }       # é comprovada ANTES de criar o estado e a dupla
+  [ "$#" -eq 0 ] || modo="$1"                                                                                # do modo é gravada no .env antes de verificar_imagens
+  definir_conjunto "$modo" || return 1
+  if [ "$#" -eq 2 ]; then
+    conferir_compatibilidade_backup "$2" "$modo" || { falhar "estado NÃO preparado: compatibilidade entre o backup e o modo $modo não comprovada (seção 20.2.1); nada foi criado"; return 1; }
+  fi
   [ -f infra/compose.demo.yaml ] || { falhar "execute a partir da raiz do repositório"; return 1; }
   [[ "${PROJETO:-}" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { falhar "nome de projeto inválido"; return 1; }
+  [[ "${DEMO_RUNTIME_DIR:-}" == /* ]] || { falhar "DEMO_RUNTIME_DIR deve ser um caminho absoluto"; return 1; }
   [ ! -e "$DEMO_RUNTIME_DIR" ] || { falhar "o diretório de estado já existe; não será reutilizado"; return 1; }
   local vols; vols="$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJETO")" || { falhar "consulta de volumes ao Docker falhou"; return 1; }
   [ -z "$vols" ] || { falhar "já existem volumes do projeto $PROJETO; escolha outro nome"; return 1; }
@@ -258,22 +313,107 @@ preparar_estado() {
   chmod 750 "$DEMO_RUNTIME_DIR" "$DEMO_RUNTIME_DIR"/{ca,tls,secrets,referencias,referencias/app-postgres,referencias/identity-postgres,backups}
   chmod 700 "$DEMO_RUNTIME_DIR/ca-privada" "$DEMO_RUNTIME_DIR/trabalho"
   cp infra/demo/.env.example "$DEMO_RUNTIME_DIR/.env" || return 1
-  sed -i "s|^DEMO_STATE_DIR=.*|DEMO_STATE_DIR=$DEMO_RUNTIME_DIR|; s|^DEMO_SECRET_GID=.*|DEMO_SECRET_GID=$(id -g)|; s|^DEMO_HTTPS_PORT=.*|DEMO_HTTPS_PORT=$PORTA_HTTPS|; s|^DEMO_IDENTITY_PROXY_SUBNET=.*|DEMO_IDENTITY_PROXY_SUBNET=$SUBREDE|; s|^DEMO_IDENTITY_PROXY_IP=.*|DEMO_IDENTITY_PROXY_IP=$IP_PROXY|" "$DEMO_RUNTIME_DIR/.env" || return 1
+  sed -i "s|^DEMO_STATE_DIR=.*|DEMO_STATE_DIR=$DEMO_RUNTIME_DIR|; s|^DEMO_SECRET_GID=.*|DEMO_SECRET_GID=$(id -g)|; s|^DEMO_HTTPS_PORT=.*|DEMO_HTTPS_PORT=$PORTA_HTTPS|; s|^DEMO_IDENTITY_PROXY_SUBNET=.*|DEMO_IDENTITY_PROXY_SUBNET=$SUBREDE|; s|^DEMO_IDENTITY_PROXY_IP=.*|DEMO_IDENTITY_PROXY_IP=$IP_PROXY|; s|^DEMO_API_IMAGE=.*|DEMO_API_IMAGE=$ref_api|; s|^DEMO_WEB_IMAGE=.*|DEMO_WEB_IMAGE=$ref_web|; s|^BUILD_REVISION=.*|BUILD_REVISION=$rev|" "$DEMO_RUNTIME_DIR/.env" || return 1
   chmod 640 "$DEMO_RUNTIME_DIR/.env"
+  { [ "$(param DEMO_API_IMAGE)" = "$ref_api" ] && [ "$(param DEMO_WEB_IMAGE)" = "$ref_web" ]; } || { falhar "dupla do modo $modo não configurada no .env"; return 1; }
+  if [ "$#" -eq 2 ]; then   # vínculo do destino ao backup e ao modo comprovados acima; restaurar_par o exige igual antes do primeiro pg_restore
+    ( umask 077; vinculo_restauracao "$2" "$modo" > "$DEMO_RUNTIME_DIR/trabalho/backup-autorizado" ) && [ -s "$DEMO_RUNTIME_DIR/trabalho/backup-autorizado" ] \
+      || { falhar "vínculo entre o destino e o backup não registrado (trabalho/backup-autorizado); estado não concluído"; return 1; }
+  fi
   demo config --quiet || { falhar "modelo Compose inválido"; return 1; }
   concluir_etapa estado
 }
-verificar_imagens() {
-  exigir_sessao || return 1; exigir_etapa estado || return 1
-  local api web ref
+# Referências LITERAIS aprovadas. Em cada modo o .env deve conter exatamente as duas referências da dupla (alias, referência
+# por digest, ID completo ou curto, ou outra tag que resolva para o mesmo ID é recusado) e cada referência deve resolver para o ID
+# completo fixado. As três imagens oficiais devem ser exatamente as referências por digest abaixo, com o digest do índice e o do
+# manifesto linux/amd64 confirmados nos metadados locais do Docker (somente leitura; exige o armazenamento de imagens containerd,
+# que fornece "Descriptor"; metadados ausentes recusam). Não executa pull nem altera imagens. Depois destas conferências locais,
+# conferir_modelo_imagens confere o modelo EFETIVO do Compose (variáveis exportadas no shell vencem o .env) e a plataforma (inclusive
+# DOCKER_DEFAULT_PLATFORM do ambiente resolvido pelo Compose: shell ou --env-file), e só então o marcador "imagens" (com o modo) é
+# gravado; qualquer nova verificação invalida antes a aprovação anterior, inclusive antes da conferência da sessão.
+definir_conjunto() { # anterior|nova; FONTE ÚNICA das referências aprovadas. Define, nas variáveis locais do CHAMADOR: ref_api ref_web id_api id_web rev
+  ref_pg="postgres:17.11@sha256:31ba9c94a03ada9988f2bb493a22a75eef3a185884533e5cdbcd498ea835b08f"; man_pg="sha256:0b81cec82228160abfa753aeaad0609b709eb26eeb950f2e404ad2326e1cc370"
+  ref_kc="quay.io/keycloak/keycloak:26.8.1@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332"; man_kc="sha256:de6ed510b59cfcd25f129ba4118696fa10d4165eee921a8d846178b6d35d30f7"
+  versao_kc="26.8.1"   # ref_pg man_pg ref_kc man_kc versao_kc ref_px man_px (auxiliares da B1, iguais nos dois modos; os corretivos são recusados até a adoção)
+  ref_px="caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"; man_px="sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424"
+  case "$1" in
+    anterior) ref_api="pre-hospitalar/api:deploy01-r1"; ref_web="pre-hospitalar/web:deploy01"; rev="deploy01"
+              id_api="sha256:b93fb359239eb99cc29d11146f74eed2ff83d006d39874a78efed126e06892a0"
+              id_web="sha256:4a27763325956f537610ceaa9bc604ce9e03597ca43917f6c0b964818e52ac98" ;;
+    nova)     ref_api="pre-hospitalar/api:deploy03.3-b-4d3b0c5"; ref_web="pre-hospitalar/web:deploy03.3-b-4d3b0c5"; rev="4d3b0c55c4ad2e522fad4549ff793366d3d07eeb"
+              id_api="sha256:28b20bf7ed8157d019dfbc97e95771ede2aa93de649f780b06c0b85da937ff69"
+              id_web="sha256:ebfbc8912db7e5f691b45755f5aedf323353afaade98f3f2184067b4717e42be" ;;
+    *) falhar "modo de verificação desconhecido (use anterior ou nova)"; return 1 ;;
+  esac
+}
+conferir_imagem_fixada() { # nome valor-no-.env referência-aprovada digest-do-manifesto-linux/amd64
+  local nome="$1" valor="$2" aprovada="$3" manifesto="$4" indice repo dig plat
+  indice="${aprovada##*@}"; repo="${aprovada%%[:@]*}"
+  [ "$valor" = "$aprovada" ] || { falhar "referência de $nome diferente da aprovada"; return 1; }
+  dig="$(docker image inspect --format '{{.Descriptor.digest}}' "$aprovada" 2>/dev/null)" \
+    || { falhar "imagem ausente ou metadados insuficientes: $nome"; return 1; }
+  [ "$dig" = "$indice" ] || { falhar "digest do índice de $nome divergente"; return 1; }
+  docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$aprovada" 2>/dev/null | grep -Fxq -- "$repo@$indice" \
+    || { falhar "RepoDigests de $nome sem $repo@$indice"; return 1; }
+  plat="$(docker image inspect --platform linux/amd64 --format '{{.Descriptor.digest}} {{.Os}}/{{.Architecture}}' "$aprovada" 2>/dev/null)" \
+    || { falhar "manifesto linux/amd64 de $nome ausente ou metadados insuficientes"; return 1; }
+  [ "$plat" = "$manifesto linux/amd64" ] || { falhar "manifesto linux/amd64 de $nome divergente"; return 1; }
+}
+conferir_modelo_imagens() { # api web postgres keycloak proxy (referências aprovadas); confere o modelo Compose EFETIVO do projeto e a plataforma
+  local cfg est k=x-verificacao-plataforma lin s img plat esperado efetiva fonte daemon="" dp=""   # O modelo e o ambiente respeitam a precedência real: variáveis exportadas no shell vencem o .env.
+  [ "$#" -eq 5 ] || { falhar "uso interno: conferir_modelo_imagens api web postgres keycloak proxy"; return 1; }
+  cfg="$(demo config --format json)" || { falhar "modelo Compose indisponível ou inválido; imagens efetivas não conferidas"; return 1; }   # o modelo nunca é impresso (pode conter segredos)
+  lin="$(printf '%s' "$cfg" | jq -re --arg p "$PROJETO" 'if .name == $p and (.services | keys) == ["api", "app-postgres", "identity-postgres", "keycloak", "proxy", "web"]
+        and ([.services[] | .image | type] | all(. == "string"))
+      then .services | to_entries[] | "\(.key)|\(.value.image)|\(.value.platform // "")" else error("incoerente") end' 2>/dev/null)" \
+    || { falhar "modelo Compose efetivo incoerente (nome do projeto, conjunto exato dos seis serviços ou imagem ausente)"; return 1; }
+  [ "$(printf '%s\n' "$lin" | grep -c .)" = 6 ] || { falhar "modelo Compose efetivo sem os seis serviços"; return 1; }
+  # DOCKER_DEFAULT_PLATFORM efetiva pela interpolação NATIVA do Compose (mesmos contexto, --env-file, projeto e arquivo da função demo, mais um
+  # arquivo SINTÉTICO só de leitura por stdin com uma única chave de extensão): valor delimitado em JSON, sem ler o ambiente integral; ${VAR:-} = vazio se ausente ou vazia.
+  est="$(printf '%s: "${DOCKER_DEFAULT_PLATFORM:-}"\n' "$k" | docker compose --env-file "$DEMO_RUNTIME_DIR/.env" -p "$PROJETO" -f infra/compose.demo.yaml -f - config --format json)" \
+    || { falhar "consulta estruturada da plataforma ao Compose falhou; DOCKER_DEFAULT_PLATFORM efetiva não determinada; imagens efetivas não conferidas"; return 1; }   # nunca impresso nem arquivado
+  dp="$(printf '%s\n%s\n' "$cfg" "$est" | jq -rse --arg k "$k" 'if length == 2 and (.[0] | type == "object" and (has($k) | not)) and (.[1][$k] | type == "string" and test("^[A-Za-z0-9._/-]*$"))
+      and (.[1] | del(.[$k])) == .[0] then .[1][$k] else error("ambigua") end' 2>/dev/null)" \
+    || { est=""; falhar "plataforma efetiva: resposta estruturada do Compose malformada ou ambígua (chave ausente, valor inválido ou modelo divergente do da operação); imagens efetivas não conferidas"; return 1; }
+  est=""   # valor vazio = não definido (nível seguinte)
+  daemon="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}' 2>/dev/null)" && [ -n "$daemon" ] \
+    || { falhar "plataforma do daemon Docker não determinada"; return 1; }
+  while IFS='|' read -r s img plat; do
+    case "$s" in
+      api) esperado="$1" ;; web) esperado="$2" ;; app-postgres | identity-postgres) esperado="$3" ;; keycloak) esperado="$4" ;; proxy) esperado="$5" ;;
+      *) falhar "serviço inesperado no modelo efetivo: $s"; return 1 ;;
+    esac
+    [ "$img" = "$esperado" ] \
+      || { falhar "imagem efetiva de $s no modelo Compose ($img) diferente da aprovada ($esperado); variável exportada no shell ou .env divergente"; return 1; }
+    if [ -n "$plat" ]; then efetiva="$plat"; fonte="declarada no serviço"   # declarada > DOCKER_DEFAULT_PLATFORM resolvida pelo Compose > plataforma do daemon
+    elif [ -n "$dp" ]; then efetiva="$dp"; fonte="DOCKER_DEFAULT_PLATFORM resolvida pelo Compose (shell ou --env-file)"
+    else efetiva="$daemon"; fonte="plataforma do daemon"; fi
+    [ "$efetiva" = linux/amd64 ] || { falhar "plataforma efetiva de $s ($efetiva) incompatível com os artefatos aprovados (linux/amd64); origem: $fonte"; return 1; }
+    [ "$(docker image inspect --platform linux/amd64 --format '{{.Os}}/{{.Architecture}}' "$esperado" 2>/dev/null)" = linux/amd64 ] \
+      || { falhar "imagem de $s sem manifesto linux/amd64 ou metadados de plataforma insuficientes"; return 1; }
+  done <<<"$lin"
+}
+verificar_imagens() { # [anterior|nova]; sem argumento equivale a "anterior"; qualquer outro valor (inclusive vazio) é recusado
+  invalidar_aprovacao_imagens || return 1   # Uma nova verificação INVALIDA a aprovação anterior antes da sessão e de qualquer conferência; só o sucesso integral grava o marcador.
+  exigir_sessao || return 1
+  local marcador="$DEMO_RUNTIME_DIR/trabalho/etapas/imagens"
+  exigir_etapa estado || return 1
+  [ "$#" -le 1 ] || { falhar "uso: verificar_imagens [anterior|nova]"; return 1; }
+  local par="anterior" ref_api ref_web id_api id_web rev ref_pg man_pg ref_kc man_kc versao_kc ref_px man_px api web pg kc px
+  [ "$#" -eq 0 ] || par="$1"
+  definir_conjunto "$par" || return 1
   api="$(param DEMO_API_IMAGE)" || return 1; web="$(param DEMO_WEB_IMAGE)" || return 1
-  [ "$(docker image inspect --format '{{.Id}}' "$api")" = "sha256:b93fb359239eb99cc29d11146f74eed2ff83d006d39874a78efed126e06892a0" ] || { falhar "imagem da API divergente"; return 1; }
-  [ "$(docker image inspect --format '{{.Id}}' "$web")" = "sha256:4a27763325956f537610ceaa9bc604ce9e03597ca43917f6c0b964818e52ac98" ] || { falhar "imagem do web divergente"; return 1; }
-  for ref in DEMO_POSTGRES_IMAGE DEMO_KEYCLOAK_IMAGE DEMO_PROXY_IMAGE; do
-    ref="$(param "$ref")" || return 1
-    docker image inspect "$ref" >/dev/null || { falhar "imagem ausente: $ref"; return 1; }
-  done
-  concluir_etapa imagens
+  [ "$api" = "$ref_api" ] || { falhar "DEMO_API_IMAGE diferente da referência literal do modo $par ($ref_api)"; return 1; }
+  [ "$web" = "$ref_web" ] || { falhar "DEMO_WEB_IMAGE diferente da referência literal do modo $par ($ref_web)"; return 1; }
+  [ "$(docker image inspect --format '{{.Id}}' "$ref_api" 2>/dev/null)" = "$id_api" ] || { falhar "imagem da API ausente ou com ID divergente"; return 1; }
+  [ "$(docker image inspect --format '{{.Id}}' "$ref_web" 2>/dev/null)" = "$id_web" ] || { falhar "imagem do web ausente ou com ID divergente"; return 1; }
+  pg="$(param DEMO_POSTGRES_IMAGE)" || return 1; kc="$(param DEMO_KEYCLOAK_IMAGE)" || return 1; px="$(param DEMO_PROXY_IMAGE)" || return 1
+  conferir_imagem_fixada postgres "$pg" "$ref_pg" "$man_pg" || return 1
+  conferir_imagem_fixada keycloak "$kc" "$ref_kc" "$man_kc" || return 1
+  conferir_imagem_fixada proxy "$px" "$ref_px" "$man_px" || return 1
+  conferir_modelo_imagens "$ref_api" "$ref_web" "$ref_pg" "$ref_kc" "$ref_px" || return 1
+  printf '%s\n' "$par" > "$marcador" || { rm -f "$marcador"; falhar "aprovação das imagens não registrada"; return 1; }
+  echo "ETAPA CONCLUÍDA: imagens ($par)"
 }
 gerar_segredos() {
   exigir_sessao || return 1; exigir_etapa imagens || return 1; recusar_repeticao segredos || return 1
@@ -315,6 +455,7 @@ criar_papel() { # serviço admin proprietário banco arquivo-da-senha; a senha s
 }
 preparar_clusters() {
   exigir_sessao || return 1; exigir_etapa certificados || return 1; recusar_repeticao clusters || return 1
+  reverificar_imagens || return 1   # "run" e "up" abaixo executam imagens: a verificação efetiva é refeita antes de qualquer contêiner
   local s v sid
   for s in app-postgres identity-postgres; do
     [ "$s" = app-postgres ] && v=app_data || v=identity_data
@@ -350,6 +491,7 @@ registrar_temporario_inicial() { # ID do temp-bootstrap recém-criado: o banco e
 }
 bootstrap_identidade() {
   exigir_sessao || return 1; exigir_etapa clusters || return 1; recusar_repeticao identidade || return 1
+  reverificar_imagens || return 1   # os "run" abaixo executam a imagem do Keycloak
   consumidores_inativos "$PROJETO" keycloak || { falhar "Keycloak não comprovadamente inativo; operações offline exigem o servidor parado"; return 1; }
   if [ ! -f "$DEMO_RUNTIME_DIR/trabalho/etapas/bootstrap" ]; then
     barreira_identidade novo || return 1
@@ -375,6 +517,7 @@ iniciar_api_primeira_vez() {
 }
 provisionar_inicial() {
   exigir_sessao || return 1; exigir_etapa subida || return 1
+  reverificar_imagens || return 1   # o provisionador pode executar o Keycloak por conta própria (recuperação): imagens reverificadas antes
   sh infra/demo/provisionar-identidade.sh --projeto "$PROJETO" --remover-admin-temporario || { falhar "provisionamento interrompido"; return 1; }
   sh infra/demo/provisionar-identidade.sh --projeto "$PROJETO" || { falhar "reexecução do provisionamento falhou"; return 1; }
   concluir_etapa provisionamento
@@ -420,18 +563,107 @@ conferir_oidc_restaurado() { # diretório-do-backup; compatibilidade OIDC do des
     || { falhar "cliente pre-hospitalar-bff restaurado (habilitação, callback, web origin ou frontendUrl) ausente ou diferente da origem preservada no backup"; return 1; }
   echo "COMPATIBILIDADE OIDC CONFIRMADA: $(printf '%s' "$ef" | jq -r '.origem_publica + " (emissor " + .emissor + ")"')"
 }
-fazer_backup() { # define B com o diretório do backup concluído
+imagens_em_uso() { # somente leitura: imprime {serviço: {referencia, id, manifesto, plataforma}} dos SEIS contêineres PERMANENTES do projeto da sessão
+  local s id r p sv o n img ref man md mp ml saida="{}"   # referência com que o contêiner foi criado, ID da imagem associada (no containerd, o digest do
+  exigir_sessao || return 1                               # índice OCI) e manifesto EFETIVAMENTE selecionado para o contêiner (ImageManifestDescriptor)
+  for s in api web proxy keycloak app-postgres identity-postgres; do
+    id="$(docker ps -aq --no-trunc --filter "label=com.docker.compose.project=$PROJETO" --filter "label=com.docker.compose.service=$s" --filter "label=com.docker.compose.oneoff=False")" \
+      || { falhar "$s: consulta ao Docker falhou; imagens em uso não determinadas"; return 1; }
+    [[ "$id" =~ ^[0-9a-f]{64}$ ]] || { falhar "$s: esperado exatamente um contêiner permanente no projeto $PROJETO; imagens em uso não determinadas"; return 1; }
+    r="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{index .Config.Labels "com.docker.compose.container-number"}}|{{.Image}}|{{.Config.Image}}|{{json .ImageManifestDescriptor}}' "$id")" \
+      || { falhar "$s: inspeção do contêiner falhou; imagens em uso não determinadas"; return 1; }
+    IFS='|' read -r p sv o n img ref man <<<"$r"
+    { [ "$p|$sv|$o|$n" = "$PROJETO|$s|False|1" ] && [[ "$img" =~ ^sha256:[0-9a-f]{64}$ ]] && [ -n "$ref" ]; } \
+      || { falhar "$s: contêiner com labels de projeto ou serviço divergentes, avulso, réplica ou imagem indeterminada; imagens em uso não determinadas"; return 1; }
+    md="$(jq -re 'select(type == "object" and (.mediaType == "application/vnd.oci.image.manifest.v1+json" or .mediaType == "application/vnd.docker.distribution.manifest.v2+json")
+        and (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$")) and (.platform | type == "object"))
+        | .digest + " " + .platform.os + "/" + .platform.architecture + (if .platform.variant then "/" + .platform.variant else "" end)' <<<"$man" 2>/dev/null)" \
+      || { falhar "$s: manifesto do contêiner ausente ou malformado (ImageManifestDescriptor); manifesto efetivamente executado não determinado; imagens em uso não determinadas"; return 1; }
+    mp="${md#* }"; md="${md%% *}"
+    [ "$mp" = linux/amd64 ] || { falhar "$s: plataforma do manifesto do contêiner ($mp) diferente de linux/amd64; imagens em uso não determinadas"; return 1; }
+    ml="$(docker image inspect --platform linux/amd64 --format '{{.Descriptor.digest}}' "$img" 2>/dev/null)" && [ "$md" = "$ml" ] \
+      || { falhar "$s: manifesto do contêiner ($md) diferente do manifesto linux/amd64 da imagem associada $img (${ml:-indeterminado}); imagens em uso não determinadas"; return 1; }
+    saida="$(jq -ce --arg s "$s" --arg r "$ref" --arg i "$img" --arg m "$md" '. + {($s): {referencia: $r, id: $i, manifesto: $m, plataforma: "linux/amd64"}}' <<<"$saida")" \
+      || { falhar "registro das imagens não montado"; return 1; }
+  done
+  printf '%s\n' "$saida"
+}
+conferir_registro_imagens() { # diretório-do-backup; integridade e vínculo do registro complementar gravado por fazer_backup (imagens.json + IMAGENS.SHA256SUMS)
+  local b="${1:-}" mh
+  { [ -f "$b/imagens.json" ] && [ -f "$b/IMAGENS.SHA256SUMS" ]; } \
+    || { falhar "backup sem registro das imagens (imagens.json e IMAGENS.SHA256SUMS): compatibilidade NÃO comprovada; recuperação suspensa (seção 20.2.1)"; return 1; }
+  { [ "$(wc -l < "$b/IMAGENS.SHA256SUMS")" = 1 ] && grep -Eqx '[0-9a-f]{64}  imagens\.json' "$b/IMAGENS.SHA256SUMS"; } \
+    || { falhar "manifesto do registro das imagens malformado"; return 1; }
+  ( cd "$b" && sha256sum --strict --quiet -c IMAGENS.SHA256SUMS ) 2>/dev/null || { falhar "registro das imagens com checksum divergente; compatibilidade NÃO comprovada"; return 1; }
+  jq -e '.formato == "registro-imagens-v2"' "$b/imagens.json" >/dev/null 2>&1 \
+    || { falhar "registro das imagens em formato anterior ou desconhecido, sem os manifestos efetivamente executados pelos contêineres: registro insuficiente; compatibilidade NÃO comprovada; recuperação suspensa (seção 20.2.1)"; return 1; }
+  mh="$(sha256sum < "$b/SHA256SUMS" | cut -c1-64)" || return 1
+  jq -e --arg mh "$mh" --slurpfile o "$b/origem.json" '.formato == "registro-imagens-v2" and .backup.manifesto_sha256 == $mh
+      and .backup.projeto == $o[0].projeto and .backup.data_utc == $o[0].data_utc and .flyway == $o[0].app.flyway
+      and (.imagens | keys) == ["api", "app-postgres", "identity-postgres", "keycloak", "proxy", "web"]
+      and ([.imagens[] | (keys == ["id", "manifesto", "plataforma", "referencia"]) and (.referencia | type == "string" and length > 0)
+        and (.id | type == "string" and test("^sha256:[0-9a-f]{64}$")) and (.manifesto | type == "string" and test("^sha256:[0-9a-f]{64}$"))
+        and .plataforma == "linux/amd64"] | all)
+      and (.keycloak.versao_schema | type == "array")' "$b/imagens.json" >/dev/null 2>&1 \
+    || { falhar "registro das imagens incoerente ou não vinculado a este backup (manifesto, projeto, data ou histórico Flyway divergentes); compatibilidade NÃO comprovada"; return 1; }
+}
+conjunto_do_backup() { # diretório-do-backup; imprime a dupla (anterior|nova) registrada nos contêineres no momento do backup, com os auxiliares aprovados
+  # (auxiliares: referência, ID do índice E manifesto linux/amd64 aprovados; api/web: referência e ID fixados, com manifesto e plataforma já conferidos no registro)
+  local b="$1" m ref_api ref_web id_api id_web rev ref_pg man_pg ref_kc man_kc versao_kc ref_px man_px
+  for m in anterior nova; do
+    definir_conjunto "$m" || return 1
+    if jq -e --arg a "$ref_api" --arg ia "$id_api" --arg w "$ref_web" --arg iw "$id_web" --arg pg "$ref_pg" --arg kc "$ref_kc" --arg px "$ref_px" \
+        --arg mpg "$man_pg" --arg mkc "$man_kc" --arg mpx "$man_px" '.imagens as $i
+        | ($i.api | del(.manifesto, .plataforma)) == {referencia: $a, id: $ia} and ($i.web | del(.manifesto, .plataforma)) == {referencia: $w, id: $iw}
+        and $i["app-postgres"] == {referencia: $pg, id: ($pg | sub(".*@"; "")), manifesto: $mpg, plataforma: "linux/amd64"} and $i["identity-postgres"] == $i["app-postgres"]
+        and $i.keycloak == {referencia: $kc, id: ($kc | sub(".*@"; "")), manifesto: $mkc, plataforma: "linux/amd64"}
+        and $i.proxy == {referencia: $px, id: ($px | sub(".*@"; "")), manifesto: $mpx, plataforma: "linux/amd64"}' "$b/imagens.json" >/dev/null 2>&1; then
+      printf '%s\n' "$m"; return 0
+    fi
+  done
+  falhar "imagens registradas no backup não correspondem a nenhum conjunto aprovado (referência, ID ou manifesto linux/amd64 divergente, mistura das duplas ou auxiliar não adotado, como PostgreSQL 17.12 ou Keycloak 26.8.2-3): compatibilidade NÃO comprovada; recuperação suspensa"; return 1
+}
+conferir_compatibilidade_backup() { # diretório-do-backup anterior|nova; somente leitura de arquivos. Comprova POSITIVAMENTE (seção 20.2.1) que o conjunto
+  local b="${1:-}" modo="${2:-}" v fly dupla kcv ref_api ref_web id_api id_web rev ref_pg man_pg ref_kc man_kc versao_kc ref_px man_px   # do modo serve ao backup
+  [ "$#" -eq 2 ] || { falhar "uso: conferir_compatibilidade_backup <diretório-do-backup> anterior|nova"; return 1; }
+  validar_backup "$b" >/dev/null || return 1
+  conferir_registro_imagens "$b" || return 1
+  definir_conjunto "$modo" || return 1
+  v="$(jq -r 'if (.app.flyway | all(.sucesso == true)) then [.app.flyway[].versao | tostring] | join(",") else "com falha" end' "$b/origem.json" 2>/dev/null)"
+  case "$v" in
+    1,2,3) fly="anterior à V4" ;;
+    1,2,3,4) fly="posterior à V4" ;;
+    *) falhar "histórico Flyway do backup ($v) não reconhecido (esperado 1-3 ou 1-4, todas com sucesso); compatibilidade NÃO comprovada"; return 1 ;;
+  esac
+  dupla="$(conjunto_do_backup "$b")" || return 1
+  case "$fly|$dupla" in
+    "anterior à V4|anterior" | "posterior à V4|nova") ;;
+    *) falhar "histórico Flyway do backup ($fly) incoerente com a dupla registrada nos contêineres ($dupla); compatibilidade NÃO comprovada"; return 1 ;;
+  esac
+  kcv="$(jq -c '.keycloak.versao_schema' "$b/imagens.json")"
+  [ "$kcv" = "[\"$versao_kc\"]" ] \
+    || { falhar "versão efetiva do Keycloak registrada no backup ($kcv) indeterminada ou diferente da aceita pelo conjunto autorizado ($versao_kc); compatibilidade NÃO comprovada"; return 1; }
+  [ "$fly|$modo" != "posterior à V4|anterior" ] \
+    || { falhar "backup posterior à V4 exige o modo nova: a API anterior desconhece a V4 e não há migration reversa; modo anterior recusado"; return 1; }
+  echo "COMPATIBILIDADE DO BACKUP COMPROVADA: histórico Flyway $fly, dupla registrada $dupla, Keycloak $versao_kc; modo $modo"
+}
+fazer_backup() { # define B com o diretório do backup concluído (inclui o registro vinculado das imagens e da versão do Keycloak)
   exigir_sessao || return 1
-  local b dba dbi adma admi owna owni cida cidi sida sidi fly cont dados versao oidc cli ok=1
+  local b dba dbi adma admi owna owni cida cidi sida sidi fly cont dados versao oidc cli img kcv ok=1
   dba="$(param DEMO_APP_DB_NAME)" || return 1; dbi="$(param DEMO_IDENTITY_DB_NAME)" || return 1
   adma="$(param DEMO_APP_DB_ADMIN_USER)" || return 1; admi="$(param DEMO_IDENTITY_DB_ADMIN_USER)" || return 1
   owna="$(param DEMO_APP_DB_OWNER)" || return 1; owni="$(param DEMO_IDENTITY_DB_OWNER)" || return 1
   oidc="$(oidc_efetivo)" || { falhar "backup não realizado (configuração OIDC da origem não determinada)"; return 1; }
   conferir_destino_pg app-postgres || return 1; cida="$CID_PG"; sida="$SID_PG"
   conferir_destino_pg identity-postgres || return 1; cidi="$CID_PG"; sidi="$SID_PG"
+  img="$(imagens_em_uso)" || { falhar "backup não realizado (imagens em uso não determinadas); nada foi suspenso"; return 1; }
   b="$DEMO_RUNTIME_DIR/backups/$(date -u +%Y%m%dT%H%M%SZ)"
   ( umask 077; mkdir "$b" ) || { falhar "não foi possível criar o diretório do backup"; return 1; }
   demo stop --timeout 30 api keycloak || { falhar "não foi possível suspender os escritores; backup não realizado"; return 1; }
+  if ! consumidores_inativos "$PROJETO" api keycloak; then   # permanentes E avulsos (compose run, por exemplo um bootstrap-admin) de api e keycloak
+    mv "$b" "$b.incompleto" 2>/dev/null
+    falhar "backup NÃO realizado: inatividade dos escritores não confirmada depois da suspensão (permanente ou avulso de api/keycloak ativo, estado indeterminado ou consulta com falha); nenhum dump foi gerado e o backup não foi publicado. A parada de api e keycloak foi solicitada por este backup e eles NÃO foram religados automaticamente (um avulso ativo não pode coexistir com o Keycloak permanente): acompanhe o avulso sem removê-lo sem análise (seção 22) e, depois do término confirmado, religue com subir_stack -d --wait --no-build --pull never api keycloak"; return 1
+  fi
   ( umask 077; docker exec "$cida" pg_dump -U "$adma" -d "$dba" -Fc > "$b/app.dump" ) || ok=0
   if [ "$ok" = 1 ]; then ( umask 077; docker exec "$cidi" pg_dump -U "$admi" -d "$dbi" -Fc > "$b/identidade.dump" ) || ok=0; fi
   if [ "$ok" = 1 ]; then
@@ -439,6 +671,7 @@ fazer_backup() { # define B com o diretório do backup concluído
     cont="$(sql_admin "$cida" "$adma" "$dba" "$SQL_CONTAGENS")" || ok=0
     dados="$(sql_admin "$cidi" "$admi" "$dbi" "$SQL_IDENTIDADE")" || ok=0
     cli="$(sql_admin "$cidi" "$admi" "$dbi" "$SQL_OIDC")" || ok=0
+    kcv="$(sql_admin "$cidi" "$admi" "$dbi" "$SQL_KEYCLOAK_VERSAO")" || ok=0
     versao="$(docker exec "$cida" pg_dump --version)" || ok=0
   fi
   if [ "$ok" = 1 ]; then
@@ -452,9 +685,15 @@ fazer_backup() { # define B com o diretório do backup concluído
         > "$b/origem.json" ) || ok=0
   fi
   if [ "$ok" = 1 ]; then ( cd "$b" && umask 077 && sha256sum app.dump identidade.dump origem.json > SHA256SUMS ) || ok=0; fi
-  demo up -d --wait --no-build --pull never api keycloak || echo "AVISO: os escritores não voltaram saudáveis; verifique 'demo ps'" >&2
+  if [ "$ok" = 1 ]; then   # registro complementar VINCULADO ao backup (SHA-256 do SHA256SUMS) e protegido por manifesto próprio; o origem.json não muda
+    ( umask 077; jq -n --arg mh "$(sha256sum < "$b/SHA256SUMS" | cut -c1-64)" --arg projeto "$PROJETO" --arg data "$(jq -r .data_utc "$b/origem.json")" \
+        --argjson img "$img" --argjson kcv "$kcv" --argjson fly "$fly" \
+        '{formato: "registro-imagens-v2", backup: {manifesto_sha256: $mh, projeto: $projeto, data_utc: $data}, imagens: $img, keycloak: {versao_schema: $kcv}, flyway: $fly}' \
+        > "$b/imagens.json" && cd "$b" && sha256sum imagens.json > IMAGENS.SHA256SUMS ) || ok=0
+  fi
+  subir_stack -d --wait --no-build --pull never api keycloak || echo "AVISO: os escritores NÃO foram religados ou não voltaram saudáveis (a verificação das imagens ou o up falhou); nada foi iniciado fora da barreira; verifique 'demo ps'" >&2
   if [ "$ok" != 1 ]; then
-    mv "$b" "$b.incompleto"; falhar "backup INCOMPLETO em $b.incompleto (sem SHA256SUMS; não utilizável)"; return 1
+    mv "$b" "$b.incompleto"; falhar "backup INCOMPLETO em $b.incompleto (dumps, origem.json ou registro das imagens ausentes; não utilizável)"; return 1
   fi
   B="$b"; echo "BACKUP CONCLUÍDO: $B"
 }
@@ -474,6 +713,18 @@ validar_backup() { # diretório; manifesto estrito com exatamente os três arqui
     and (.identidade.dados.contas | has("central-demo") and has("regulador-demo"))' "$b/origem.json" >/dev/null \
     || { falhar "origem.json malformado ou incompleto"; return 1; }
   echo "BACKUP VALIDADO: $b"
+}
+identidade_backup() { # diretório-do-backup; imprime {diretorio, manifesto_sha256, imagens_sha256}: caminho físico e SHA-256 dos DOIS manifestos do par
+  local b="${1:-}" d h1 h2   # (SHA256SUMS cobre dumps e origem.json; IMAGENS.SHA256SUMS cobre o registro): dois backups íntegros com metadados iguais diferem aqui
+  [ -n "$b" ] && d="$(cd -P -- "$b" 2>/dev/null && pwd -P)"; h1="$(sha256sum < "$b/SHA256SUMS" 2>/dev/null | cut -c1-64)"; h2="$(sha256sum < "$b/IMAGENS.SHA256SUMS" 2>/dev/null | cut -c1-64)"
+  { [ -n "$d" ] && [[ "$h1$h2" =~ ^[0-9a-f]{128}$ ]]; } || { falhar "identidade do backup não determinada (diretório ou manifestos ausentes)"; return 1; }
+  jq -cn --arg d "$d" --arg h1 "$h1" --arg h2 "$h2" '{diretorio: $d, manifesto_sha256: $h1, imagens_sha256: $h2}'
+}
+vinculo_restauracao() { # diretório-do-backup modo; imprime o vínculo {backup, modo, destino} da operação ATUAL (projeto e estado físico da sessão)
+  local ib e
+  ib="$(identidade_backup "$1")" || return 1
+  [ -n "${DEMO_RUNTIME_DIR:-}" ] && [ -n "${PROJETO:-}" ] && e="$(cd -P -- "$DEMO_RUNTIME_DIR" 2>/dev/null && pwd -P)" || { falhar "destino da restauração não identificado"; return 1; }
+  jq -cn --argjson b "$ib" --arg m "$2" --arg p "$PROJETO" --arg e "$e" '{backup: $b, modo: $m, destino: {projeto: $p, estado: $e}}'
 }
 copiar_identidade_da_origem() { # estado de origem; copia somente o segredo do cliente BFF e as senhas das contas
   local o="${1:-}" f
@@ -512,11 +763,20 @@ validar_destino_restauracao() { # diretório-do-backup; define CID_APP e CID_IDP
   done
   echo "DESTINO DE RESTAURAÇÃO VALIDADO: projeto $PROJETO"
 }
-restaurar_par() { # diretório-do-backup; os dois backups e os dois destinos são validados ANTES de qualquer pg_restore
-  local b="${1:-}" est="$DEMO_RUNTIME_DIR/trabalho/restauracao.estado"
+restaurar_par() { # diretório-do-backup; backup, compatibilidade com o modo APROVADO do destino, vínculo e os dois destinos validados ANTES de qualquer pg_restore
+  local b="${1:-}" est="$DEMO_RUNTIME_DIR/trabalho/restauracao.estado" aut="$DEMO_RUNTIME_DIR/trabalho/backup-autorizado" modo vin
+  exigir_sessao || return 1
   validar_backup "$b" || return 1
+  modo="$(cat "$DEMO_RUNTIME_DIR/trabalho/etapas/imagens" 2>/dev/null)"
+  case "$modo" in anterior|nova) ;; *) falhar "restauração NÃO iniciada: sem aprovação das imagens do destino com modo válido (execute verificar_imagens anterior|nova); nenhum pg_restore executado"; return 1 ;; esac
+  conferir_compatibilidade_backup "$b" "$modo" \
+    || { falhar "restauração NÃO iniciada: backup incompatível com o modo aprovado $modo ou compatibilidade não comprovada (seção 20.2.1); nenhum pg_restore executado"; return 1; }
+  vin="$(vinculo_restauracao "$b" "$modo")" || return 1
+  # autorização OBRIGATÓRIA (B1-R5), estabelecida por preparar_estado <modo> <backup>: ausente, não regular, link simbólico, ilegível ou diferente do vínculo atual recusa
+  { [ -f "$aut" ] && [ ! -L "$aut" ] && [ -r "$aut" ] && printf '%s\n' "$vin" | cmp -s - "$aut"; } \
+    || { falhar "restauração NÃO iniciada: autorização ausente, inválida ou divergente (trabalho/backup-autorizado deve existir, ser arquivo regular legível e idêntico ao vínculo do backup, do modo e do destino atuais; execute preparar_estado <modo> <backup>); nenhum pg_restore executado"; return 1; }
   validar_destino_restauracao "$b" || return 1
-  printf 'inicio %s backup=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$b" > "$est" || return 1
+  printf 'inicio %s backup=%s\nvinculo %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$b" "$vin" > "$est" || return 1
   if ! docker exec -i "$CID_APP" pg_restore -U "$(param DEMO_APP_DB_ADMIN_USER)" -d "$(param DEMO_APP_DB_NAME)" --exit-on-error --single-transaction < "$b/app.dump"; then
     echo "app-postgres: FALHOU (transação revertida)" >> "$est"
     falhar "restauração da aplicação falhou; nenhum banco restaurado; consumidores parados; não reutilize este destino"; return 1
@@ -527,20 +787,37 @@ restaurar_par() { # diretório-do-backup; os dois backups e os dois destinos sã
     echo "RESTAURAÇÃO PARCIAL: app-postgres restaurado; identity-postgres NÃO restaurado. Consumidores mantidos parados. Não reutilize nem inicie este destino; prepare outro destino (seção 20.3)." >&2
     return 3
   fi
-  echo "completo" >> "$est"; concluir_etapa restaurado
+  if [ "$(vinculo_restauracao "$b" "$modo" 2>/dev/null)" != "$vin" ] || ! validar_backup "$b" >/dev/null 2>&1; then
+    echo "backup alterado durante a restauracao: NAO CONFIRMADO" >> "$est"
+    falhar "o backup mudou durante a restauração (identidade ou checksums divergentes): par NÃO registrado como restaurado; não reutilize nem inicie este destino (seção 20.3)"; return 1
+  fi
+  echo "completo $(printf '%s' "$vin" | sha256sum | cut -c1-64)" >> "$est"; concluir_etapa restaurado   # conclusão VINCULADA ao registro do par
   echo "RESTAURAÇÃO CONCLUÍDA (dois bancos); consumidores ainda parados"
 }
 validar_restaurado() { # diretório-do-backup; não para nem inicia serviços e não altera dados persistidos da origem ou do destino
-  local b="${1:-}" est="$DEMO_RUNTIME_DIR/trabalho/restauracao.estado"   # (cria somente sondas e arquivos transitórios próprios)
-  exigir_sessao || return 1; exigir_etapa restaurado || return 1
-  [ "$(tail -n 1 "$est" 2>/dev/null)" = completo ] && grep -qx 'app-postgres: concluido' "$est" \
-    || { falhar "restauração não está completa (trabalho/restauracao.estado)"; return 1; }
+  local b="${1:-}" est="$DEMO_RUNTIME_DIR/trabalho/restauracao.estado" aut="$DEMO_RUNTIME_DIR/trabalho/backup-autorizado" modo db adm kcv vin   # (cria somente sondas e arquivos transitórios próprios;
+  exigir_sessao || return 1; exigir_etapa restaurado || return 1                           #  uma recusa das imagens invalida a aprovação do DESTINO)
+  vin="$(sed -n 's/^vinculo //p' "$est" 2>/dev/null)"
+  { [ "$(grep -c '^vinculo ' "$est" 2>/dev/null)" = 1 ] && [ -n "$vin" ] && grep -qx 'app-postgres: concluido' "$est" \
+      && [ "$(tail -n 1 "$est" 2>/dev/null)" = "completo $(printf '%s' "$vin" | sha256sum | cut -c1-64)" ]; } \
+    || { falhar "restauração não está completa ou sem o vínculo do par restaurado (trabalho/restauracao.estado)"; return 1; }
   validar_backup "$b" || return 1
   [ "$PROJETO" != "$(jq -r '.projeto' "$b/origem.json")" ] || { falhar "o destino é o próprio projeto de origem"; return 1; }
+  reverificar_imagens || { falhar "destino rejeitado (imagens do destino não aprovadas: referências efetivas, plataforma ou identidade)"; return 1; }
+  modo="$(cat "$DEMO_RUNTIME_DIR/trabalho/etapas/imagens" 2>/dev/null)" || { falhar "destino rejeitado (modo aprovado das imagens ilegível)"; return 1; }
+  [ "$(vinculo_restauracao "$b" "$modo")" = "$vin" ] \
+    || { falhar "destino rejeitado: o backup informado ($b), o modo aprovado ($modo) ou o destino difere do par efetivamente restaurado (trabalho/restauracao.estado); históricos, contagens ou metadados iguais não substituem a identidade do backup"; return 1; }
+  { [ -f "$aut" ] && [ ! -L "$aut" ] && [ -r "$aut" ] && printf '%s\n' "$vin" | cmp -s - "$aut"; } \
+    || { falhar "destino rejeitado: autorização original (trabalho/backup-autorizado) ausente, inválida ou divergente do vínculo atual e do registrado pela restauração; a origem não foi alterada"; return 1; }
+  conferir_compatibilidade_backup "$b" "$modo" || { falhar "destino rejeitado (conjunto de imagens do modo $modo incompatível com o backup ou compatibilidade não comprovada)"; return 1; }
   consumidores_inativos "$PROJETO" api keycloak web proxy || { falhar "consumidores do destino não comprovadamente inativos"; return 1; }
   conferir_ingresso_cidadao || { falhar "destino rejeitado (portas ou diretório da prova do ingresso cidadão)"; return 1; }
   barreira_jdbc restaurado "$b" || { falhar "destino rejeitado (barreira JDBC)"; return 1; }
   barreira_identidade restaurado "$b" || { falhar "destino rejeitado (barreira de identidade)"; return 1; }
+  db="$(param DEMO_IDENTITY_DB_NAME)" || return 1; adm="$(param DEMO_IDENTITY_DB_ADMIN_USER)" || return 1
+  conferir_destino_pg identity-postgres || return 1
+  kcv="$(sql_admin "$CID_PG" "$adm" "$db" "$SQL_KEYCLOAK_VERSAO")" && [ "$(printf '%s' "$kcv" | jq -c . 2>/dev/null)" = "$(jq -c '.keycloak.versao_schema' "$b/imagens.json")" ] \
+    || { falhar "destino rejeitado (versão do Keycloak do banco de identidade restaurado ausente ou diferente da registrada no backup)"; return 1; }
   conferir_oidc_restaurado "$b" || { falhar "destino rejeitado (compatibilidade OIDC não comprovada)"; return 1; }
   echo "DESTINO RESTAURADO APROVADO (validação sem efeito sobre a origem)"
 }
@@ -658,21 +935,46 @@ trocar_para_restaurado_exclusivo() { # corpo, SOMENTE sob com_exclusao_ambiente;
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf 'subida do destino: AUTORIZADA %s\n' "$ts" >> "$est" && [ "$(tail -n 1 "$est")" = "subida do destino: AUTORIZADA $ts" ] \
     || { falhar "a autorização de subida do destino NÃO foi registrada em trabalho/troca.estado; destino NÃO iniciado; origem parada e preservada (seção 20.4)"; return 1; }
-  if ! demo up -d --wait --no-build --pull never; then
+  if ! subir_stack -d --wait --no-build --pull never; then
     echo "subida do destino: FALHOU" >> "$est"
-    falhar "a subida do destino falhou ou não foi confirmada: o destino PODE ter aceitado escritas; preserve os dois ambientes e siga a recuperação manual controlada (seção 20.4)"; return 1
+    falhar "a subida do destino falhou ou não foi confirmada (inclusive recusa da verificação das imagens imediatamente antes do up, caso em que o up não foi executado): o destino PODE ter aceitado escritas; preserve os dois ambientes e siga a recuperação manual controlada (seção 20.4)"; return 1
   fi
   echo "troca concluida" >> "$est"; concluir_etapa restaurado-iniciado
 }
 provisionar_restaurado() {
   exigir_sessao || return 1; exigir_etapa restaurado-iniciado || return 1
+  reverificar_imagens || return 1
   sh infra/demo/provisionar-identidade.sh --projeto "$PROJETO" || { falhar "provisionador recusou o estado restaurado"; return 1; }
 }
-recuperar_autoridade_admin() { # modo de recuperação do ponto de entrada administrativo ÚNICO (mesmo flock do provisionamento)
+recuperar_autoridade_admin() { # [--redefinir-senha-operador <ID>] [--autorizar-temporario <ID>]...; ÚNICA entrada do modo --recuperar-autoridade (mesmo flock)
+  local a=() r=""   # Repassa somente estas opções, com ID no formato UUID; o provisionador só é chamado depois do retorno 0 da rechecagem das imagens.
   exigir_sessao || return 1
-  sh infra/demo/provisionar-identidade.sh --projeto "$PROJETO" --recuperar-autoridade \
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --redefinir-senha-operador | --autorizar-temporario)
+        [[ "${2:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { falhar "$1 exige o ID (UUID) confirmado; nada foi alterado"; return 1; }
+        if [ "$1" = --redefinir-senha-operador ]; then [ -z "$r" ] || { falhar "--redefinir-senha-operador repetido; nada foi alterado"; return 1; }; r=1; fi
+        a+=("$1" "$2"); shift 2 ;;
+      *) falhar "opção não aceita pela recuperação administrativa: $1 (use --redefinir-senha-operador <ID> ou --autorizar-temporario <ID>); nada foi alterado"; return 1 ;;
+    esac
+  done
+  reverificar_imagens || return 1   # a recuperação para, executa e religa o Keycloak: imagens reverificadas antes
+  sh infra/demo/provisionar-identidade.sh --projeto "$PROJETO" --recuperar-autoridade "${a[@]}" \
     || { falhar "recuperação administrativa NÃO concluída; leia o diagnóstico acima e reexecute o mesmo bloco (seção 12.2)"; return 1; }
   echo "RECUPERAÇÃO ADMINISTRATIVA CONCLUÍDA"
+}
+atualizar_aplicacao() { # diretório-do-backup-pareado; recriação FOCAL de api, web e proxy; SOMENTE na atualização persistente autorizada (seção 25.14.10)
+  local b="${1:-}" m="$DEMO_RUNTIME_DIR/trabalho/etapas/imagens"
+  exigir_sessao || return 1
+  validar_backup "$b" || return 1
+  [ "$PROJETO" = "$(jq -r '.projeto' "$b/origem.json")" ] || { falhar "o backup pertence a outro projeto; nada foi alterado"; return 1; }
+  conferir_destino_pg app-postgres || return 1
+  [ "$SID_PG" = "$(jq -r '.app.system_identifier' "$b/origem.json")" ] || { falhar "identidade física do cluster da aplicação diferente da registrada no backup; nada foi alterado"; return 1; }
+  conferir_destino_pg identity-postgres || return 1
+  [ "$SID_PG" = "$(jq -r '.identidade.system_identifier' "$b/origem.json")" ] || { falhar "identidade física do cluster de identidade diferente da registrada no backup; nada foi alterado"; return 1; }
+  exigir_saudaveis app-postgres identity-postgres keycloak || return 1   # "--no-deps" abaixo NÃO verifica as dependências: elas são exigidas aqui
+  [ "$(cat "$m" 2>/dev/null)" = nova ] || { falhar "aprovação das imagens ausente ou não é a da dupla nova; execute verificar_imagens nova; nada foi alterado"; return 1; }
+  subir_stack -d --force-recreate --no-deps --wait --no-build --pull never api web proxy || { falhar "a recriação focal de api, web e proxy falhou ou não foi confirmada (seção 25.14.10, passo 6)"; return 1; }
 }
 ```
 
@@ -730,6 +1032,8 @@ Node, sessões em memória (perdidas quando o BFF reinicia; RP-Initiated Logout 
 |---|---|---|
 | `api` | `pre-hospitalar/api:deploy01-r1` | ID local `sha256:b93fb359239eb99cc29d11146f74eed2ff83d006d39874a78efed126e06892a0` |
 | `web` | `pre-hospitalar/web:deploy01` | ID local `sha256:4a27763325956f537610ceaa9bc604ce9e03597ca43917f6c0b964818e52ac98` |
+| `api` (dupla nova, DEPLOY-03.3-B1; **não** instalada na stack persistente) | `pre-hospitalar/api:deploy03.3-b-4d3b0c5` | ID local `sha256:28b20bf7ed8157d019dfbc97e95771ede2aa93de649f780b06c0b85da937ff69` |
+| `web` (dupla nova, DEPLOY-03.3-B1; **não** instalada na stack persistente) | `pre-hospitalar/web:deploy03.3-b-4d3b0c5` | ID local `sha256:ebfbc8912db7e5f691b45755f5aedf323353afaade98f3f2184067b4717e42be` |
 | `app-postgres`, `identity-postgres` | `postgres:17.11@sha256:31ba9c94a03ada9988f2bb493a22a75eef3a185884533e5cdbcd498ea835b08f` | índice multiplataforma (PostgreSQL 17.11) |
 | `keycloak` | `quay.io/keycloak/keycloak:26.8.1@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332` | índice multiplataforma |
 | `proxy` | `caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` | índice multiplataforma (Caddy v2.11.9) |
@@ -739,6 +1043,50 @@ fixadas por tag **e** digest do índice multiplataforma (que contém `linux/amd6
 republicada depois da DEPLOY-01 (o índice atual da tag difere); o digest fixado é o da imagem já auditada e usada em
 todas as campanhas anteriores, ainda resolvível no registry. Obtenha uma imagem ausente com
 `docker pull <referência-com-digest>`.
+
+**Identidades.** No armazenamento de imagens containerd do daemon auditado (Docker 29.6.2 no laboratório; Docker 29.10.1 e API 1.55 na B1-R2), o
+ID local de uma imagem é o digest do *índice* local (`Descriptor`, `application/vnd.oci.image.index.v1+json`) e `docker image inspect
+--platform linux/amd64` expõe o digest do *manifesto* da plataforma. **Essa igualdade entre ID local e digest do índice é uma observação
+desse daemon, não um comportamento universal do Docker:** outros armazenamentos (por exemplo, o *graph driver* clássico) usam outro ID e
+não fornecem `Descriptor`. Por isso `verificar_imagens` **exige** os metadados do containerd e **recusa** quando faltam (falha segura),
+sem alterar a configuração do daemon nem migrar o armazenamento. Para as três imagens oficiais, o ID local, o digest do índice e o
+`RepoDigests` coincidem nesse daemon; o digest do manifesto `linux/amd64` abaixo foi lido dos metadados locais do Docker (somente
+leitura; **não** confrontado com o registry):
+
+| Imagem | ID local = digest do índice | Manifesto `linux/amd64` |
+|---|---|---|
+| `postgres:17.11` | `sha256:31ba9c94a03ada9988f2bb493a22a75eef3a185884533e5cdbcd498ea835b08f` | `sha256:0b81cec82228160abfa753aeaad0609b709eb26eeb950f2e404ad2326e1cc370` |
+| `quay.io/keycloak/keycloak:26.8.1` | `sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332` | `sha256:de6ed510b59cfcd25f129ba4118696fa10d4165eee921a8d846178b6d35d30f7` |
+| `caddy:2.11.9-alpine` | `sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` | `sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424` |
+
+`verificar_imagens` (seção 2.2) exige exatamente essas referências e esses digests. Nas imagens das aplicações, o ID é o digest do
+índice local gerado pelo *build* (não existe em registry).
+
+**Conjuntos de imagens.** O guia distingue quatro conjuntos; as referências literais e os IDs aprovados **não** foram substituídos:
+
+| Conjunto | Conteúdo | `verificar_imagens` |
+|---|---|---|
+| Dupla anterior (DEPLOY-02) | `api:deploy01-r1` e `web:deploy01` | aceita no modo `anterior` |
+| Dupla definitiva (DEPLOY-03.3-B1) | `api:deploy03.3-b-4d3b0c5` e `web:deploy03.3-b-4d3b0c5` | aceita no modo `nova` |
+| Auxiliares utilizados na B1 | PostgreSQL 17.11, Keycloak 26.8.1 e Caddy 2.11.9 (tabela acima) | aceitos nos dois modos |
+| Auxiliares corretivos (selecionados na B1-V2) | PostgreSQL 17.12 e Keycloak 26.8.2-3 (tabela abaixo) | **recusados** até a adoção (7.4 abaixo) |
+
+**Auxiliares corretivos selecionados para a implantação definitiva (decisão consolidada; NÃO presentes no daemon consultado, NÃO
+utilizados e NÃO validados operacionalmente).** Identificados pela auditoria DEPLOY-03.3-B1-V e mantidos pela B1-V2:
+
+| Serviço | Referência selecionada | Decisão |
+|---|---|---|
+| `app-postgres`, `identity-postgres` | `postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9` (manifesto `linux/amd64` `sha256:e711be2c7ff64c9eb8883fc87571621be6caa2f943d825a49e5d20ac5b0221d7`) | **ATUALIZAR** os dois serviços para o PostgreSQL 17.12; a major 17 e o `PGDATA` compatível são preservados (25.14.11) |
+| `keycloak` | `quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` (manifesto `linux/amd64` `sha256:75b5c435a83b530caba5923922f93d47b2e3f8b4ad9e79200581122996653e55`) | **ATUALIZAR** para o 26.8.2-3. A B1-V2 corroborou o pacote `java-21-openjdk-headless` corrigido na versão selecionada; a disponibilidade de AVX-512 VBMI e as *flags* efetivas da JVM atual permaneceram **indeterminadas** e **não** reabrem a decisão: são verificações da implantação (25.14.11) |
+
+**Adoção dos auxiliares corretivos (pré-condição da implantação definitiva).** O verificador atual aceita **exclusivamente** os conjuntos
+anteriormente aprovados; os auxiliares corretivos **não** são aceitos automaticamente e as referências operacionais da B1 **não** foram
+substituídas. A futura execução **autorizada** deve, nesta ordem: (1) confirmar a proveniência e a identidade dos candidatos (*pull* autorizado
+por digest, ID local, digest do índice, `RepoDigests` e manifesto `linux/amd64`); (2) validar os artefatos obtidos; (3) atualizar, em tarefa
+própria, as referências permitidas e os metadados esperados do verificador (`ref_pg`, `ref_kc` e os digests de manifesto em
+`verificar_imagens`) e os exemplos de `.env`, **sem** enfraquecer as recusas; (4) validar o conjunto aprovado para a operação
+correspondente; (5) somente então executar o procedimento autorizado (25.14.10). Antes disso, os procedimentos que exigem os auxiliares
+corretivos permanecem **bloqueados**; esta etapa **não** implementou essa adoção.
 
 Se o daemon não resolver o DNS do registry (falha intermitente do Docker Desktop observada), um caminho que não altera
 configuração global é copiar o índice completo com `skopeo copy --all docker://<ref>@sha256:<digest> oci-archive:img.tar:<tag>`
@@ -764,12 +1112,71 @@ vulnerabilidades. **Nenhum `npm audit fix`, atualização ou alteração de `pac
 | Ação | Decisão |
 |---|---|
 | Reutilização das imagens aprovadas (`deploy01-r1`, `deploy01`) | Liberada localmente |
-| Novos builds manuais | Condicionados a nova consulta de advisories autorizada imediatamente antes do build, plataforma controlada e registro de proveniência |
+| Novos builds manuais | Condicionados a nova consulta de advisories autorizada imediatamente antes do build, plataforma controlada e registro de proveniência. Consulta de 2026-12-03 (2.1.1) e build local `deploy03.3-b-4d3b0c5` (25.14) realizados |
 | Automatização de builds | Bloqueada |
 | Publicação de imagens | Bloqueada |
 
 A atualização e a validação da cadeia ESLint (`cross-spawn` ≥ 7.1.0, `minimatch` ≥ 11.0.1) pertencem a uma tarefa própria,
 anterior a qualquer automação.
+
+#### 2.1.1. Consulta atualizada de 2026-12-03 (DEPLOY-03.3-B1)
+
+Realizada imediatamente antes do build, na base OSV (`querybatch`) e no endpoint de advisories do npm, enviando somente
+ecossistema, nome público e versão. **Nenhum** `npm audit fix`, atualização, alteração de `package.json`/lockfile ou troca de
+imagem-base foi feita. As conclusões anteriores **não** foram presumidas: foram reavaliadas.
+
+| Insumo | Cobertura | Resultado |
+|---|---|---|
+| Frontend (`package-lock.json`, 502 entradas, 491 pares únicos; 397 `dev`, 48 `dev` opcionais, 2 `devOptional`, 18 de produção, 37 de produção opcionais de plataforma) | OSV e npm bulk | Apenas `cross-spawn@7.0.6` (GHSA-ghv9-86vm-4v8m; só Windows) e `minimatch@10.2.6` (GHSA-g3hv-75wg-m249 e **novo** GHSA-c859-jr93-m5j4, `minimatch.escape()`, publicado em 2026-12-01; corrigido na 11.0.8). Todos `dev`, via `eslint` e `@typescript-eslint/typescript-estree`; `minimatch@3.1.5` e os 55 pares de produção **sem** advisory. Ausentes de `node_modules` de produção e de `.next` da imagem nova |
+| Componentes vendorizados do Next.js (`next/dist/compiled`) | Inventário preservado (131 registros de `package.json`); a consulta OSV desses componentes **não** está entre as evidências arquivadas | Somente **5** registros trazem versão explícita (`client-only` 0.0.1, `react-is` 19.3.0-canary-278794d7-20261002, `react-refresh` 0.12.0, `regenerator-runtime` 0.13.4, `server-only` 0.0.1); nos outros 126 a versão **não** está determinada pelo manifesto interno. A afirmação relatada na execução anterior (39 pares versionados, sem advisory) **não pôde ser reconciliada** com os artefatos existentes e **não** é mantida (uma leitura complementar do `node_modules` do *checkout*, que **não** é a imagem, achou mais 5 `package.json` aninhados com versão: `@babel/runtime` 7.27.0, `@vercel/og` 1.0.1 e três `@edge-runtime/*`; ainda longe de 39). `cross-spawn` está presente no *runtime* sem versão explícita; a versão `7.0.3` foi identificada pela B1-V como insumo do *bundle* na fonte do Next.js 16.4.5 (**inferida**, não reverificada na B1-R1). Se confirmada, está dentro da faixa do GHSA-ghv9-86vm-4v8m (`>=7.0.0 <7.1.0`), cujo advisory examinado depende de condições específicas do Windows; o *runtime* auditado é Linux. **Decisão consolidada: MANTER** (sem reconstruir o frontend por esse advisory); a versão `7.0.3` permanece **inferida** e o uso real do módulo não foi avaliado. A cobertura pelo `next@16.4.5` (sem advisory no lockfile) não substitui a avaliação individual |
+| Backend (JAR: 119 jars; 55 com `pom.properties`, 64 identificados somente pelo nome do arquivo) | OSV Maven | Ver tabela abaixo. Os inventários (nome do arquivo e, para 55 jars, coordenadas Maven) dos 119 jars da imagem nova e dos consultados antes do *build* **coincidem** (a única diferença é o recurso `V4`); isso **não** comprova igualdade binária individual (os SHA-256 dos jars não foram comparados) |
+| Plugins e Maven 3.10.0 (`compiler` 3.15.0, `resources` 3.5.0, `jar` 3.5.1, `surefire` 3.5.6, `spring-boot` 4.1.1; 14 artefatos Maven, 9 do Resolver, 4 do Wagon e bibliotecas) | OSV Maven | Somente `guava@33.7.1-jre` (GHSA-xxph-c9ww-hj94), ferramenta de build que não vai para a imagem e não desserializa dados não confiáveis. SHA-256 da distribuição conferido com `distributionSha256Sum`; plugins usados no build com as mesmas versões das consultadas |
+| Imagens-base (pacotes dpkg/apk) | OSV Ubuntu 24.04, Debian 12/13, Alpine 3.24 | Temurin JRE: 58 ocorrências, 55 sem correção na distribuição e 3 corrigíveis (`ca-certificates`, `expat`); Node (Debian 12): 114, das quais 8 corrigíveis (`libzstd`, `pam`, `zlib`); PostgreSQL 17.11 (Debian 13): **`postgresql-17` 17.11 afetado por dezenas de CVEs corrigidos na 17.12**, além de `glibc`, `krb5`, `zlib`, `apt`, `shadow`; Caddy (Alpine): `openssl` 3.5.9-r0 (12 CVEs), `busybox`, `zlib`. **Não** foi verificado quais pacotes o processo da aplicação carrega; mitigações: contêineres sem *root* de runtime (API e web), sem capacidades, `no-new-privileges` e sistema de arquivos somente leitura |
+| Caddy 2.11.9 (módulos Go e `stdlib`) | OSV Go (147 módulos e `go1.27.3`) | `stdlib` GO-2026-6859 (queda do servidor HTTP/1 por corrida em `MaxBytesReader`; corrigido no Go 1.27.4), `golang.org/x/net` 0.60.0 (GO-2026-6860 e GO-2026-6866, corrigidos na 0.62.0), `go-jose/v3` (3 GHSA), `klauspost/compress` 1.20.1, `otel` 1.46.0 e `x/crypto` 0.57.0 (`openpgp`). Sem `govulncheck` no host: a alcançabilidade **não** foi comprovada. Condições de mitigação anteriores à exposição remota: 25.14.11 |
+| Keycloak 26.8.1 (UBI/RHEL 9.8) | Somente versão e SO | Pacotes RPM e jars **não** avaliáveis pelo OSV nesta etapa (limitação de cobertura); imagem não alterada e parada no laboratório |
+
+Advisories do backend (artefatos da imagem nova; inventário coincidente com o da imagem `deploy01-r1`, sem alteração de versão). Nas linhas do Tomcat, a severidade **oficial da Apache** difere da dos agregadores (GHSA/OSV), informada pela auditoria B1-V e não reconsultada na B1-R1:
+
+| Advisory | Componente | Aplicabilidade verificada |
+|---|---|---|
+| GHSA-9xv2-5v5q-p794 (CVE-2026-65905, autenticador DIGEST): agregadores **crítica**; Apache **baixa** | `tomcat-embed-core` 11.0.24 (corrigido na 11.0.25) | Autenticador DIGEST: o código não o usa (autorização por Spring Security; sem `web.xml`, `server.xml`, `context.xml`, `Realm`, autenticador ou customizador do Tomcat, conferido por busca) |
+| GHSA-gcx9-497g-6cp6 (CVE-2026-65182, contorno de *security constraint* conforme a ordem dos caminhos): agregadores **crítica**; Apache **importante** | `tomcat-embed-core` 11.0.24 (corrigido na 11.0.25) | *Constraints* de segurança do Tomcat: não usadas (mesma busca); a autorização é do Spring Security |
+| GHSA-h3x4-894j-xpx5 (CVE-2026-68525, autenticação FORM): agregadores **crítica**; Apache **baixa** | `tomcat-embed-core` 11.0.24 (corrigido na 11.0.25) | Autenticador FORM: o código não o usa (mesma busca) |
+| GHSA-f525-44xv-f2qj (CVE-2026-65637, HTTP/2 e *strict SNI*): agregadores **crítica**; Apache **moderada** | `tomcat-embed-core` 11.0.24 (corrigido na 11.0.25) | A API não habilita TLS nem HTTP/2 (sem configuração em `src/main`). No laboratório: sem *h2c* com conhecimento prévio (conexão encerrada) e sem *upgrade* `h2c` (resposta `401`, sem `101`) |
+| GHSA-p6pp-m3f8-5c89 (alta, ReDoS) | `jackson-core` 3.1.5 e 2.21.5 | Alcançável por coerção de *string* para número. O leitor estrito do registro (`DoubleSomenteComoNumeroJson` e coerção `Fail`) rejeita *strings*: no laboratório, latitude em *string* com 1.000 a 160.000 dígitos recebeu `400` em 5 a 7 ms (controle positivo: latitude numérica válida, `201`) |
+| GHSA-7hhh-6rmp-j9qf, GHSA-cxp5-3px4-pw24, GHSA-wv8q-qhhj-9h54, GHSA-gx83-3vf8-gh7j, GHSA-q4xh-88c3-wmh7, GHSA-wjgm-6hv5-3cvf | `jackson-core`/`jackson-databind` 3.1.5 e 2.21.5 | Recursos não usados no código-fonte (`DataInput`, `@JsonIdentityInfo`, `@JsonTypeInfo`, *default typing*, `XMLGregorianCalendar`, `Path`); verificado por busca no código, **sem** teste dinâmico individual. O Jackson 2 (e o Guava) entram via `google-genai`, que os declara no próprio POM (integrações de IA desabilitadas) |
+| GHSA-xxph-c9ww-hj94 | `guava` 33.4.0-android (declarado pelo `google-genai`) | Desserialização Java nativa de dados não confiáveis: sem `ObjectInputStream` no código; integrações de IA desabilitadas |
+
+**Alcance das conclusões de aplicabilidade.** A decisão para cada advisory acima decorre da **configuração e do código auditados**
+(busca no código-fonte e testes dinâmicos apenas onde indicado), não da severidade. Manter as versões atuais **não** comprova a ausência
+de vulnerabilidades: configurar autenticadores, *realms*, *constraints*, TLS ou HTTP/2 no Tomcat, ou habilitar as integrações de IA
+(que trazem o Jackson 2 e o Guava via `google-genai`), invalida a análise e exige reavaliação. A análise do Jackson e do Guava vale
+**somente** com a IA desabilitada. As decisões consolidadas estão na tabela abaixo.
+
+**Decisões consolidadas de segurança (2026-12-03; B1-V, B1-V2 e B1-R2).** *Build* **local liberado**: as dependências são as mesmas das
+imagens já aprovadas (nenhuma versão foi alterada), o *build* é local, aditivo e reversível e as imagens não foram publicadas. As decisões
+abaixo valem **somente** para a configuração auditada (inclusive a **IA desabilitada**, sem autenticadores, *realms*, *constraints*, TLS ou
+HTTP/2 do Tomcat) e **não** representam ausência absoluta de vulnerabilidades; **não** devem ser reabertas sem alteração material da
+configuração ou evidência nova:
+
+| Componente | Decisão | Observação |
+|---|---|---|
+| Tomcat 11.0.24 (CVE-2026-65905 baixa; CVE-2026-65182 importante; CVE-2026-68525 baixa; CVE-2026-65637 moderada, classificações da Apache) | **MANTER** | Mecanismos afetados não usados; ver aplicabilidade acima |
+| Jackson 2.21.5 e 3.1.5 | **MANTER** | Leitor estrito (`400`); recursos não usados; Jackson 2 só via `google-genai` (IA desabilitada) |
+| Guava | **MANTER** | Sem `ObjectInputStream`; IA desabilitada; `guava` 33.7.1-jre do build não vai para a imagem |
+| `cross-spawn` e `minimatch` do *lockfile* (desenvolvimento) | **MANTER** | Ausentes do *runtime* e de `.next` da imagem; Windows/`dev` |
+| `cross-spawn` vendorizado pelo Next.js (7.0.3 **inferida**) | **MANTER** | Presente; advisory examinado depende de condições do Windows; *runtime* Linux; sem reconstrução do frontend |
+| Bases Temurin e Node.js | **MANTER** | Carregamento efetivo de bibliotecas e caminhos específicos dos advisories **não** verificados; sem reconstrução generalizada |
+| Base Alpine do Caddy | **MANTER** | Idem |
+| Caddy 2.11.9 | **MANTER** | Condições anteriores à exposição remota em 25.14.11 (`read_body` etc.) |
+| PostgreSQL 17.11 | **ATUALIZAR PARA 17.12** | Condições em 25.14.11; adoção em 2 |
+| Keycloak 26.8.1 | **ATUALIZAR PARA 26.8.2-3** | Verificações da implantação em 25.14.11; adoção em 2 |
+
+Permanecem **bloqueadas** a implantação definitiva e a exposição pública até a autorização explícita das etapas correspondentes.
+**Limitações:** OSV não cobre pacotes RPM nem jars do Keycloak; sem `govulncheck` (alcançabilidade do GO-2026-6859 não avaliada);
+componentes vendorizados do Next.js em sua maioria sem versão (**131 registros, 5 versões explícitas** e **39 pares relatados não
+reconciliados**); pacotes de SO avaliados por nome e versão de origem, sem verificar quais são carregados; os resultados valem para o
+instantâneo de 2026-12-03. As evidências brutas estão em 25.14.
 
 ### 2.2. Verificação das imagens
 
@@ -777,6 +1184,91 @@ anterior a qualquer automação.
 # 1. As imagens preparadas devem existir localmente com a identidade esperada (a stack nunca baixa nem constrói).
 verificar_imagens
 ```
+
+`verificar_imagens` aceita um único modo opcional. Sem argumento ou com `anterior`, exige a dupla da DEPLOY-02 (todas as chamadas
+deste guia sem argumento usam este modo); com `nova`, exige a dupla da DEPLOY-03.3-B (`nova` só deve ser usado na atualização persistente
+autorizada e na recuperação conforme a seção 20.2.1). **Em cada modo** o `.env` deve conter exatamente as referências literais da dupla
+(seção 2) e cada uma deve resolver para o ID completo fixado: alias, referência por digest, `tag@digest`, ID completo ou curto e outra tag
+que resolva para o mesmo ID são recusados, assim como as misturas entre as duas duplas e qualquer referência que resolva para ID divergente
+ou ausente. As três imagens oficiais devem ser exatamente as referências por digest da seção 2, com o digest do índice, o `RepoDigests` e o
+digest do manifesto `linux/amd64` confirmados nos metadados locais do Docker. Modo desconhecido, vazio, com caixa diferente ou com mais de um
+argumento, `.env` sem os parâmetros e metadados insuficientes (por exemplo, sem `Descriptor`) são recusados. A função não executa *pull*,
+*retag* nem altera imagens. Nos dois modos, as imagens oficiais continuam sendo as da campanha B1 (PostgreSQL 17.11, Keycloak 26.8.1,
+Caddy 2.11.9); os auxiliares corretivos da seção 2 são **recusados** até a adoção descrita lá.
+
+**Modelo efetivo do Compose (B1-R2).** O `.env` **não** é a fonte final: o Docker Compose dá precedência às variáveis **exportadas no
+shell** sobre o arquivo de ambiente, de modo que `DEMO_API_IMAGE=… docker compose up` ou uma variável exportada numa sessão anterior
+alteram a imagem efetivamente iniciada sem alterar o `.env`. Por isso, depois das conferências locais, `verificar_imagens` chama
+`conferir_modelo_imagens`, que lê `demo config --format json` (mesmos arquivo Compose, `--env-file`, nome do projeto e diretório da operação
+subsequente, pois ambas usam a função `demo`) e **recusa**: falha ao resolver o modelo; nome do projeto diferente de `PROJETO`; conjunto de
+serviços diferente dos seis esperados (serviço obrigatório ausente ou serviço extra não verificado); serviço sem imagem; **imagem efetiva
+diferente da aprovada** em qualquer um dos seis serviços (`api`, `web`, `proxy`, `app-postgres`, `identity-postgres`, `keycloak`), inclusive
+mistura das duas duplas; **plataforma efetiva diferente de `linux/amd64`**; e imagem sem manifesto `linux/amd64` ou sem metadados de
+plataforma. A plataforma **não** é presumida: o Compose do repositório não a declara, então vale a declarada no serviço (modelo), senão
+`DOCKER_DEFAULT_PLATFORM` do **ambiente resolvido pelo Compose**, senão a do daemon (`docker version --format '{{.Server.Os}}/{{.Server.Arch}}'`).
+
+**Plataforma efetiva (B1-R3, mecanismo corrigido na B1-R4).** O Compose não lê `DOCKER_DEFAULT_PLATFORM` só do shell: ele também a recebe do
+arquivo indicado por `--env-file` (o shell vence o arquivo), e o modelo `config --format json` **não** a reflete no campo `platform` (observado no
+Compose 5.3.1). A B1-R3 lia a variável no texto de `config --environment`, que **não** delimita valores multilinha: uma linha
+`DOCKER_DEFAULT_PLATFORM=…` contida no valor de **outra** variável era tomada pela definição legítima e podia substituir a plataforma do daemon
+(auditoria B1-V4). Desde a B1-R4, `conferir_modelo_imagens` obtém o valor pela **interpolação nativa** do próprio Compose: repete a consulta do modelo
+com o **mesmo** contexto Docker (`DOCKER_CONTEXT`, `DOCKER_HOST` da sessão), `--env-file`, nome do projeto, diretório e arquivo Compose da função
+`demo`, acrescentando por stdin (`-f -`, confirmado no Compose 5.3.1) um arquivo **sintético** de uma única chave de extensão,
+`x-verificacao-plataforma: "${DOCKER_DEFAULT_PLATFORM:-}"`, e lê o valor como **string JSON** (limites inequívocos). Esse arquivo existe somente nessa
+consulta de leitura: não é gravado em disco nem usado por `up`, `run` ou qualquer outra operação. A resposta só é aceita se for JSON, se o modelo
+operacional (`demo config --format json`) **não** contiver a chave, se o valor for texto com caracteres de plataforma
+(`[A-Za-z0-9._/-]*`) e se o restante da resposta for **idêntico** ao modelo operacional (mesmo projeto e mesma configuração, o que comprova que a chave
+sintética não alterou nada); caso contrário, recusa como resposta **malformada ou ambígua**. Uma falha da consulta (código diferente de zero) recusa
+e nunca equivale a "variável ausente". O ambiente integral **não** é mais consultado, impresso, arquivado nem incluído em mensagens. A sintaxe
+`${VAR:-}` preserva a semântica anterior: chave ausente ou com valor **vazio** é tratada como não definida e passa ao nível seguinte (plataforma do
+daemon); o efeito do valor vazio sobre um `up` real **não** foi observado (nenhum serviço foi criado). A precedência permanece: plataforma declarada no
+serviço (modelo) > `DOCKER_DEFAULT_PLATFORM` resolvida pelo Compose (shell > `--env-file`) > plataforma do daemon; qualquer resultado diferente de
+`linux/amd64` recusa, com a origem do valor na mensagem. Do modelo só se extraem nome, serviços, imagem e plataforma; ele **nunca** é impresso
+(pode conter segredos) e é comparado por stdin, nunca por argumento de linha de comando.
+
+**Marcador `imagens` e barreira da subida.** A aprovação é o arquivo `trabalho/etapas/imagens`, cujo conteúdo é o **modo** aprovado.
+`verificar_imagens` **invalida** a aprovação anterior (remove o marcador, `invalidar_aprovacao_imagens`) **antes da conferência da sessão e de
+qualquer outra conferência**, desde que o diretório de estado seja **identificável com segurança**: `DEMO_RUNTIME_DIR` absoluto e igual ao seu
+**caminho físico** (`cd -P … && pwd -P`), o que recusa link simbólico no próprio diretório ou em **qualquer ancestral** e caminhos com `.`, `..`,
+`//` ou barra final; `trabalho` e `trabalho/etapas` existentes, sem link simbólico, e `trabalho/etapas` também igual ao seu caminho físico (B1-R4;
+a B1-R3 conferia só `trabalho` e `trabalho/etapas` e podia remover, através de um link no diretório ou num ancestral, o marcador de **outro**
+estado). Só o sucesso integral (inclusive o modelo efetivo) grava o marcador de novo. Assim, uma sessão recusada (projeto inválido, `.env` ausente
+ou de outro estado), uma recusa, um modo inválido ou um erro de uso deixam o marcador **ausente**: uma aprovação antiga nunca sobrevive a uma nova
+tentativa recusada. Se o estado **não** for identificável com segurança, a função recusa **sem** remover nenhum arquivo (nenhum outro estado é
+tocado); se a remoção falhar (por exemplo, `imagens` é um diretório), recusa e **interrompe** a operação, informando que o marcador antigo pode
+permanecer, e `reverificar_imagens` **não** declara a aprovação como invalidada nesse caso; qualquer nova tentativa repete a verificação completa.
+Por isso `DEMO_RUNTIME_DIR` (e o `DEMO_STATE_DIR` gravado no `.env`) deve ser o caminho físico: se `$HOME` ou outro ancestral for um link
+simbólico, use o caminho resolvido por `pwd -P`. A garantia vale para o ambiente operado somente por estes procedimentos; corridas com alterações
+concorrentes dos diretórios não são tratadas (risco classificado como aceitável no ambiente controlado). `reverificar_imagens` (usada por `subir_stack`, `preparar_clusters`, `bootstrap_identidade`, `provisionar_inicial`,
+`provisionar_restaurado`, `recuperar_autoridade_admin`, `validar_restaurado` e `atualizar_aplicacao`) também invalida a aprovação quando a sessão
+é recusada, lê o modo do marcador e executa **de novo, na mesma sessão e com os mesmos parâmetros**, a verificação **completa**; sem marcador,
+com marcador vazio ou sem modo válido (formato anterior à B1-R2) ela recusa e nada é alterado, e uma alteração de referência ou de plataforma
+posterior à aprovação é detectada **antes** da operação, que só prossegue com o retorno explícito `0` (nenhum bloco depende de `set -e`). Um
+marcador vazio, deixado por uma versão anterior das funções, exige executar `verificar_imagens` outra vez. As referências aprovadas dos dois modos
+estão num único lugar (`definir_conjunto`), usado pela verificação, pela preparação do estado e pela compatibilidade do backup.
+
+**Pré-requisitos do ambiente para esta verificação** (a função recusa se faltarem; nada é alterado): armazenamento de imagens **containerd**
+do Docker; metadados `Descriptor` disponíveis nas imagens; suporte a `docker image inspect --platform` (**API Docker 1.49 ou superior**;
+observados 1.55 na B1-R2); daemon e imagens `linux/amd64`, compatíveis com os artefatos aprovados; `jq` no host. Sem eles, a verificação
+recusa, e as configurações do daemon **não** devem ser alteradas por este guia.
+
+Validação focal da B1-R1 (preservada): 63 casos sobre a função **extraída deste documento** (com `falhar`, `param`, `exigir_sessao`,
+`exigir_etapa` e `concluir_etapa` também extraídas e um `.env` sintético de imagens): **41 sem simulação** e **22 simulados**. Dos 41 casos
+sem simulação, **12 consultam efetivamente o Docker** (aprovações e recusas decididas por `docker image inspect` real, entre elas os
+aliases reais por digest e `tag@digest` e os IDs completo e curto); os **outros 29 terminam em guardas locais** (comparação das referências
+literais, modo inválido, argumentos, `.env` sem parâmetros e etapa ausente) antes de qualquer consulta. Os 22 simulados usam um invólucro de
+`docker image inspect` que altera a resposta de **uma** imagem (ID divergente, imagem ausente, digest do índice, `RepoDigests`, manifesto e
+arquitetura divergentes, metadados insuficientes), pois os casos negativos exigiriam alterar as imagens. Resultado: **3 aceitações e 60
+recusas esperadas, nenhuma falha na matriz final**, com o código de saída e a ausência da etapa `imagens` conferidos em cada caso. Contra a
+função da B1, o mesmo conjunto detectou **25 aceitações indevidas** (aliases, IDs diretos e auxiliares). **Limitação:** quatro casos foram
+corrigidos durante a execução da R1 e suas versões iniciais não estão arquivadas; os simulados exercitam o fluxo de decisão da função, **não**
+o comportamento de imagens adulteradas no Docker.
+
+Validação focal da B1-R2 (seção 25.14.13): os 63 casos foram preservados (com `.env` sintético completo, exigido pelo modelo efetivo) e
+62 casos novos cobrem o modelo efetivo, as variáveis exportadas, a plataforma, os marcadores, a subida e a atualização focal. A B1-R3
+(seção 25.14.14) reexecutou esses 125 casos e acrescentou 61 (plataforma do ambiente resolvido, marcadores, entradas e fluxos de recuperação).
+A B1-R4 (seção 25.14.15) acrescentou 56 casos focais (plataforma estruturada, marcadores, manifestos, inatividade dos escritores e vínculo da
+restauração) e reexecutou as regressões da R2 e da R3.
 
 ## 3. Redes
 
@@ -1110,7 +1602,7 @@ recuperação é o modo `--recuperar-autoridade` do provisionador, executado **s
 | Pendência com `criada`, autoridade já ausente e master vazio (interrupção antes do descarte) | A pendência só é descartada depois de a **conta operacional** provar autoridade e o inventário confirmar a ausência |
 | Pendência com `criada`, autoridade ausente e master com outra conta | Indeterminado: interrompe, pendência preservada |
 | Pendência incompleta ou malformada | Indeterminado: interrompe sem alterar nem descartar nada |
-| Pendência válida, autoridade presente e marcador `criada` **vazio**, em formato anterior (UUID puro) ou com procedência de **outro** ambiente | Retomada normal; a exclusão da autoridade exige `--autorizar-temporario <ID>` (a recuperação interrompe antes de alterar nada enquanto o ID não for confirmado); o registro não é migrado |
+| Pendência válida, autoridade presente e marcador `criada` **vazio**, em formato anterior (UUID puro) ou com procedência de **outro** ambiente | Retomada normal; a exclusão da autoridade exige `recuperar_autoridade_admin --autorizar-temporario <ID>` (a recuperação interrompe antes de alterar nada enquanto o ID não for confirmado); o registro não é migrado |
 | Temporário sem autorização de exclusão (por exemplo, `temp-admin` de outra intervenção) | Preservado; nenhuma exclusão; interrompe com nome e ID (seção 12.4) |
 
 Interrupção ou falha em qualquer passo: a pendência é preservada, o diagnóstico informa o estado, e a **reexecução do
@@ -1146,6 +1638,13 @@ corrigida automaticamente. Credencial da conta operacional perdida: seção 12.3
 recuperar_autoridade_admin
 ```
 
+`recuperar_autoridade_admin` é a **única** entrada documentada do modo `--recuperar-autoridade`: confere a sessão, aceita somente
+`--redefinir-senha-operador <UUID>` (seção 12.3) e `--autorizar-temporario <UUID>` (repetível, seção 12.4), recusa qualquer outra opção ou ID
+fora do formato e só então executa a rechecagem completa das imagens; o provisionador é chamado **somente** depois do retorno `0` (projeto,
+`.env` e contexto Docker da sessão), e uma falha dele é propagada. Por exemplo, para autorizar a exclusão de uma autoridade cujo ID foi
+confirmado: `recuperar_autoridade_admin --autorizar-temporario <ID-confirmado>`. As operações internas do provisionador depois dessa chamada
+(parada, bootstrap offline e religação do Keycloak) permanecem as descritas acima.
+
 ### 12.3. Credencial perdida da conta operacional
 
 Se a conta `operador-demo` existe com o marcador correto, mas `secrets/operador-senha` não autentica, o provisionador
@@ -1158,10 +1657,15 @@ ela **não** é repetida e a reexecução do **mesmo comando** prossegue até a 
 `secrets/operador-senha` e o bloqueio temporário da proteção contra força bruta é limpo **somente para esse ID** (o realm
 bloqueia a conta após 5 falhas, e o bloqueio recusa até a senha correta; o diagnóstico do provisionador informa quando a
 conta está bloqueada); ID, TOTP e demais credenciais e contas são preservados; em seguida a identidade é provada e só
-então os papéis faltantes são atribuídos. É um **modelo** (substitua `<ID-confirmado>` pelo ID do diagnóstico):
+então os papéis faltantes são atribuídos. É um **modelo** (sessão com os blocos `funcoes`; substitua `<ID-confirmado>` pelo ID do
+diagnóstico). A chamada passa pelo **mesmo** ponto de entrada protegido da seção 12.2 (`recuperar_autoridade_admin`), que confere a sessão,
+aceita somente `--redefinir-senha-operador <UUID>` e `--autorizar-temporario <UUID>` e **só** chama o provisionador (com `--projeto`,
+`--recuperar-autoridade` e essas opções, no mesmo contexto Docker, projeto e `.env` da sessão) depois do retorno `0` da rechecagem completa
+das imagens (`reverificar_imagens`); uma recusa não alcança o provisionador. **Não** chame `provisionar-identidade.sh --recuperar-autoridade`
+diretamente: o modo de recuperação para, executa e religa o Keycloak, e a chamada direta contorna a barreira das imagens.
 
 ```bash
-sh infra/demo/provisionar-identidade.sh --projeto "$PROJETO" --recuperar-autoridade --redefinir-senha-operador <ID-confirmado>
+recuperar_autoridade_admin --redefinir-senha-operador <ID-confirmado>
 ```
 
 Limites: a operação substitui a credencial de senha da conta por uma conhecida pelo estado da demonstração; não recupera a
@@ -1187,7 +1691,9 @@ carimbo ou atributo. Fontes (qualquer outra conta é **preservada**):
    administrador temporário legítimo criado por **outra** intervenção ou uma interrupção antes do registro do ID: confirme o
    ID no cluster verificado (o diagnóstico do provisionador lista nome e ID; a consulta abaixo é somente leitura) e informe
    `--autorizar-temporario <ID>` (repetível; vale **somente** para aquela execução e só se o ID constar do realm master do
-   cluster verificado).
+   cluster verificado). Na **recuperação**, use `recuperar_autoridade_admin --autorizar-temporario <ID>` (seção 12.2), nunca o
+   provisionador com `--recuperar-autoridade` diretamente; o modelo abaixo é do modo online (`--remover-admin-temporario`), que não
+   para, não executa e não religa serviços.
 
 ```bash
 # Modelo (sessão com os blocos "funcoes"): lista as contas do realm master (ID e nome) sem alterar nada.
@@ -1226,12 +1732,14 @@ reexecuções do provisionador, à recriação dos contêineres e à restauraç�
 ## 14. Inicialização cotidiana
 
 Com imagens, bancos, segredos, TLS e identidade preparados, a stack inteira sobe com **um único comando**, precedido da
-checagem somente leitura do ingresso cidadão (`subir_stack`, definida nos blocos `bash funcoes`):
+verificação **atual** das imagens (`reverificar_imagens`, seção 2.2) e da checagem somente leitura do ingresso cidadão (`subir_stack`, definida nos blocos
+`bash funcoes`):
 
 ```bash
 export DEMO_RUNTIME_DIR="$HOME/.local/state/pre-hospitalar/demo"   # o diretório de estado desta stack
 PROJETO=pre-hospitalar-demo
-subir_stack -d --wait --no-build --pull never    # = conferir_ingresso_cidadao + demo up (seção 25.4)
+verificar_imagens                                # aprova (e registra o modo de) o conjunto de imagens desta sessão (seção 2.2)
+subir_stack -d --wait --no-build --pull never    # = reverificar_imagens + conferir_ingresso_cidadao + demo up (seções 2.2 e 25.4)
 ```
 
 `conferir_ingresso_cidadao` roda **antes** de o Compose recriar qualquer serviço e recusa, sem alterar nada, o estado cujo modelo
@@ -1240,7 +1748,10 @@ efetivo tenha portas HTTPS e cidadã inválidas (fora de 1024-65535) ou iguais, 
 `proxy` e o `web` montam esse diretório com `create_host_path: false`, e um `up` que os recrie sem ele **falha e derruba o
 HTTPS local**, inclusive com o ingresso remoto desabilitado. O diretório **pode estar vazio** (ingresso remoto desabilitado); a
 checagem nunca o cria nem altera segredos ou permissões. Em estados anteriores à DEPLOY-03.3-A, crie-o explicitamente antes
-(seção 25.4). O `docker compose … up` direto, sem `subir_stack`, é equivalente, mas **não** executa a checagem.
+(seção 25.4). O `docker compose … up` direto, sem `subir_stack`, **não** é equivalente: não executa a checagem do ingresso cidadão **nem** a
+verificação das imagens (um `up` com variável exportada no shell pode iniciar outra imagem), e **não** deve ser usado. Se não houver aprovação
+atual (marcador ausente, invalidado por uma recusa ou sem modo, como o deixado por versões anteriores das funções), `subir_stack` recusa e
+nada é alterado: execute `verificar_imagens` (ou `verificar_imagens nova`, conforme a seção 25.14.10) e repita.
 
 Use **sempre o mesmo projeto, arquivo e `.env`** nas operações posteriores. `--no-build --pull never` consome somente
 as imagens já preparadas. Tempos observados (uma execução local, imagens locais): primeira subida integrada ≈ 27 s;
@@ -1321,15 +1832,16 @@ privilegiados do host e do daemon leem ambos.
 
 ## 18. Reinicialização e ciclo de vida
 
-Use as funções `demo` e `subir_stack` dos blocos `bash funcoes`, com `PROJETO=pre-hospitalar-demo`. Toda operação que possa recriar o `proxy` ou o `web` (`up` após atualização, `--force-recreate`, mudança de variáveis do ingresso cidadão) deve passar por `subir_stack`.
+Use as funções `demo` e `subir_stack` dos blocos `bash funcoes`, com `PROJETO=pre-hospitalar-demo`. Toda operação que possa iniciar ou recriar serviços (iniciar a stack parada, reiniciar um serviço, `up` após atualização, `--force-recreate`, mudança de variáveis do ingresso cidadão) deve passar por `subir_stack`, que refaz a verificação das imagens (seção 2.2) e a checagem do ingresso cidadão. `demo start`, `demo restart`, `docker start`/`docker restart` e o `up` direto **não** são procedimentos deste guia: `start` e `restart` reutilizam contêineres **já criados** sem conferir a imagem efetivamente associada a eles, e a verificação do modelo Compose **não** atesta essa imagem. Para conferir, sem alterar nada, a referência e o ID da imagem de cada um dos seis contêineres permanentes, use `imagens_em_uso` (blocos `funcoes`) e compare com a seção 2.
 
 | Operação | Comando | Efeito |
 |---|---|---|
-| Estado | `demo ps` | |
-| Parar | `demo stop` | mantém contêineres, redes e volumes |
-| Iniciar | `demo start` | reaproveita os mesmos contêineres |
-| Reiniciar | `demo restart [serviço]` | **não reaplica** alterações do modelo Compose |
+| Estado | `demo ps`; imagens efetivas dos contêineres: `imagens_em_uso` | somente leitura |
+| Parar | `demo stop` | mantém contêineres, redes e volumes; não inicia nem recria nada |
+| Iniciar (stack parada) | comando cotidiano: `subir_stack -d --wait --no-build --pull never` (seção 14) | precedido da verificação atual das imagens e do ingresso cidadão; o `up` reaproveita ou recria os contêineres conforme o modelo efetivo aprovado. **Não** use `demo start` |
+| Reiniciar um serviço | `subir_stack -d --force-recreate --no-deps --wait --no-build --pull never <serviço>` (mesmo padrão da seção 21) | contêiner **novo** com a imagem aprovada; `--no-deps` não verifica as dependências (confira-as antes com `exigir_saudaveis`). **Não** use `demo restart` |
 | Recriar | `subir_stack -d --force-recreate --wait --no-build --pull never` | contêineres novos, volumes preservados; confere antes o diretório da prova e as portas (seção 14) |
+| Recriação focal da aplicação (`api`, `web`, `proxy`), **somente** na atualização persistente autorizada | `atualizar_aplicacao "$B"` = `subir_stack -d --force-recreate --no-deps --wait --no-build --pull never api web proxy` com os guardas da seção 25.14.10 | `--force-recreate` recria os **três** contêineres selecionados (o `proxy` também, pois o `Caddyfile` é *bind mount*: alterar o conteúdo do arquivo **não** altera a configuração do serviço no Compose); `--no-deps` impede a recriação automática das dependências nesta operação, **sem** substituir as verificações de saúde, que a função exige antes. **Não** é um procedimento de implantação suficiente por si só |
 | Atualização controlada de configuração | edite o `.env`/arquivo e rode o comando cotidiano (`subir_stack`, seção 14) | só `up -d` recria o que mudou, depois da checagem do ingresso cidadão |
 | Derrubar | `demo down` | remove contêineres e redes; **preserva** os volumes |
 | Nova subida | comando cotidiano (seção 14) | |
@@ -1344,7 +1856,7 @@ parada global, o `stop` completo levou ≈ 1,5 s e o `down` ≈ 3 s (observados)
 
 Backup **lógico** com `pg_dump -Fc` (mesma versão principal 17) dos dois bancos. Para formar um par **coerente**,
 `fazer_backup` confere o destino dos dois clusters (seção "Funções operacionais"), suspende os escritores (`api` e
-`keycloak`), gera os dois dumps e o `origem.json` e os religa. O `origem.json` registra, sem segredos: projeto, bancos,
+`keycloak`), **confirma positivamente a inatividade deles** (abaixo), gera os dois dumps e o `origem.json` e os religa. O `origem.json` registra, sem segredos: projeto, bancos,
 papéis proprietários, volumes, identidade física de cada cluster, versão do `pg_dump`, histórico Flyway, contagens por
 tabela e, da identidade, realms, clientes da aplicação, IDs das contas e contagens de credenciais. Registra também o bloco
 `oidc`, somente com campos **públicos**: realm, client ID, porta, emissor, origem pública e callback efetivos da origem
@@ -1353,6 +1865,47 @@ realm (nenhum segredo do cliente). Uma origem com configuração OIDC incoerente
 **exatamente** `app.dump`, `identidade.dump` e `origem.json` e só é escrito depois do sucesso de todos os dumps; um backup
 com falha fica em `<carimbo>.incompleto` e não é utilizável. **O backup da identidade é material sensível** (contém
 hashes de senha, credenciais TOTP e o segredo do cliente): proteja-o e não o inclua em evidências compartilháveis.
+
+A religação dos escritores passa por `subir_stack` e, portanto, **exige a aprovação atual das imagens** (seção 2.2): execute
+`verificar_imagens` (no modo que corresponde às imagens em uso) **antes** do backup. Sem ela, o backup é concluído, mas os escritores **não** são
+religados (a função avisa) e permanecem parados até uma nova subida autorizada.
+
+**Inatividade dos escritores antes do primeiro dump (B1-R4).** O `stop` de `api` e `keycloak` não alcança contêineres **avulsos** do mesmo projeto
+(por exemplo, um `bootstrap-admin` de `compose run keycloak` cujo cliente perdeu a resposta, que continuaria escrevendo no banco de identidade).
+Depois do `stop` e **antes** do primeiro `pg_dump`, `fazer_backup` executa `consumidores_inativos "$PROJETO" api keycloak`, a mesma guarda já usada
+na restauração: ela lista **todos** os contêineres de cada serviço no projeto, sem filtro de `oneoff` (permanentes e avulsos de `compose run`), e só
+aprova ausência confirmada ou contêineres `exited`/`created` com labels do projeto e do serviço coerentes. Escritor permanente ou avulso ativo
+(`running`, `paused`, `restarting`, `removing`, `dead` ou outro), identificador malformado, inspeção ou consulta com falha **recusam**: nenhum dump
+é gerado, o diretório vai para `<carimbo>.incompleto`, `B` não é definido e nada é publicado como concluído. A mensagem informa que a parada de
+`api` e `keycloak` foi solicitada por este backup e que eles **não** são religados automaticamente (um avulso ativo não pode coexistir com o
+Keycloak permanente, regra já aplicada pelo provisionador): acompanhe o avulso sem removê-lo sem análise (seção 22) e, depois do término
+confirmado, religue pela retomada controlada (`subir_stack -d --wait --no-build --pull never api keycloak`). Nenhum contêiner avulso é parado,
+removido ou alterado pelo procedimento. Outros contêineres que não pertençam aos serviços `api`/`keycloak` do projeto (por exemplo, iniciados
+fora destes procedimentos) não são cobertos (seção "Funções operacionais e barreiras").
+
+**Registro das imagens vinculado ao backup (B1-R3; manifestos desde a B1-R4).** O `origem.json` não muda de formato; `fazer_backup` grava, **no momento da captura**, um
+registro complementar no mesmo diretório:
+
+- `imagens.json` (formato `registro-imagens-v2`): para cada um dos seis contêineres **permanentes** do projeto, a referência com que foi criado
+  (`.Config.Image`), o ID da imagem associada (`.Image`, que no armazenamento containerd é o digest do **índice** OCI multiplataforma) e o
+  **manifesto efetivamente selecionado** para o contêiner (`.ImageManifestDescriptor`: digest e plataforma), lidos por `imagens_em_uso` **antes** de
+  suspender os escritores. `imagens_em_uso` exige labels de projeto e serviço iguais aos da sessão, contêiner permanente único
+  (`oneoff=False`, `container-number=1`), manifesto presente e bem formado, plataforma `linux/amd64` e digest **igual** ao do manifesto
+  `linux/amd64` da imagem associada nos metadados locais (`docker image inspect --platform linux/amd64`); ausência, ambiguidade, contêiner
+  avulso, manifesto ausente, divergente ou de outra plataforma e falha de consulta recusam o backup **sem** suspender nada. Índice, manifesto
+  de plataforma e ID local permanecem distintos no registro; a versão efetiva do Keycloak registrada no próprio banco de identidade
+  (`migration_model`: a versão gravada pelo último Keycloak que iniciou sobre o banco, `SQL_KEYCLOAK_VERSAO`), lida com os escritores suspensos;
+  o histórico Flyway (igual ao do `origem.json`); e a identificação do backup (SHA-256 do `SHA256SUMS`, projeto e data do `origem.json`);
+- `IMAGENS.SHA256SUMS`: manifesto próprio do registro. O `SHA256SUMS` continua cobrindo **exatamente** os três arquivos (seção 20.1) e é,
+  por sua vez, vinculado pelo registro; adulterar ou trocar o registro, ou associá-lo a outro backup, é detectado por `conferir_registro_imagens`,
+  que também exige o formato `registro-imagens-v2` com manifesto e plataforma `linux/amd64` em cada serviço. Os auxiliares precisam registrar o
+  **manifesto aprovado** da seção 2 (`conjunto_do_backup`); `api` e `web` mantêm a identificação pela referência e pelo ID fixados, com o manifesto
+  conferido na captura contra os metadados locais (nenhum digest de manifesto da dupla é fixado por este guia).
+
+Uma falha ao obter a versão do Keycloak ou ao gravar o registro deixa o backup `<carimbo>.incompleto`. A existência da tabela `MIGRATION_MODEL`
+(colunas `VERSION` e `UPDATE_TIME`, com unicidade de ambas desde o 26.2.6) foi conferida no *changelog* da imagem aprovada do Keycloak 26.8.1
+(somente leitura); o valor efetivamente gravado por esse Keycloak (esperado `26.8.1`) **não** foi observado num banco real nesta etapa: a primeira
+captura real o confirma, e qualquer outro valor torna a compatibilidade **não comprovada** (falha segura).
 
 ```bash backup
 # Backup coerente dos dois bancos (sessão com os blocos "funcoes", DEMO_RUNTIME_DIR e PROJETO do ambiente). Define B.
@@ -1385,13 +1938,27 @@ backups e os **dois** destinos; a reprovação de qualquer uma impede as duas re
 
 - `validar_backup`: `SHA256SUMS` presente, com exatamente três entradas bem formadas (`app.dump`, `identidade.dump`,
   `origem.json`) e checksums conferidos em modo estrito; `origem.json` com os campos e formatos esperados;
+- compatibilidade do backup **efetivamente recebido** com o **modo aprovado** das imagens do destino (`trabalho/etapas/imagens`, ausente ou
+  sem modo válido recusa): `conferir_compatibilidade_backup` (seção 20.2.1: registro íntegro e vinculado no formato com manifestos, conjunto
+  aprovado com os manifestos dos auxiliares, histórico Flyway coerente, versão do Keycloak determinada e aceita, backup pós-`V4` só no modo
+  `nova`) é exigida **antes** do primeiro `pg_restore` (B1-R4), e não apenas depois da restauração;
+- vínculo com o backup autorizado na preparação (B1-R4): `preparar_estado <modo> <backup>` grava em `trabalho/backup-autorizado` a identidade
+  do backup (caminho físico e SHA-256 do `SHA256SUMS` e do `IMAGENS.SHA256SUMS`), o modo e o destino (projeto e estado físico); o backup
+  informado a `restaurar_par` (e o modo aprovado) precisa produzir **exatamente** o mesmo vínculo. Outro diretório, o
+  mesmo diretório com conteúdo substituído ou outro modo são recusados sem nenhum `pg_restore`. A autorização é **obrigatória** (B1-R5):
+  `trabalho/backup-autorizado` ausente, que não seja arquivo regular, que seja link simbólico, ilegível ou diferente (byte a byte) do vínculo
+  calculado agora também interrompe `restaurar_par` **antes** de `validar_destino_restauracao` e de qualquer `pg_restore`; não há exceção para
+  destino sem autorização — prepare o destino com `preparar_estado <modo> <backup>`;
 - `validar_destino_restauracao`: projeto diferente do de origem; nenhuma restauração anterior neste destino; `api` e
   `keycloak` **comprovadamente inativos** (`consumidores_inativos`); destino efetivo dos dois clusters conferido (projeto, contêiner, arquivo Compose,
   volume, montagens, rede, guard e identidade física); identidade física **diferente** da origem; banco e papel
   proprietário iguais aos do backup; cada dump pertencente ao banco correspondente (`pg_restore -l`); bancos **vazios**;
   papel proprietário existente, sem privilégios administrativos e dono do banco.
 
-Cada restauração usa `--exit-on-error --single-transaction` e é registrada em `trabalho/restauracao.estado`.
+Cada restauração usa `--exit-on-error --single-transaction` e é registrada em `trabalho/restauracao.estado`, cuja segunda linha
+(`vinculo {…}`) registra a identidade do backup **efetivamente usado nos dois `pg_restore`**, o modo e o destino. Depois das duas restaurações,
+a identidade e os checksums do backup são conferidos de novo; só então a última linha `completo <SHA-256 do vínculo>` e a etapa `restaurado` são
+gravadas. Uma restauração parcial, com falha ou com o backup alterado durante a operação **não** recebe o indicador de conclusão.
 
 ### 20.2. Procedimento
 
@@ -1402,6 +1969,7 @@ Em uma **nova sessão**, a partir da raiz do repositório, cole os blocos `bash 
 ORIGEM_ESTADO="${ORIGEM_ESTADO:-$HOME/.local/state/pre-hospitalar/demo}"   # estado do ambiente de origem (somente leitura)
 ORIGEM_PROJETO="${ORIGEM_PROJETO:-}"                                         # OBRIGATÓRIO: projeto de origem a interromper na troca (confirmação explícita)
 B="${B:-}"                                                                   # diretório do backup de origem (backups/<carimbo>)
+IMAGENS_MODO="${IMAGENS_MODO:-}"                                             # OBRIGATÓRIO: anterior | nova, COMPROVADO pelo registro do backup (seção 20.2.1); vazio é recusado
 export DEMO_RUNTIME_DIR="${DEMO_RUNTIME_DIR:-$HOME/.local/state/pre-hospitalar/demo-restauracao}"
 PROJETO="${PROJETO:-pre-hospitalar-restauracao}"
 PORTA_HTTPS="${PORTA_HTTPS:-8443}"
@@ -1409,8 +1977,8 @@ SUBREDE="${SUBREDE:-10.213.78.0/24}"
 IP_PROXY="${IP_PROXY:-10.213.78.10}"
 umask 077
 validar_backup "$B"
-preparar_estado
-verificar_imagens
+preparar_estado "$IMAGENS_MODO" "$B"   # comprova a compatibilidade (20.2.1) ANTES de criar o estado e grava no .env a dupla do modo
+verificar_imagens "$IMAGENS_MODO"
 gerar_segredos
 copiar_identidade_da_origem "$ORIGEM_ESTADO"
 gerar_certificados
@@ -1423,25 +1991,79 @@ restaurar_par "$B"
 ```
 
 ```bash restaurar
-# 3. Validação do destino SEM efeito sobre a origem; troca controlada (a origem confirmada só é parada depois da aprovação do
-#    destino, a parada é confirmada e o destino é revalidado antes de subir); depois, o provisionador deve só preservar.
+# 3. Validação do destino SEM efeito sobre a origem (inclui imagens, plataforma e compatibilidade com o backup); troca controlada (a
+#    origem confirmada só é parada depois da aprovação do destino, a parada é confirmada e o destino é revalidado antes de subir);
+#    depois, o provisionador deve só preservar.
 validar_restaurado "$B"
 trocar_para_restaurado "$B" "$ORIGEM_ESTADO" "$ORIGEM_PROJETO"
 provisionar_restaurado
 ```
 
-Os blocos são **modelos** com parâmetros: defina `ORIGEM_ESTADO`, `ORIGEM_PROJETO` e `B` com os valores reais antes de
-colá-los. O provisionador deve responder "preservado" para o tema, o cliente e as três contas. Não execute o bootstrap nem a
+Os blocos são **modelos** com parâmetros: defina `ORIGEM_ESTADO`, `ORIGEM_PROJETO`, `B` e `IMAGENS_MODO` (seção 20.2.1) com os valores
+reais antes de colá-los. A ordem do bloco 1 é deliberada: `preparar_estado "$IMAGENS_MODO" "$B"` comprova a compatibilidade entre o backup e o
+modo (`conferir_compatibilidade_backup`) **antes** de criar o estado, copia o `.env.example` (que traz a dupla anterior) e grava nele, pelo mesmo
+mecanismo dos demais parâmetros, a dupla do modo (`DEMO_API_IMAGE`, `DEMO_WEB_IMAGE` e `BUILD_REVISION`, conferidas em seguida); só depois
+`verificar_imagens "$IMAGENS_MODO"` confere imagens, modelo efetivo e plataforma, e só com essa aprovação as etapas seguintes (segredos,
+certificados e `preparar_clusters`) prosseguem. Uma incompatibilidade não cria o estado; como cada etapa exige a anterior, nenhum cluster é
+preparado. `preparar_estado` também grava o vínculo do destino com o backup e o modo (`trabalho/backup-autorizado`, seção 20.1): trocar `B` entre
+os blocos, ou o conteúdo do diretório de `B`, faz `restaurar_par` recusar **antes** de qualquer `pg_restore`, e o bloco 3 recusa um `B` diferente
+do par efetivamente restaurado **antes** de parar a origem. O `.env` não deve ser editado à mão para trocar a dupla. O provisionador deve responder "preservado" para o tema, o cliente e as três contas. Não execute o bootstrap nem a
 importação do realm em um destino de restauração. Um `pg_restore` sobre banco **não vazio** já é recusado pela
 pré-condição; se ocorrer, falha explicitamente (`already exists`) e, por usar transação única, não altera o banco. Nenhuma
 sessão em memória é recuperada. Na validação da DEPLOY-02, a restauração em projeto isolado recuperou ocorrência,
 avaliação, autoria, histórico Flyway, realm, contas, cliente e TOTP; um registro feito **depois** do backup não foi
 recuperado (o RPO é o intervalo entre backups).
 
+### 20.2.1. Seleção das imagens conforme o estado do backup
+
+A recuperação **não** usa automaticamente a dupla anterior para qualquer backup, e a escolha manual de `IMAGENS_MODO` **não** basta: o modo
+precisa ser **positivamente comprovado** pelo registro vinculado ao backup (seção 19). `conferir_compatibilidade_backup "$B" "$IMAGENS_MODO"`
+(somente leitura de arquivos; chamada por `preparar_estado` na recuperação e de novo por `validar_restaurado`) recusa, sem criar nada, quando:
+
+- o backup não passa em `validar_backup`, ou o registro `imagens.json`/`IMAGENS.SHA256SUMS` falta, tem checksum divergente ou não está vinculado a
+  **este** backup (SHA-256 do `SHA256SUMS`, projeto, data ou histórico Flyway diferentes);
+- o histórico Flyway do backup não é exatamente `1` a `3` (anterior à `V4`) ou `1` a `4` (posterior à `V4`), todas com `sucesso` verdadeiro;
+- as imagens registradas nos contêineres não formam um conjunto aprovado (dupla anterior ou nova com os IDs fixados, PostgreSQL 17.11, Keycloak
+  26.8.1 e Caddy 2.11.9 por referência e ID), inclusive misturas e os auxiliares corretivos ainda não adotados (PostgreSQL 17.12, Keycloak 26.8.2-3);
+- o histórico Flyway é incoerente com a dupla registrada (dupla anterior com `V4`, ou dupla nova sem `V4`);
+- a versão efetiva do Keycloak registrada no banco do backup é indeterminada (nenhuma ou mais de uma) ou diferente da aceita pelo conjunto
+  autorizado (`26.8.1`);
+- o backup é posterior à `V4` e o modo pedido é `anterior`.
+
+Não há migrations reversas e **nenhuma restauração real foi executada ou validada nesta etapa** (os fluxos foram exercitados por simulação,
+seção 25.14.14). Critério aplicado:
+
+| Estado do backup | Como é comprovado | Modo aceito | Observação |
+|---|---|---|---|
+| Aplicação **anterior à migration `V4`** | `.app.flyway` com `1` a `3` e dupla **anterior** registrada nos contêineres | `anterior` (reproduz o estado do backup) **ou** `nova` (a API definitiva aplica a `V4`, aditiva, na primeira inicialização) | Escolher `nova` é uma decisão de atualização, não de recuperação |
+| Aplicação **posterior à `V4`** | `.app.flyway` com `1` a `4` e dupla **nova** registrada | **somente `nova`** | **Não** presumir que a API anterior suporta um banco com a `V4` (o Flyway da imagem anterior desconhece a migration) |
+| Identidade **anterior à atualização do Keycloak** | Keycloak 26.8.1 registrado (referência e ID) **e** `migration_model` = `["26.8.1"]` | Keycloak 26.8.1 (o aceito hoje pelo verificador) | A subida posterior com o 26.8.2-3 só ocorre após a adoção (seção 2), como atualização, não como recuperação |
+| Identidade **posterior à atualização do Keycloak** | Keycloak 26.8.2-3 registrado | **recusado** | **Não** presumir que o Keycloak anterior suporta o schema atualizado; o verificador atual **recusa** esta imagem até a adoção (seção 2): a recuperação fica **bloqueada** até lá, e a adoção deverá estender `definir_conjunto` e este critério |
+
+**Backups sem o registro com manifestos** (anteriores à B1-R3, sem `imagens.json`, inclusive os feitos com anotação manual do operador, e os de
+formato `registro-imagens-v1`, que só existiram nas simulações da B1-R3) **não** têm compatibilidade presumida. Eles **não** são declarados perdidos
+nem tecnicamente inválidos, e nenhum registro retrospectivo deve ser criado sem evidência confiável: (a) com a **origem disponível**, gere um **novo**
+backup com `fazer_backup`, que grava o registro exigido; (b) com a **origem indisponível**, **preserve** o backup anterior intacto e mantenha a
+recuperação **suspensa** até que a compatibilidade possa ser demonstrada de forma confiável (decisão administrativa fora deste guia).
+A compatibilidade é exigida **duas vezes antes** de qualquer efeito: por `preparar_estado` (antes de criar o estado) e por `restaurar_par` (antes do
+primeiro `pg_restore`, com o modo aprovado do destino e o vínculo da seção 20.1). Depois da restauração, `validar_restaurado` exige, **antes** de
+qualquer parada da origem: a **autorização original** (B1-R5: `trabalho/backup-autorizado` deve existir, ser arquivo regular legível e não link
+simbólico, e ser idêntica ao vínculo calculado agora **e** à linha `vinculo` registrada pela restauração, cujo indicador `completo` a referencia; ausente,
+alterada ou divergente impede a aprovação e, portanto, a parada da origem), o **vínculo do par restaurado** (B1-R4: a linha `vinculo` de `trabalho/restauracao.estado`, com o indicador `completo`
+que a referencia, deve ser idêntica à identidade calculada para o backup informado **agora**, com o modo aprovado e o destino atual; outro backup,
+ainda que íntegro e com histórico Flyway, contagens e metadados resumidos iguais, conteúdo substituído no mesmo diretório, registro ausente ou de
+outra restauração são recusados), a aprovação atual das imagens do destino
+(`reverificar_imagens`: referências efetivas, plataforma e identidade), a compatibilidade entre o **modo aprovado** e o backup (a coincidência
+entre o histórico restaurado e o do backup **não** basta: um modo incompatível é recusado mesmo com históricos iguais), o histórico Flyway
+restaurado igual ao do backup (`barreira_jdbc`) e a versão do Keycloak do banco de identidade **restaurado** igual à registrada. Se uma
+atualização do Keycloak alterar o schema de identidade e precisar ser revertida, use a **imagem anterior em conjunto com o backup compatível
+anterior à atualização**, nunca a imagem anterior sobre o banco já atualizado. A restauração lógica usa a major 17 do PostgreSQL; após a
+adoção, use as ferramentas corrigidas da 17.12 (seção 25.14.11).
+
 ### 20.3. Restauração parcial
 
 Os dois `pg_restore` são independentes e **não** formam uma transação distribuída: a aplicação pode ser restaurada e a
-identidade falhar. Nesse caso `restaurar_par` retorna `3`, registra `PARCIAL` em `trabalho/restauracao.estado` e mantém os
+identidade falhar. Nesse caso `restaurar_par` retorna `3`, registra `PARCIAL` (sem a linha `completo`) em `trabalho/restauracao.estado` e mantém os
 consumidores parados; `validar_restaurado`, `trocar_para_restaurado` (que **não** para a origem) e uma nova
 `restaurar_par` **recusam** esse destino. Não restaure novamente sobre o banco preenchido, não inicie parcialmente a stack
 e não use o projeto de origem. Caminho de recuperação:
@@ -1462,7 +2084,7 @@ do estado e as identidades físicas dos clusters; para voltar, restaure primeiro
 
 `validar_restaurado` não para nem inicia serviços e não altera os dados persistidos da origem nem do destino; ela cria
 somente sondas e arquivos transitórios próprios (por exemplo, o contêiner `--rm` e o `pgpass` temporário da sonda JDBC, em
-`trabalho/`). Confere a restauração completa (`restauracao.estado` não basta; as barreiras pós-restauração verificam o
+`trabalho/`) e, se a rechecagem das imagens do destino recusar, invalida a aprovação `trabalho/etapas/imagens` **do destino**. Confere a restauração completa (`restauracao.estado` não basta; as barreiras pós-restauração verificam o
 estado **atual** dos dois clusters: histórico Flyway, contagens, realm, clientes, IDs das contas e credenciais), o backup,
 a inatividade de `api`, `keycloak`, `web` e `proxy` do destino, o **ingresso cidadão do destino** (`conferir_ingresso_cidadao`:
 portas HTTPS e cidadã válidas e distintas e diretório `secrets/ingresso-cidadao` existente, legível e atravessável, conforme o
@@ -1503,8 +2125,12 @@ destinos **diferentes** que compartilhem a mesma origem (ver a restrição opera
 
 `trocar_para_restaurado` executa, nesta ordem, e cada etapa impede a seguinte se falhar:
 
-1. `validar_restaurado` (destino aprovado, inclusive o ingresso cidadão do destino e a compatibilidade OIDC; uma falha aqui, como o
-   diretório `secrets/ingresso-cidadao` ausente no destino, ocorre **antes** de qualquer parada da origem);
+1. `validar_restaurado` (destino aprovado: **vínculo do par restaurado** — o backup informado, o modo aprovado e o destino reproduzem
+   exatamente a linha `vinculo` registrada pela restauração, seção 20.2.1 —, **imagens do destino** — referências efetivas do Compose de destino,
+   plataforma efetiva e identidade das imagens, pela rechecagem completa no modo aprovado —, **compatibilidade do backup** com esse modo — histórico Flyway, conjunto
+   registrado e versão do Keycloak, seção 20.2.1 —, versão do Keycloak do banco restaurado, consumidores inativos, ingresso cidadão do destino,
+   barreiras JDBC e de identidade e compatibilidade OIDC; uma falha aqui, como uma variável `DEMO_*_IMAGE` exportada, `DOCKER_DEFAULT_PLATFORM`
+   incompatível no `.env` do destino ou o diretório `secrets/ingresso-cidadao` ausente, ocorre **antes** de qualquer parada da origem);
 2. identificação inequívoca da origem: o projeto informado em `ORIGEM_PROJETO` (confirmação explícita) é o registrado no
    backup e difere do destino; o `.env` de `ORIGEM_ESTADO` pertence a esse estado; as identidades físicas registradas no
    estado de origem são as do backup; os dois volumes de dados existem com as labels do projeto de origem; existe
@@ -1532,11 +2158,19 @@ destinos **diferentes** que compartilhem a mesma origem (ver a restrição opera
    Compose (labels efetivas `com.docker.compose.oneoff=False` e `container-number=1`): um contêiner avulso (`compose run`) com
    as mesmas labels de projeto e serviço **não** substitui um serviço permanente;
 4. parada da origem (`stop`, sem remover nada) e confirmação **positiva** de que os seis serviços da origem estão inativos;
-5. revalidação do destino (inclusive o ingresso cidadão e a compatibilidade OIDC);
+5. revalidação do destino (a mesma `validar_restaurado`, inclusive imagens, compatibilidade do backup, ingresso cidadão e OIDC);
 6. **autorização de subida do destino**: a linha `subida do destino: AUTORIZADA <carimbo>` é gravada em `trabalho/troca.estado`
    **e relida antes** do `up`. Se a gravação ou a leitura falhar, o `up` **não** é executado (a origem permanece parada e
    preservada);
-7. subida do destino (`up -d --wait`); só então a etapa `restaurado-iniciado` é registrada.
+7. subida do destino por `subir_stack` (`up -d --wait`), que repete a rechecagem **final** das imagens e do ingresso cidadão imediatamente
+   antes do `up`; só então a etapa `restaurado-iniciado` é registrada.
+
+**Verificações antecipadas e dependentes da parada.** Tudo o que pode ser verificado sem parar a origem é exigido **antes** do passo 4:
+identificação da origem e do destino, identidade do backup efetivamente restaurado (vínculo), compatibilidade do backup, seleção do conjunto aprovado, referências efetivas do Compose de destino,
+plataforma efetiva, identidade das imagens e pré-requisitos (ingresso cidadão, barreiras, OIDC). Uma incompatibilidade detectável nesse ponto
+**não** para a origem. Dependem necessariamente da parada: a **inatividade confirmada** da origem (passo 4) e a liberação da **porta pública**
+compartilhada (o destino usa a mesma porta, só disponível depois da parada; um conflito aparece no `up`). As revalidações dos passos 5 e 7 não
+substituem as antecipadas: detectam alterações ocorridas **depois** delas (janela residual descrita em 25.14.13).
 
 **Fronteira da subida do destino.** O `up -d --wait` inicia `api`, `web`, `proxy` e `keycloak` **antes** de a saúde global
 ser confirmada: com o Keycloak não saudável (ou diante de um tempo esgotado, de uma resposta perdida ou da interrupção do
@@ -1548,7 +2182,7 @@ escritas no destino.
 O andamento fica em `trabalho/troca.estado`. Consequências das falhas (em todas, **nenhum** procedimento deste documento
 inicia ou religa a origem; ver a recuperação manual controlada abaixo):
 
-- destino rejeitado (inclusive OIDC incompatível ou ingresso cidadão do destino inválido) ou origem não identificada: a origem **não** é parada pelo procedimento, o
+- destino rejeitado (inclusive imagens do destino não aprovadas, backup incompatível com o modo aprovado, OIDC incompatível ou ingresso cidadão do destino inválido) ou origem não identificada: a origem **não** é parada pelo procedimento, o
   destino **não** sobe e nenhum volume é alterado;
 - parada falhou ou não foi confirmada, ou revalidação reprovada: o destino **não** sobe; a origem pode estar parcialmente
   parada, e uma operação de parada pode ainda estar em curso no daemon mesmo depois de o cliente Docker ter terminado;
@@ -1612,9 +2246,9 @@ automatizado (`retornar_a_origem`) e as verificações que o amparavam; as cober
 
 | Credencial | Procedimento |
 |---|---|
-| Senha do papel proprietário (aplicação ou identidade) | Gere o novo valor em `secrets/*-db-password`; altere o papel (`ALTER ROLE … PASSWORD`) com o SQL por **stdin** no serviço do banco; recrie o consumidor (`demo up -d --force-recreate --no-deps api` ou `keycloak`) |
+| Senha do papel proprietário (aplicação ou identidade) | Gere o novo valor em `secrets/*-db-password`; altere o papel (`ALTER ROLE … PASSWORD`) com o SQL por **stdin** no serviço do banco; recrie o consumidor (`subir_stack -d --force-recreate --no-deps --no-build --pull never api` ou `keycloak`; o `up` direto contorna a barreira de imagens) |
 | Senha administrativa do PostgreSQL | O arquivo só é lido na **primeira** inicialização do cluster; para alterar a senha de um cluster existente use `ALTER ROLE` e atualize o arquivo |
-| Segredo do cliente BFF | **Antes de qualquer alteração**, com `DEMO_RUNTIME_DIR` e `PROJETO` definidos (seção 14), execute `conferir_ingresso_cidadao`; se recusar, **interrompa**: nada deve ser alterado (nem `secrets/bff-oidc.env`, nem a credencial do cliente no Keycloak, nem o `web`) até corrigir a causa, em geral o diretório `secrets/ingresso-cidadao` ausente (seção 25.4). Só então escreva o novo valor em `secrets/bff-oidc.env` e execute `sh infra/demo/provisionar-identidade.sh --projeto <projeto> --rotacionar-segredo-bff` (única forma de redefinir o segredo; sem a opção, a divergência interrompe); recrie `web` com `subir_stack -d --force-recreate --no-deps web`, que repete a checagem imediatamente antes da recriação (um `up` direto a ignora) |
+| Segredo do cliente BFF | **Antes de qualquer alteração**, com `DEMO_RUNTIME_DIR` e `PROJETO` definidos (seção 14), execute `conferir_ingresso_cidadao`; se recusar, **interrompa**: nada deve ser alterado (nem `secrets/bff-oidc.env`, nem a credencial do cliente no Keycloak, nem o `web`) até corrigir a causa, em geral o diretório `secrets/ingresso-cidadao` ausente (seção 25.4). Só então escreva o novo valor em `secrets/bff-oidc.env` e execute `sh infra/demo/provisionar-identidade.sh --projeto <projeto> --rotacionar-segredo-bff` (única forma de redefinir o segredo; sem a opção, a divergência interrompe); recrie `web` com `subir_stack -d --force-recreate --no-deps --no-build --pull never web`, que repete a verificação das imagens e a checagem imediatamente antes da recriação (um `up` direto as ignora) |
 | CA e certificado TLS | Repita a seção 8 em um novo diretório (ou substitua os arquivos de `ca` e `tls`) e recrie `proxy`, `web` e `api`; renove também a confiança do navegador descartável |
 | Senhas das contas sintéticas e da operacional | **Não automatizado** (limitação); exige a Admin REST/console com credencial administrativa. Credencial **perdida** da conta operacional: recuperação explícita da seção 12.3 |
 
@@ -1627,6 +2261,8 @@ automatizado (`retornar_a_origem`) e as verificações que o amparavam; as cober
 | `pool overlaps with other one on this address space` | Sub-rede já usada | Escolha outra faixa em `DEMO_IDENTITY_PROXY_SUBNET` e `DEMO_IDENTITY_PROXY_IP` |
 | Porta `8443` ocupada | Outro processo/projeto publicando | Pare-o; a porta é a do emissor registrada no realm |
 | Porta `8081` ocupada | Outro processo/projeto publicando | Pare-o ou defina outra `DEMO_CIDADAO_HTTP_PORT` (>= 1024 e diferente de `DEMO_HTTPS_PORT`; do contrário o proxy sai com código `78`) |
+| `subir_stack` (ou outra função) recusa com `sem aprovação atual das imagens`, `marcador das imagens sem modo válido` ou `imagens efetivas NÃO aprovadas` | Marcador `imagens` ausente, vazio (formato anterior à B1-R2) ou invalidado por uma recusa (inclusive de sessão); ou imagem/plataforma do modelo efetivo diferente da aprovada (por exemplo, `DEMO_*_IMAGE` exportada no shell ou `DOCKER_DEFAULT_PLATFORM` incompatível no shell **ou** no `.env`) | Nada foi iniciado. Remova a variável exportada (`env | grep -E '^(DEMO_|DOCKER_DEFAULT_PLATFORM)'`), corrija o `.env` (inclusive uma linha `DOCKER_DEFAULT_PLATFORM`), execute `verificar_imagens` (modo correto) e repita |
+| `preparar_estado` ou `validar_restaurado` recusam com `compatibilidade … NÃO comprovada`, `sem registro das imagens` ou `exige o modo nova` | Backup sem o registro vinculado (anterior à B1-R3), registro adulterado ou de outro backup, versão do Keycloak indeterminada ou não autorizada, conjunto não aprovado, ou modo incompatível com o histórico Flyway | Nenhum estado foi criado (ou a origem **não** foi parada). Use o modo comprovado (20.2.1); sem registro confiável, faça um **novo** backup da origem com `fazer_backup`; não edite o `.env` nem o registro à mão |
 | `subir_stack` recusa com `diretório da prova ausente…` (ou `up` direto falha com `bind source path does not exist: …/secrets/ingresso-cidadao`) | Estado anterior à DEPLOY-03.3-A, sem o diretório da prova interna | Crie o diretório **antes** do `up` (seção 25.4). `subir_stack` recusa **antes** de recriar qualquer serviço; um `up` direto sem o diretório recria o `proxy`, falha e deixa o ingresso local indisponível até o diretório existir |
 | `ingresso-cidadao: modo remoto desabilitado (…)` nos registros do `proxy` ou do `web` | Condição de habilitação ausente ou inválida (flag, origem ou prova); o motivo, sem valores, é informado | Esperado enquanto o ingresso estiver desabilitado; para habilitar, corrija a causa e recrie os dois serviços (seção 25.5) |
 | Navegador: `ERR_CERT_AUTHORITY_INVALID` | CA não registrada no perfil descartável | Importe `ca/ca.pem` no NSS do `HOME` do navegador (seção 15) |
@@ -2003,20 +2639,447 @@ Limitações comprovadas (**não** afirmam proteção sobre o que não foi exerc
 - `Transfer-Encoding` em `GET`/`HEAD` não é observável pelo Caddy; o corpo, o *framing* e os *trailers* de requisição deles não são
   encaminhados ao *upstream* (25.9). A validação do `POST` *chunked* através do túnel permanece na 03.3-C.
 - *Trailers* e respostas informativas (`103`) enviados pelo *upstream* **são repassados** ao cliente (o *trailer* sintético chegou).
-  Cabe verificar na imagem real que o Next.js não os emite; não há proteção configurada contra eles.
+  Verificado na imagem web real da DEPLOY-03.3-B1 (25.14.6): o Next.js não os emitiu nas respostas exercitadas; ainda não há proteção configurada contra eles.
 - Sem `Accept-Encoding` do cliente, o Caddy pede `gzip` ao *upstream* e entrega o corpo sem compressão ao cliente.
 - A comparação do `Host` é literal; a leitura de grupo dos arquivos de prova não foi validada em daemon nativo (25.4).
 - Nada comprova OIDC, MFA, avaliação profissional, Java, bancos nem o comportamento real do Next.js: o *upstream* é sintético.
 
 ### 25.13. Pendências das próximas etapas (não executadas)
 
-**DEPLOY-03.3-B** (aplicação real, local): consulta atualizada de *advisories*; *build* local autorizado; novas *tags* e IDs
-das imagens e preservação das anteriores; *backup* consistente; conferência das identidades físicas dos bancos; aplicação da
-migration `V4`; **inventário definitivo dos *assets*** (25.6) associado ao ID da imagem web; validação da stack local
-atualizada; login, MFA, consulta, avaliação, autoria e *logout* reais; listener cidadão fechado; criação do diretório
-`secrets/ingresso-cidadao` nos estados existentes (25.4).
+**DEPLOY-03.3-B** (aplicação real, local). *Bloco 1, executado na DEPLOY-03.3-B1 (25.14):* consulta atualizada de *advisories*
+(2.1.1); *build* local; novas *tags* e IDs das imagens e preservação das anteriores; inventário definitivo dos *assets* (25.6)
+associado ao ID da imagem web; validação integrada descartável; localização do ambiente persistente (**não localizado**).
+*Bloco 2, bloqueado e não executado:* (as decisões sobre os *advisories* de 2.1.1 estão consolidadas: manter os componentes listados e atualizar
+PostgreSQL e Keycloak, com adoção prévia dos auxiliares corretivos, seção 2); localização e confirmação do ambiente
+persistente; *backup* consistente; conferência das identidades físicas dos bancos; aplicação da migration `V4` no banco
+persistente; validação da stack local atualizada; login, MFA, consulta, avaliação, autoria e *logout* reais; listener cidadão
+fechado; criação do diretório `secrets/ingresso-cidadao` nos estados existentes (25.4).
 
 **DEPLOY-03.3-C** (túnel): confirmação da conta gratuita e do domínio do ngrok; credencial nova do agente; Basic Auth
 temporário; desativação da inspeção e da captura integral; validação do *framing* e da normalização através do agente
 (incluindo o bloqueio de compatibilidade de POST em *chunked*, 25.9); testes externos autorizados; QR Code sem credenciais;
 encerramento seguro do acesso.
+
+### 25.14. Build definitivo e validação integrada descartável (DEPLOY-03.3-B1)
+
+#### 25.14.1. Estado e escopo
+
+Executada em 2026-12-03 sobre a revisão `4d3b0c55c4ad2e522fad4549ff793366d3d07eeb` (branch `feat/acesso-remoto-demonstracao`, árvore
+limpa, divergência `0 8` em relação a `origin/main`). Cobre somente o Bloco 1: consulta de *advisories* (2.1.1), *build*,
+inventário dos *assets*, Caddyfile final, validação integrada descartável e localização **não invasiva** do ambiente persistente.
+**Não** houve atualização persistente, *backup*, restauração, migration `V4` em banco persistente, alteração de credenciais ou do
+contexto Docker global, publicação de imagens, chamadas a provedores de IA nem túnel. A implantação persistente **não** está
+concluída; a atualização persistente e a exposição pública **não estão autorizadas**.
+
+#### 25.14.2. Imagens construídas
+
+Construção em cópia descartável de `git archive` da revisão, `docker buildx build --builder desktop-linux --platform linux/amd64
+--load --no-cache` (BuildKit 0.31.2, Docker 29.6.2), com `BUILDKIT_CACHE_MOUNT_NS` próprio e `--progress=plain` (somente para
+registrar o log). As *tags* não existiam e as anteriores não foram sobrescritas.
+
+| Imagem | ID completo | Plataforma / usuário / revisão OCI |
+|---|---|---|
+| `pre-hospitalar/api:deploy03.3-b-4d3b0c5` | `sha256:28b20bf7ed8157d019dfbc97e95771ede2aa93de649f780b06c0b85da937ff69` | `linux/amd64`, `10001:10001`, `4d3b0c55…d3d07eeb` |
+| `pre-hospitalar/web:deploy03.3-b-4d3b0c5` | `sha256:ebfbc8912db7e5f691b45755f5aedf323353afaade98f3f2184067b4717e42be` | `linux/amd64`, `node`, `4d3b0c55…d3d07eeb` |
+
+Preservadas (IDs completos conferidos após o *build*): `api:deploy01-r1` `sha256:b93fb359…06892a0`, `api:deploy01`
+`sha256:90f8cbfad0d57a9a464bf3fd00cbaa89b3421fe3497b8addeb398143716c0dda`, `web:deploy01` `sha256:4a277633…2ac98` e as imagens fixadas de
+PostgreSQL, Keycloak e Caddy.
+
+- **API:** Java `25.0.5.1`; `app.jar` `root:root` modo `0444`; migrations `V1` a `V4` empacotadas; 119 jars em `BOOT-INF/lib`,
+  com inventário (nome do arquivo e, para 55 jars, coordenadas Maven) **coincidente** com o consultado antes do *build* (2.1.1; não
+  comprova igualdade binária individual); plugins `compiler` 3.15.0, `resources` 3.5.0, `jar` 3.5.1, `surefire` 3.5.6 e
+  `spring-boot` 4.1.1. A distribuição do Maven 3.10.0 confere com `distributionSha256Sum` (`1f6d9909…bddaff`) e o `mvnw` do
+  repositório difere do `mvnw` oficial 3.3.4 apenas pelo endurecimento versionado no commit `ed7b266` (validação obrigatória dos
+  *checksums* e recusa de distribuição não verificada; diff revisado).
+- **Web:** Node.js `22.23.5` e npm `10.9.9`; `BUILD_ID` igual à revisão; 43 itens em `node_modules` de produção, sem `minimatch`,
+  `cross-spawn`, `typescript`, `eslint` nem `vitest`; binários de plataforma `linux-x64`; `.next/cache` `node:node` `0755`.
+- **Credenciais:** nenhuma no histórico de camadas, na configuração da imagem nem nos *bundles* e `public` examinados; a única
+  ocorrência é o **nome** `BFF_OIDC_CLIENT_SECRET` lido de `process.env` em tempo de execução.
+
+#### 25.14.3. Inventário literal dos *assets* (associado à imagem web `ebfbc891…e42be`)
+
+Coletado em Firefox 161 (perfil limpo, sem extensões, via WebDriver BiDi com `acceptInsecureCerts`) no ingresso HTTPS local do
+laboratório, com a interação real do formulário (descrição, telefone, endereço, confirmação do endereço, declaração de
+localização e envio: `POST` `201` e comprovante), e repetido pelo listener remoto (14 requisições, todas `200`). Não há fontes
+nem `url()` em CSS; nenhum recurso foi carregado depois da interação.
+
+| Tipo | URI literal (incluindo a *query* dos ícones de metadados) |
+|---|---|
+| HTML | `/` |
+| CSS | `/_next/static/chunks/3fy4xog9gv-h9.css`, `/_next/static/chunks/1rt8i_fst_7qb.css` |
+| JavaScript | `/_next/static/chunks/` + `1pcw6gskne7pf.js`, `0li7vzj18bfpo.js`, `3jn_x8ihwq16e.js`, `0iumlkwknlbd6.js`, `turbopack-2u1d16houkiyo.js`, `3qfy96eoyh-ek.js`, `41vyt0bmv2704.js`, `1o3bobm-zp1-g.js` |
+| Imagens | `/ambulancia-banner.webp`, `/apple-icon.png?apple-icon.0ql4dfk7fgm86.png`, `/icon.png?icon.2mc23sftgriuw.png` |
+| Manifesto e ícones (preexistentes) | `/manifest.webmanifest`, `/icons/icon-192.png`, `/icons/icon-512.png`, `/icons/icon-maskable-512.png` |
+
+Fora da lista, por decisão: o *polyfill* `0cz1d0mv5g_q7.js` (`nomodule`, só carregado por navegador sem módulos ES, que também não
+executaria o aplicativo), os dois *chunks* exclusivos de `/profissional` (`0yn6sepya2uf-.js`, `383z-1l0x8jo2.css`) e
+`/ambulancia-entrada-profissional.webp`. O Firefox headless não busca o manifesto: ele e os três ícones foram conferidos por HTTP
+(conteúdo idêntico ao da imagem). **Qualquer novo *build* gera outros nomes:** repita o inventário e atualize o `Caddyfile`.
+
+#### 25.14.4. Caddyfile final
+
+Somente `@get_head_permitido` foi alterado (lista positiva literal; sem `/_next/*` genérico e com todos os controles da 03.3-A
+preservados). `caddy validate` (imagem fixada por digest, `Valid configuration`) e `caddy fmt --diff` sem diferenças.
+
+#### 25.14.5. Validação integrada descartável
+
+Projeto Compose exclusivo `deploy033b1-lab` (volumes e redes próprios; `127.0.0.1:28443` e `127.0.0.1:28081`), o `proxy` real
+(Caddy 2.11.9 por digest, Caddyfile e launcher do repositório, mesmo endurecimento), as imagens **novas** de `web` e `api`,
+PostgreSQL 17.11 descartável e CA, certificados, segredos e prova **sintéticos**; Keycloak parado. A `V4` foi aplicada pela
+inicialização normal da API nova (histórico Flyway `1` a `4`, `success`). Modo remoto habilitado somente no laboratório
+(`https://lab-remoto.example.test`).
+
+**118 verificações aprovadas, 0 falhas** (`evidencias/validacao_integrada.txt`; resultado arquivado, bateria **não** repetida na B1-R1; vale somente para os casos exercitados):
+
+- *Assets*: as 18 URIs da lista respondem `200` (`GET`) e `HEAD` sem corpo, com conteúdo idêntico ao da imagem; 19 URIs fora da lista
+  (polyfill, *chunks* profissionais, *query* diferente ou extra, sem *query*, codificadas, `..`, `//`, barra final, `/_next/image`,
+  `robots.txt`, `favicon.ico`) e `POST`/`PUT`/`DELETE`/`PATCH`/`OPTIONS` recebem `404`.
+- Registro: `201` com comprovante; **uma** ocorrência e **uma** reserva; reenvio com a mesma chave e o mesmo conteúdo devolve o
+  **mesmo** comprovante sem novo registro; conteúdo divergente com a mesma chave, `409` sem novo registro; telefone inválido, `422`
+  `FORMATO_INVALIDO` sem registro; sugestão sintética `(0,0)` devolve o endereço do catálogo e coordenadas fora dele `SEM_COBERTURA`.
+- Ingresso: remoto sem chave `400`; `Origin` divergente, do ingresso local ou ausente `403`; `Host` divergente ou com porta `421`
+  (comparação literal); `Content-Type` incorreto `415`; corpo acima de 65536 bytes `413`; cabeçalhos internos e `Cookie` forjados
+  neutralizados; ingresso local aceita só `Origin` local e recusa `Origin` remota (inclusive com marcador remoto forjado).
+- 17 rotas profissionais, de autenticação, de consulta e de transcrição (`/profissional`, `/api/profissional/**`, `GET` de
+  ocorrências, `/api/v1/transcricoes`) respondem `404` no listener cidadão; no ingresso local, a consulta profissional sem sessão
+  responde `401`.
+- Publicação somente em `127.0.0.1` (`28081`, `28443`); `web`, `api` e PostgreSQL sem portas publicadas; escuta do host em
+  loopback.
+- Backend: latitude em *string* de 1.000 a 160.000 dígitos, direto na API, `400` em 5 a 7 ms (controle: numérica válida, `201`);
+  sem *h2c* nem *upgrade* `h2c` (2.1.1).
+
+Observação **não investigada** (resultado relatado na execução da B1; **não** consta nos scripts nem nos resultados arquivados): um
+`POST` com `Content-Length` de 70000 e somente 10 bytes enviados **não** recebeu `413` em 30 s (o mesmo cabeçalho com o corpo completo
+recebe `413`, caso arquivado). O tempo limite de leitura de corpo do Caddy não está configurado (somente `read_header 10s`). A
+explicação técnica considerada é que o servidor HTTP/1 descarta o corpo antes de emitir a resposta; é uma **hipótese** sem confirmação
+instrumental do ponto exato da espera e **não** deve ser associada ao GO-2026-6859 (2.1.1). A mitigação candidata (`read_body`) e a
+validação estão em 25.14.11; o *framing* através do agente pertence à 03.3-C.
+
+#### 25.14.6. Respostas reais: `103`, *trailers* e cabeçalhos
+
+Analisador de respostas brutas (TCP) aplicado, em 11 requisições (`/`, CSS, JS, `webp`, ícone, manifesto, `HEAD /`, registro
+válido, registro inválido, sugestão e rota inexistente), diretamente ao Next.js real da imagem nova (dentro da rede descartável) e
+pelo listener cidadão: **nenhuma** resposta informativa `1xx` (nem `103`), **nenhum** *trailer*, **nenhum** `Set-Cookie`,
+`X-Powered-By`, `Location`, `Link` ou `Refresh`, nenhum redirecionamento. Controle positivo: um servidor sintético que emite `103`,
+`Set-Cookie`, `X-Powered-By` e *trailer* foi detectado pelo mesmo analisador. A ausência vale somente para essas 22 respostas (11
+requisições por dois caminhos): **não** comprova que o Caddy ou o Next.js bloqueiem respostas `103` e *trailers* em geral; a proteção
+contra `103` e *trailers* do *upstream* continua **não configurada** (25.12).
+
+#### 25.14.7. Logs reais com canários
+
+Canários distintos (chave de idempotência, descrição, telefone, endereço, `Cookie`, `Authorization`, `Proxy-Authorization`,
+`Referer`, *query*, *trailer* declarado, a prova interna com os prefixos `remoto:` e `local:`, a senha do banco e o segredo do
+cliente OIDC) em 18 requisições (sucesso, reenvio, `409`, `422`, `403`, `400`, `415`, `413`, `404`, `421`, páginas e rotas
+profissionais) nos dois ingressos: **0 ocorrências** nos logs de `proxy` (374 linhas), `web` (5), `api` (55) e PostgreSQL (58),
+incluindo a inicialização. Controle positivo: um Caddy descartável sem filtro (`caddy respond --access-log`) registrou a chave, o
+`Referer` e a *query* (`Cookie`, `Authorization` e `Proxy-Authorization` já são redigidos por padrão pelo Caddy). A ausência vale somente para os canários, os
+serviços e as requisições examinados; o controle positivo existe **apenas** para o *log* de acesso do Caddy: não houve controle
+positivo para os *logs* de `web`, `api` e PostgreSQL.
+
+#### 25.14.8. Localização do ambiente persistente: NÃO LOCALIZADO
+
+Investigação somente de leitura e de metadados, sem iniciar serviços e sem ler credenciais, *dumps* ou volumes:
+
+- Contextos Docker: `desktop-linux` (ativo; Docker Desktop) e `default` (daemon nativo `avellbon`, `/var/run/docker.sock`), este
+  consultado explicitamente (`--context default`) sem alterar o contexto global.
+- Nenhum contêiner, rede, volume ou imagem com o projeto `pre-hospitalar-demo` ou com `demo` no nome, nos dois daemons. Volumes do
+  `desktop-linux`: `pre-hospitalar_postgres_data` (projeto antigo `pre-hospitalar`), `sfimoveis_postgres-data` (outro projeto) e,
+  durante o laboratório, o volume descartável (removido). O `default` tem apenas dois contêineres `postgres:17` parados e volumes
+  anônimos, sem rótulo de projeto. As campanhas anteriores (`int01-*`, incluindo `int01-evid01-…`) permanecem intactas.
+- O diretório documentado `~/.local/state/pre-hospitalar/demo` (e o pai `~/.local/state/pre-hospitalar`) **não existe**.
+- As imagens `api:deploy01-r1`, `api:deploy01` e `web:deploy01` existem no `desktop-linux`, mas **não** comprovam a existência da
+  stack nem de seus bancos.
+
+A origem do ambiente persistente permanece **não localizada**: sua existência e sua localização atuais **não foram determinadas**.
+Estes resultados **não** permitem concluir perda, exclusão ou inexistência de dados; as hipóteses (outro computador, outro daemon ou
+contexto, estado removido ou nunca criado neste daemon) continuam abertas. O **Bloco 2 permanece bloqueado** e **nenhuma** stack
+persistente substituta foi criada. Os dois caminhos operacionais estão em 25.14.10.
+
+#### 25.14.9. Evidências preservadas
+
+`~/.local/state/pre-hospitalar-lab-b1/evidencias/` (fora do repositório; 71 arquivos com `MANIFESTO.sha256`): consultas e inventários
+de *advisories*, logs integrais dos dois *builds*, IDs das imagens, navegações (local e remota) com captura de tela do
+comprovante sintético, bateria de 118 verificações, canários e logs sanitizados, respostas brutas, resultado do teste do backend,
+scripts usados e estado final do banco descartável. Todos os dados eram sintéticos; segredos, CA, certificados e a cópia
+descartável da fonte foram removidos e os recursos Docker do laboratório foram encerrados (0 resíduos). Os 71 hashes SHA-256 cobrem
+**exclusivamente** os arquivos arquivados no manifesto (não cobrem imagens, volumes, JARs, o repositório nem o laboratório já
+removido); foram conferidos novamente na DEPLOY-03.3-B1-R1 (71 de 71 íntegros), cujas evidências ficam em
+`~/.local/state/pre-hospitalar-lab-b1-r1/evidencias/` (manifesto próprio, sem modificar as da B1).
+
+#### 25.14.10. Limitações e procedimento para a atualização posterior (corrigido na B1-R1)
+
+Limitações: Keycloak parado (login, MFA, consulta autenticada, avaliação, autoria e *logout* **não** foram exercitados); navegador
+único (Firefox 161); fluxos de GPS e microfone no navegador não exercitados (a sugestão foi validada por HTTP); Docker Desktop
+somente (leitura de grupo dos segredos em daemon nativo não validada); *advisories* e cobertura em 2.1.1; `POST` *chunked*
+através do túnel e *framing* pertencem à 03.3-C.
+
+O procedimento abaixo é **previsto e NÃO foi executado**. Só pode começar com autorização explícita e cumprimento das condições de
+25.14.11 (as decisões sobre os *advisories* estão consolidadas em 2.1.1). Os serviços são os nomes do Compose (`api`, `web`, `proxy`,
+`app-postgres`, `identity-postgres`, `keycloak`). Há dois caminhos, conforme o ambiente persistente (25.14.8); a escolha **não** é feita por
+este guia.
+
+**Caminho A: origem anterior localizada** (os passos abaixo valem somente para ele):
+
+1. Definir `DEMO_RUNTIME_DIR` e `PROJETO`, colar os blocos `funcoes` e executar `verificar_imagens` (sem argumento) com a dupla anterior
+   **ainda instalada**; isso registra o modo `anterior` e confere o modelo **efetivo** do Compose (sem variáveis `DEMO_*_IMAGE` ou
+   `DOCKER_DEFAULT_PLATFORM` exportadas no shell além do necessário, e sem `DOCKER_DEFAULT_PLATFORM` incompatível no `.env`).
+2. Identificar os clusters e os volumes: `conferir_destino_pg app-postgres` e `conferir_destino_pg identity-postgres` (contêiner
+   único, montagens e volumes `<projeto>_app_data` e `<projeto>_identity_data`, rede interna, guarda `proteger-postgres.sh
+   --verificar` e `system_identifier` coincidente entre `pg_controldata`, `pg_control_system()` e `referencias/<serviço>/system-identifier`).
+3. *Backup* lógico **pareado** com `fazer_backup` (seção 19), ainda com a dupla anterior, e validação do `origem.json` (histórico
+   Flyway anterior à `V4`, identidades físicas, bloco `oidc`) com `validar_backup`. `fazer_backup` grava o registro vinculado das imagens em
+   uso, da versão do Keycloak e do histórico Flyway (seção 19); confirme que esse backup é o **retorno** possível com
+   `conferir_compatibilidade_backup "$B" anterior` (somente leitura). Sem backup validado **e** compatibilidade comprovada, nenhum passo seguinte.
+4. Com a autorização, trocar `DEMO_API_IMAGE`, `DEMO_WEB_IMAGE` e `BUILD_REVISION` do `.env` para as referências da dupla nova e a revisão
+   `4d3b0c55c4ad2e522fad4549ff793366d3d07eeb`, e executar `verificar_imagens nova` (registra o modo `nova` **somente** se o modelo
+   efetivo também corresponder). Os auxiliares **não** mudam neste passo: PostgreSQL e Keycloak seguem as referências da B1 aceitas pelo
+   verificador. A atualização dos auxiliares para 17.12 e 26.8.2-3 é uma etapa **separada**, que exige a adoção descrita na seção 2 (revisão
+   do verificador **antes** de qualquer uso das novas imagens) e a conclusão de 25.14.11.
+5. Criar `secrets/ingresso-cidadao` (25.4) e executar a recriação **focal** com o guarda integrado:
+   `atualizar_aplicacao "$B"`, que valida o backup pareado, a identidade física dos dois clusters contra o `origem.json`, a **saúde** de
+   `app-postgres`, `identity-postgres` e `keycloak`, o modo `nova` e então executa `subir_stack -d --force-recreate --no-deps --wait --no-build
+   --pull never api web proxy` (equivalente a `docker compose up -d --force-recreate --no-deps api web proxy` com os parâmetros do projeto,
+   que **sozinho não** é o procedimento: ele não verifica imagens, plataforma, backup nem dependências). `--force-recreate` **garante** a
+   recriação dos três contêineres (inclusive o `proxy`, cujo `Caddyfile` é *bind mount* e **não** altera o *hash* de configuração do
+   serviço), e `--no-deps` impede a recriação automática das dependências **nesta** operação focal; `--no-deps` **não** substitui as
+   verificações de saúde. A `api` **precisa** ser recriada: é a imagem da API que aplica a migration `V4` na primeira inicialização. Os
+   bancos e o `keycloak` não são recriados por este passo. O listener cidadão permanece **fechado** (ingresso remoto desabilitado).
+6. **Critérios de aceite** (a verificar depois da futura atualização autorizada; **não** executados): (a) `api`, `web` e `proxy` com IDs de
+   contêiner **novos** e saudáveis; (b) imagens **efetivamente associadas** aos contêineres recriados (`imagens_em_uso`, que já recusa manifesto
+   ausente, de outra plataforma ou diferente do manifesto `linux/amd64` da imagem associada, ou `docker inspect -f '{{.Image}} {{.Config.Image}}
+   {{json .ImageManifestDescriptor}}'` por contêiner): `api` e `web` com as referências e os IDs da dupla nova e manifesto `linux/amd64` igual ao
+   manifesto `linux/amd64` local dessas imagens; o **`proxy`** com a referência por digest aprovada do Caddy (`caddy:2.11.9-alpine@sha256:003a9780…6836f0`),
+   o ID (digest do índice) `sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` **e** o manifesto efetivamente selecionado
+   (`ImageManifestDescriptor`) `sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424` com plataforma `linux/amd64` (a
+   coincidência da referência e do índice **não** basta: o mesmo índice pode resolver outro manifesto; a recriação do `proxy` não pode trocar a
+   imagem do Caddy); os auxiliares mantêm as referências, os IDs e os manifestos `linux/amd64` aprovados da seção 2;
+   (c) proxy executando a configuração aprovada: `sha256sum infra/demo/Caddyfile` igual a `d84105315012db5c9abd724dcb7f13b73c5dff6582d33ae5681b91b7177193cb`,
+   o mesmo SHA-256 do arquivo visto dentro do contêiner (`demo exec -T proxy sha256sum /etc/caddy/Caddyfile`) e o contêiner iniciado **depois** da
+   recriação (o Caddy lê o arquivo ao iniciar); (d) histórico Flyway `1` a `4` com `success` (consulta administrativa somente leitura),
+   mostrando a `V4` aplicada pela API definitiva; (e) **IDs dos contêineres auxiliares** (`app-postgres`, `identity-postgres`, `keycloak`)
+   **iguais** aos de antes (comparar as listas de `docker ps -aq --no-trunc` por serviço antes e depois): a preservação vale **para a
+   etapa focal**, não para as etapas que expressamente autorizarem a atualização dos auxiliares; (f) volumes (`<projeto>_app_data` e
+   `<projeto>_identity_data`) e `system_identifier` dos clusters **preservados**; (g) portas somente em `127.0.0.1` e listener cidadão
+   fechado (`503`); (h) exposição pública **não** autorizada.
+7. Preservar o provisionamento de identidade e a recuperação já documentados (seções 12, 12.2 e 20): esta atualização não os
+   reexecuta. O retorno à dupla anterior após a `V4` exige o *backup* pré-`V4` e a restauração controlada (seções 20.2.1 e 20.4), pois o
+   Flyway da imagem anterior desconhece a `V4`; esse comportamento **não** foi testado.
+
+**Caminho B: origem anterior indisponível:** provisionamento definitivo **novo** (seções "Preparação inicial" a 13) somente mediante
+autorização explícita e específica, **não** escolhido unilateralmente por este guia, e **sem** declarar os dados perdidos ou inexistentes. As
+referências de imagem do `.env` serão as da decisão autorizada, conferidas por `verificar_imagens` no modo correspondente; se a decisão
+incluir os auxiliares corretivos, a adoção da seção 2 precede o provisionamento.
+
+#### 25.14.11. Condições pendentes antes da implantação definitiva e da exposição remota (não executadas)
+
+- **PostgreSQL (decisão: ATUALIZAR PARA 17.12):** a atualização de **ambos** os serviços (`app-postgres` e `identity-postgres`) é condição da
+  implantação definitiva; a referência selecionada está na seção 2 (não baixada) e a major 17 é preservada, assim como o `PGDATA`
+  compatível. Antes: confirmar a identidade dos clusters (passo 2 de 25.14.10) e fazer *backup* lógico pareado verificado antes da alteração
+  persistente; usar ferramentas corrigidas (17.12) nas operações de restauração; inspecionar índices, extensões e condições efetivamente
+  aplicáveis às notas da versão (não consultadas) e avaliar as recomendações de `REINDEX` pertinentes. Pré-condição: adoção dos
+  auxiliares corretivos (seção 2). Nada disso foi executado (sem *pull*, *backup*, restauração ou atualização).
+- **Keycloak (decisão: ATUALIZAR PARA 26.8.2-3):** a decisão **não** depende mais da investigação anteriormente pendente. Para a
+  futura implantação autorizada, registrar: a versão efetiva do Java; a inspeção dos recursos de CPU disponibilizados pelo daemon e das
+  *flags* efetivas da JVM (AVX-512 VBMI e intrínseco Base64 permaneceram indeterminados na B1-V2); a preservação dos clientes, contas, tema e
+  credenciais; a preservação do *realm* existente **sem reimportação indevida**; e a validação de login, TOTP, MFA, consulta, avaliação,
+  autoria e *logout*. Se for preciso reverter uma atualização que altere o schema de identidade, usar a imagem anterior com o *backup*
+  compatível anterior à atualização (20.2.1); **não** presumir compatibilidade de *downgrade* do banco. Pré-condição: adoção dos
+  auxiliares corretivos (seção 2). O Keycloak **não** foi atualizado.
+- **Caddy (decisão: MANTER 2.11.9 e a base Alpine):** preservar o digest aprovado (`caddy:2.11.9-alpine@sha256:003a9780…6836f0`), o listener
+  cidadão HTTP/1, `admin off`, o *log* de acesso, a lista literal de *assets*, os filtros de cabeçalhos e as publicações em *loopback*.
+  Condições **anteriores à exposição remota**: `read_body` configurado **exclusivamente** no listener cidadão (prazo inicial candidato de
+  15 s); validação de uma requisição legítima; encerramento da conexão no caso de corpo incompleto; ausência de encaminhamento indevido ao
+  BFF; compatibilidade do agente de acesso remoto com `Content-Length` e *chunked*; preservação da lista literal, dos filtros e dos
+  controles anteriores. O `Caddyfile` **não** foi alterado na B1-R1 nem na B1-R2.
+- **Ambiente persistente:** localização/confirmação (Caminho A) ou autorização de provisionamento novo (Caminho B), conforme 25.14.10.
+- **Dependências e bases:** decisões **consolidadas** em 2.1.1 (MANTER Tomcat 11.0.24, Jackson, Guava, `cross-spawn` e `minimatch` do
+  *lockfile*, `cross-spawn` vendorizado, bases Temurin, Node.js e Alpine do Caddy; sem reconstruir imagens por esses advisories). Só
+  voltam a ser avaliadas diante de alteração material da configuração auditada (por exemplo, IA habilitada, autenticadores do Tomcat) ou
+  evidência nova; a reconciliação dos componentes vendorizados do Next.js (131 registros, 5 versões explícitas, 39 pares não
+  reconciliados) permanece como limitação.
+- **Validações não executadas:** login profissional, MFA, consulta e avaliação, autoria, *logout* e a compatibilidade do agente de
+  acesso remoto quanto a `Content-Length` e *chunked*.
+
+#### 25.14.12. Alcance das evidências e correções da B1-R1
+
+Correções da auditoria B1-V (DEPLOY-03.3-B1-R1; as da B1-V2 estão em 25.14.13): `verificar_imagens` passou a exigir referências literais nos dois modos e a confirmar as
+imagens oficiais por digest (2.2); a cobertura dos componentes vendorizados foi corrigida (2.1.1); as severidades do Tomcat distinguem
+agregadores e Apache; o procedimento de atualização contempla a recriação da `api`. Classificação das conclusões:
+
+| Conclusão | Classe | Alcance |
+|---|---|---|
+| Inventário dos 119 jars coincidente | Corroborada (inventários arquivados) | Nomes e coordenadas; **não** igualdade binária individual |
+| Manifesto SHA-256 de 71 arquivos | Corroborada (conferido 71 de 71 na B1-R1) | Somente os arquivos arquivados |
+| 118 verificações e 17 rotas recusadas | Resultado arquivado | Casos exercitados no laboratório descartável; não repetidos na B1-R1 |
+| Segurança das respostas, `103` e *trailers* | Resultado arquivado | 22 respostas examinadas; **não** prova bloqueio universal |
+| Sanitização dos logs | Resultado arquivado | Canários e serviços examinados; controle positivo só no Caddy |
+| `POST` com corpo incompleto sem `413` em 30 s | Relatado, sem artefato arquivado | Explicação (descarte do corpo HTTP/1) é **hipótese**; não associar ao GO-2026-6859 |
+| Componentes vendorizados do Next.js | Parcial | 5 versões diretamente comprovadas; `cross-spawn` 7.0.3 **inferida**; 126 sem versão determinada; os 39 pares relatados **não** reconciliados |
+| Aplicabilidade dos *advisories* | Dependente da configuração auditada | Não prova ausência de vulnerabilidades; Jackson e Guava valem com a IA desabilitada |
+| Ambiente persistente | Não localizado | Existência e localização atuais **não determinadas**; nada se conclui sobre perda de dados |
+| Matriz de 63 casos da `verificar_imagens` (R1) | Resultado arquivado e reexecutado na R2 | 41 sem simulação (12 consultam o Docker; 29 terminam em guardas locais) e 22 simulados; 3 aceitações e 60 recusas; quatro casos corrigidos durante a R1 não têm a versão inicial arquivada |
+
+#### 25.14.13. Correção da barreira operacional (DEPLOY-03.3-B1-R2)
+
+Correções dos achados da auditoria B1-V2 (somente documentação, `README.md` e `.env.example`; Caddyfile, arquivos Compose, imagens, serviços e
+ambientes persistentes **não** foram alterados):
+
+| Achado B1-V2 | Correção | Onde |
+|---|---|---|
+| 1. Divergência entre verificação e execução (`param` lê o `.env`; o Compose dá precedência às variáveis exportadas); `subir_stack` sem conferência das imagens; marcador antigo após recusa | `conferir_modelo_imagens` confere o modelo **efetivo** (imagens dos seis serviços e plataforma); `reverificar_imagens` refaz a verificação completa antes de cada operação que inicia ou recria serviços; o marcador `imagens` guarda o modo e é **invalidado** no início de cada verificação | 2.2, blocos `funcoes` |
+| 2. Recriação incompleta (`proxy` reutilizado; `Caddyfile` por *bind mount*; reconciliação de dependências) | `atualizar_aplicacao`: `subir_stack -d --force-recreate --no-deps --wait --no-build --pull never api web proxy`, com backup pareado, identidade dos clusters, dependências **saudáveis** e modo `nova` como pré-condições; critérios de aceite registrados | 18, 25.14.10 |
+| 3. Inconsistência documental (decisões reabertas; pré-requisitos do containerd; conjuntos de imagens; recuperação) | Decisões consolidadas; pré-requisitos (containerd, `Descriptor`, API 1.49, `linux/amd64`); quatro conjuntos de imagens e adoção dos auxiliares corretivos em cinco passos; recuperação por estado do backup (20.2.1); descrição correta dos 63 casos da R1 | Pré-requisitos, 2, 2.1.1, 2.2, 20.2.1, 25.14.10 a 25.14.12 |
+
+**Validação focal** (funções **extraídas deste documento**, sem implementação paralela; configuração e segredos **sintéticos**; nenhum ambiente
+persistente acessado; `docker compose up`, `run` e demais operações de ciclo de vida **nunca** executados: um invólucro apenas os registra). As
+classes são distintas: **resolução real do modelo** (`docker compose config` real sobre configuração sintética, que comprovou a precedência da
+variável exportada sobre o `.env` e a ausência de `platform` no modelo); **consultas reais** de leitura ao Docker (`image inspect`, `version`);
+**simulações de metadados** e de falhas do `config`; **simulação da subida**; **guardas locais**; e, na atualização focal, as dependências
+`validar_backup` e `conferir_destino_pg` **simuladas** (já validadas em etapas anteriores).
+
+- Parte A: os **63 casos da R1 preservados**, com a mesma expectativa e a mesma verificação do código de saída e do marcador, adaptados somente
+  para o `.env` sintético **completo** (o modelo efetivo exige todos os parâmetros): **63 de 63 conforme**.
+- Parte B: **62 casos acrescentados** (B01 a B48 e U01 a U14): aceitações dos modos `anterior` e `nova`; API, web, PostgreSQL, Keycloak e Caddy
+  sobrescritos por variável exportada (inclusive os candidatos 17.12 e 26.8.2-3 e misturas das duplas); plataforma declarada, exportada e do
+  daemon incompatíveis ou indeterminadas; modelo indisponível, inválido, sem serviço obrigatório, com serviço extra, de outro projeto e sem
+  imagem; primeira verificação recusada; rechecagem recusada com marcador preexistente (marcador **removido**); alteração de referência depois
+  da aprovação; subida após verificação recusada; subida sem aprovação (ausente, vazia e inválida); subida autorizada e guarda do ingresso
+  cidadão; e a atualização focal (argumentos exatos, aprovação `anterior` ou ausente, dependências não saudáveis, ausentes ou inconsultáveis,
+  backup de outro projeto, identidades físicas divergentes, backup não validado, variável exportada depois da aprovação): **62 de 62 conforme**,
+  cada caso com resultado esperado e observado, código de saída, motivo da recusa (a mensagem esperada foi conferida, para que uma falha
+  incidental anterior não conte como sucesso), estado do marcador e alcance (ou não) do caminho de subida.
+- Detectabilidade dos defeitos: contra as funções do estado auditado na B1-V2 (HEAD mais as correções da R1, reconstituídas a partir da evidência
+  arquivada da R1 e do HEAD), os quatro cenários reproduzem os defeitos: variável exportada **aceita** pela `verificar_imagens`; subida **com
+  outra imagem** depois da aprovação; marcador antigo **permanente** após recusa; subida **sem** nenhuma verificação das imagens. Com as funções
+  corrigidas, os quatro são barrados. Mutantes das funções corrigidas (sem a conferência do modelo, sem a invalidação do marcador, `subir_stack` sem
+  reverificação, marcador sem modo aceito e sem a checagem de plataforma) são detectados pelo conjunto: 29, 12, 11, 2 e 5 casos reprovados,
+  respectivamente (a parte A permanece conforme).
+- Consistência documental estática (79 verificações): comando focal com `--force-recreate --no-deps`, serviços `api web proxy`, dependências
+  saudáveis antes da recriação, backup pareado, seleção de imagens por estado do backup, adoção dos auxiliares, pré-requisitos do
+  containerd e API 1.49, decisões e bloqueios; e todo caminho documentado que inicia ou recria serviços passa pela barreira.
+- Sintaxe: os 27 blocos `bash` do manual passam em `bash -n`, exceto os mesmos 3 modelos com marcadores `<…>` do HEAD.
+
+**Limitações e pendências.** (a) Os procedimentos de atualização, provisionamento e recuperação foram **apenas inspecionados e testados por
+simulação**: **nenhuma** recriação, atualização ou recuperação foi validada operacionalmente. (b) O `provisionar-identidade.sh` (fora do escopo
+desta etapa) executa `stop`, `run` e `up` do Keycloak por conta própria no modo de recuperação: a barreira é refeita **imediatamente antes** da sua
+chamada, mas as operações internas dele não passam pelo marcador. (c) Há uma janela curta entre a verificação e o `up` (o Compose resolve o
+modelo de novo); a garantia vale para o ambiente operado somente por estes procedimentos. (d) O verificador **recusa** os auxiliares corretivos
+até a adoção (seção 2): a atualização dos auxiliares e as recuperações que dependem do Keycloak 26.8.2-3 permanecem **bloqueadas**. (e) O
+`origem.json` não registra as imagens nem a versão do Keycloak do backup (20.2.1; tratado na B1-R3 por registro complementar, 25.14.14). (f) Um contêiner `Created` (`caddy:2.11.9-alpine`, criado antes
+desta etapa) existe no daemon e não foi tocado. A implantação definitiva e a exposição pública permanecem **bloqueadas**/**não autorizadas**.
+Evidências: `~/.local/state/pre-hospitalar-lab-b1-r2/evidencias/` (fora do repositório, com `MANIFESTO.sha256`); as da B1 (71 arquivos) e da R1
+(18 arquivos) foram reconferidas (71 de 71 e 18 de 18) sem modificação.
+
+#### 25.14.14. Correção dos fluxos operacionais e de recuperação (DEPLOY-03.3-B1-R3)
+
+Correções dos três impedimentos da auditoria B1-V3 (somente documentação, `README.md`, `.env.example` e o **comentário** de orientação do
+cabeçalho de `infra/compose.demo.yaml`; o modelo efetivo do Compose, o `Caddyfile`, o `provisionar-identidade.sh`, imagens, serviços e ambientes
+persistentes **não** foram alterados):
+
+| Impedimento B1-V3 | Correção | Onde |
+|---|---|---|
+| 1. Plataforma efetiva: `DOCKER_DEFAULT_PLATFORM` lida só do shell; um valor do `--env-file` escapava | `conferir_modelo_imagens` lê o valor do ambiente **resolvido pelo próprio Compose** (`demo config --environment`, mesmo comando da operação), extrai só essa chave, recusa falha ou resposta vazia da consulta e informa a origem do valor | 2.2, blocos `funcoes`, `.env.example` |
+| 2. Marcador e entradas: sessão recusada preservava a aprovação; a 12.3 chamava o provisionador diretamente; `demo start`/`restart` e `up` direto no guia e no Compose | `invalidar_aprovacao_imagens` antes da sessão (também em `reverificar_imagens`), só com estado identificável com segurança; `recuperar_autoridade_admin` aceita `--redefinir-senha-operador`/`--autorizar-temporario` (UUID) e é a única entrada do modo de recuperação; `start`/`restart` substituídos por `subir_stack`; `imagens_em_uso` confere a imagem dos contêineres existentes | Introdução, 2.2, 12.2 a 12.4, 18, cabeçalho do Compose |
+| 3. Recuperação e troca: dupla não configurada no destino; Flyway não vinculado ao modo; versão do Keycloak não comprovada; origem parada antes de detectar incompatibilidades | Registro vinculado ao backup (`imagens.json` + `IMAGENS.SHA256SUMS`, gravado por `fazer_backup`); `conferir_compatibilidade_backup`; `preparar_estado <modo> <backup>` comprova antes de criar o estado e grava a dupla; `validar_restaurado` exige imagens, compatibilidade e versão do Keycloak restaurada **antes** da parada; aceite da atualização focal inclui a imagem do `proxy` | 19, 20.2, 20.2.1, 20.4, 22, 25.14.10 |
+
+**Validação** (funções e blocos **extraídos deste documento**, sem implementação paralela; configuração e segredos **sintéticos**; nenhum
+ambiente persistente, marcador real, credencial ou *dump* acessado; `up`, `stop`, `start`, `restart`, `run`, `exec`, `docker run`, `pg_restore`
+e o provisionador **nunca** executados: um invólucro os registra em ordem num registro sequencial por caso). Os fluxos de recuperação executam
+**literalmente** os blocos `restaurar` 1 a 3 (e os blocos `backup`, `recuperar-admin` e o da 12.3); as funções que exigiriam bancos reais e que
+**não** foram alteradas (conferidas byte a byte contra o baseline: `conferir_destino_pg`, `validar_destino_restauracao` — cujas guardas locais de
+etapa foram preservadas no stub —, `consumidores_inativos`, `barreira_jdbc`, `barreira_identidade`, `conferir_oidc_restaurado`,
+`identificar_origem`, `sql_admin`) são substituídas por stubs que também se registram.
+
+- **Reprodução antes da correção:** o mesmo conjunto de 61 casos, contra o documento anterior à R3 (preservado fora do repositório), reprovou
+  **40**: plataforma incompatível só no `--env-file` **aceita** (inclusive com `platform` declarada num único serviço) e falha da consulta
+  ignorada; aprovação antiga **preservada** após sessão recusada (projeto inválido, `.env` ausente ou de outro estado, também na rechecagem) e
+  removida através de link simbólico; provisionador **alcançado** pela 12.3 sem nenhuma aprovação; recuperação de backup pós-`V4` com a dupla
+  anterior **levada até a subida**; versão do Keycloak indeterminada, divergente ou candidata **não detectada**; backup sem registro aceito;
+  origem **parada** antes de uma divergência de imagem detectável (e, com a plataforma no `.env` do destino, parada **e** destino iniciado);
+  fluxo `nova` impossível (dupla não configurada); nenhum registro no backup.
+- **Depois da correção:** **61 de 61 conformes** — plataforma (13: arquivo, shell sobre arquivo nos dois sentidos, ausência, vazio, declarada no
+  serviço, daemon, falha e resposta vazia da consulta, nenhum valor do ambiente integral nas saídas), marcadores e entradas (20: sessão recusada,
+  `.env` ausente e inconsistente, estado não identificável — relativo, vazio, link —, falha da invalidação, aprovação integral, recuperação e
+  redefinição recusadas pela rechecagem, repasse exato após aprovação, opções e IDs inválidos, falha do provisionador propagada), recuperação e
+  troca (22, fluxos completos) e registro do backup (6, inclusive o fluxo `fazer_backup` → recuperação → troca → provisionador). Cada caso
+  negativo confere o **motivo** da recusa, para que uma falha incidental anterior não conte como sucesso, e o registro sequencial comprova
+  quais operações seriam alcançadas: nos casos inválidos, **nenhum** `run`/`up` de clusters, `pg_restore`, `stop` da origem, subida ou
+  provisionador além do ponto do guarda.
+- **Regressão:** os **125 casos da R2** (63 da R1 e 62 da R2) reexecutados contra as funções da R3: **125 de 125 conformes**, com uma única
+  adaptação do invólucro (a consulta `config --environment`, que não é JSON, é encaminhada sem os mutadores do modelo); sem a adaptação, os 7
+  casos que mutam o modelo (B03, B13, B14, B23 a B26) falham por esse motivo, e não pela função.
+- **Consistência e sintaxe:** 62 verificações estáticas (funções preservadas idênticas ao baseline, inclusive `atualizar_aplicacao`, a troca e
+  `subir_stack`; ordem das verificações; ausência de `up`/`run`/`start`/`restart` e de `--recuperar-autoridade` diretos nos blocos; aceite do `proxy`;
+  decisões e bloqueios preservados); `docker compose config` do arquivo anterior e do atual **idênticos** (o diff do Compose é só de comentário).
+
+**Limitações e pendências.** (a) Tudo foi exercitado por **simulação**: nenhuma recuperação, troca, backup ou atualização foi validado
+operacionalmente. (b) A versão gravada em `migration_model` pelo Keycloak 26.8.1 (esperada `26.8.1`) **não** foi observada num banco real; a
+tabela e as colunas foram conferidas no *changelog* da imagem aprovada. (c) O efeito de `DOCKER_DEFAULT_PLATFORM` **vazia** sobre um `up` real
+não foi observado (tratada como não definida; o daemon precisa ser `linux/amd64`). (d) `imagens_em_uso` e o registro usavam somente o ID da
+imagem do contêiner, que no armazenamento containerd auditado é o digest do índice (2) (complementado pelo manifesto efetivamente selecionado na
+B1-R4, 25.14.15). (e) Backups sem registro (anteriores à R3) **não** são recuperáveis por este procedimento sem comprovação de compatibilidade
+(tratamento detalhado na B1-R4, 20.2.1). (f) A adoção futura dos auxiliares
+corretivos exigirá estender `definir_conjunto` e o critério da 20.2.1. (g) Permanecem as limitações classificadas como aceitáveis: operações
+internas do provisionador após a chamada guardada, janela residual entre verificação e execução, baseline reconstruído da R2, *placeholders*
+preexistentes nos modelos e o contêiner `Created` preexistente. A implantação definitiva e a exposição pública permanecem
+**bloqueadas**/**não autorizadas**. Evidências: `~/.local/state/pre-hospitalar-lab-b1-r3/evidencias/` (fora do repositório, com
+`MANIFESTO.sha256`); as da B1, R1 e R2 foram reconferidas sem modificação.
+
+#### 25.14.15. Integridade dos procedimentos de implantação e recuperação (DEPLOY-03.3-B1-R4)
+
+Correções dos cinco impedimentos da auditoria B1-V4 (somente este documento e o `README.md`; `Caddyfile`, `.env.example`, `infra/compose.demo.yaml`,
+`provisionar-identidade.sh`, imagens, serviços, bancos, marcadores reais e ambientes persistentes **não** foram alterados):
+
+| Impedimento B1-V4 | Correção | Onde |
+|---|---|---|
+| 1. Leitura textual de `config --environment`: parte de um valor multilinha de outra variável podia ser tomada por `DOCKER_DEFAULT_PLATFORM` e substituir o *fallback* do daemon | `conferir_modelo_imagens` obtém o valor pela interpolação nativa do Compose (`${DOCKER_DEFAULT_PLATFORM:-}` numa chave de extensão de um arquivo sintético lido por stdin, mesmos contexto, `--env-file`, projeto e arquivo da `demo`), como string JSON; recusa falha, resposta malformada, chave preexistente ou modelo divergente do operacional; o ambiente integral não é mais consultado | 2.2, blocos `funcoes` |
+| 2. A invalidação antecipada seguia links simbólicos em `DEMO_RUNTIME_DIR` ou em ancestrais e podia remover o marcador de outro estado | `invalidar_aprovacao_imagens` exige que `DEMO_RUNTIME_DIR` e `trabalho/etapas` sejam iguais aos seus caminhos físicos (`pwd -P`), além da recusa de links internos; falha de remoção interrompe e `reverificar_imagens` não a declara como invalidação | 2.2, blocos `funcoes` |
+| 3. O registro identificava o índice OCI, não o manifesto efetivamente associado ao contêiner | `imagens_em_uso` lê `ImageManifestDescriptor`, confere labels de projeto e serviço, plataforma `linux/amd64` e igualdade com o manifesto `linux/amd64` local da imagem associada; registro `registro-imagens-v2` com manifesto e plataforma; auxiliares exigem o manifesto aprovado; aceite do `proxy` na atualização focal exige `sha256:fc9cbc10…6424` | 19, 20.2.1, 25.14.10 |
+| 4. O backup podia prosseguir com consumidores avulsos ativos após o `stop` | `fazer_backup` executa `consumidores_inativos "$PROJETO" api keycloak` (guarda existente, sem filtro de `oneoff`) depois do `stop` e antes do primeiro `pg_dump`; recusa sem dump, sem publicação e sem religação automática, informando os serviços suspensos | 19 |
+| 5. A recuperação podia validar um backup diferente do restaurado; incompatibilidades alcançavam o `pg_restore` | `preparar_estado` grava `trabalho/backup-autorizado`; `restaurar_par` exige o modo aprovado, a compatibilidade e o vínculo **antes** do primeiro `pg_restore`, registra a linha `vinculo` (hashes dos dois manifestos do par, modo e destino) e só grava `completo <hash>` depois de reconferir a identidade; `validar_restaurado` exige o mesmo vínculo **antes** da parada da origem; orientação para backups anteriores à R3 | 20.1, 20.2, 20.2.1, 20.3, 20.4 |
+
+**Validação** (funções e blocos **extraídos deste documento**, pelo mesmo extrator da R3; configuração e segredos **sintéticos**; nenhum ambiente
+persistente, marcador real, credencial ou *dump* acessado; `up`, `stop`, `start`, `restart`, `run`, `exec`, `docker run`, `pg_dump`, `pg_restore` e o
+provisionador **nunca** executados: um invólucro os registra em ordem). Classes: **consultas reais de leitura** (`docker compose config`, inclusive a
+consulta estruturada por stdin, sobre configuração sintética; `docker image inspect`, inclusive `--platform linux/amd64` dos manifestos locais;
+`docker version`; `docker volume ls`); **respostas simuladas** (todo `docker ps`/`docker inspect` de contêiner — nenhum contêiner foi criado ou
+consultado para obter metadados —, daemon `linux/arm64`, falhas e respostas malformadas); **operações interceptadas**; **guardas locais**; e
+**validações estáticas**. O formato do `ImageManifestDescriptor` simulado reproduz o observado (somente leitura) num contêiner real preexistente do
+daemon (Keycloak 26.8.1: índice `3f3c5f8e…7332`, manifesto `de6ed510…30f7`, `linux/amd64`).
+
+- **Reprodução antes da correção:** o conjunto focal de 56 casos contra o documento anterior à R4 (preservado fora do repositório) reprovou os
+  **26 casos que reproduzem os achados** — falsa definição multilinha aceita como plataforma (inclusive `linux/amd64` falsa com daemon `linux/arm64`
+  **aprovada**); marcador de **outro** estado removido por link no diretório, em ancestral e por `..` após link; falha de remoção anunciada como
+  invalidação; manifesto divergente, ausente ou de outra plataforma e registro sem manifestos **aceitos**; dumps gerados com escritor permanente ou
+  avulso ativo, estado indeterminado ou consulta com falha; `pg_restore` alcançado com backup pós-`V4` em modo anterior e com backup trocado depois
+  de `preparar_estado`; troca da origem alcançada com outro backup de metadados iguais, conteúdo substituído, registro alterado, sem vínculo ou de
+  outra restauração — e 14 casos de cobertura cujo mecanismo não existia; os outros 16 passaram nos dois documentos.
+- **Depois da correção:** **56 de 56 conformes** — plataforma (18: arquivo, precedência da exportada nos dois sentidos, ausência, vazio, declarada
+  no serviço, falsa definição multilinha em três combinações, cinco respostas malformadas ou ambíguas, falha da consulta, canários e uma
+  demonstração real de que o valor estruturado coincide com o ambiente resolvido e de que o modelo operacional não muda), marcadores (9: estado
+  legítimo, link no diretório, em ancestral e interno, `..` após link, caminho não normalizado, falha de remoção sem alcançar o `up`, sessão
+  inválida e aprovação integral; nos redirecionamentos, o marcador do outro estado foi conferido **por hash**), manifestos (11), inatividade (6:
+  todos inativos, permanente ativo, avulso ativo, estado transitório, inspeção e consulta com falha — sem `pg_dump`, sem `BACKUP CONCLUÍDO`, sem
+  `B` e sem religação) e vínculo da restauração (12, inclusive falha simulada de um dos `pg_restore` e os fluxos completos com os blocos
+  `restaurar` 1 a 3 e a partir de `fazer_backup`). Cada caso negativo confere o motivo da recusa e o registro sequencial das operações alcançadas.
+- **Regressão:** os **125 casos da R2** (harness da R3) **sem nenhuma adaptação**: 125 de 125 (a reordenação que confere o modelo antes da
+  consulta da plataforma preservou o motivo de B22); os **61 casos da R3**: 61 de 61 com quatro adaptações do harness, arquivadas em diff
+  (`SIM_AMB` aplicado à consulta estruturada, mensagens de C09/C09b, registro sintético v2 e resposta do `inspect` ao template vigente); sem elas,
+  27 casos (C09, C09b, C10, 20 fluxos E e G01, G02, G05, G06) reprovam por essas causas, e não por regressão.
+- **Consistência e sintaxe:** 61 verificações estáticas (as funções alteradas são exatamente as dez dos achados, com duas novas —
+  `identidade_backup` e `vinculo_restauracao` —, as demais preservadas byte a byte, inclusive `demo`, `consumidores_inativos`, `subir_stack`,
+  `trocar_para_restaurado_exclusivo` e `atualizar_aplicacao`; blocos operacionais idênticos; ordem das guardas; arquivos protegidos idênticos ao
+  baseline; decisões e bloqueios preservados); `bash -n` com as mesmas falhas do baseline (modelos com marcadores `<…>`).
+
+**Limitações e pendências.** (a) Tudo foi exercitado por **simulação**: nenhum backup, recuperação, troca ou atualização foi validado
+operacionalmente, e o `ImageManifestDescriptor` de contêineres da stack só será observado na primeira captura real. (b) `-f -` e a interpolação
+`${VAR:-}` foram confirmados no Compose 5.3.1 observado; outra versão exige reconfirmação (a função recusa resposta inesperada). (c) `DEMO_RUNTIME_DIR`
+precisa ser o caminho físico; um ambiente cujo `$HOME` passe por link simbólico deve usar o caminho resolvido. (d) Backups sem o registro v2 — os
+anteriores à R3 e os de formato v1 das simulações da R3 — seguem 20.2.1 (novo backup com a origem disponível; preservação e recuperação suspensa sem
+ela). (e) A autorização `trabalho/backup-autorizado`, gravada por `preparar_estado <modo> <backup>`, é **obrigatória** (B1-R5) em `restaurar_par` (antes de
+qualquer `pg_restore`) e novamente em `validar_restaurado` (antes da troca), além da identidade do par restaurado. (f) Permanecem as limitações aceitas:
+`migration_model` não observado num banco real, janela residual entre verificação e execução, operações internas do provisionador, corridas
+concorrentes sobre os diretórios de estado e contêineres criados fora destes procedimentos. A implantação definitiva e a exposição pública permanecem
+**bloqueadas**/**não autorizadas**. Evidências: `~/.local/state/pre-hospitalar-lab-b1-r4/evidencias/` (fora do repositório, com `MANIFESTO.sha256`);
+as da B1, R1, R2 e R3 foram reconferidas sem modificação.

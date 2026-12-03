@@ -1,10 +1,14 @@
 # Stack integrada e persistente de DEMONSTRAÇÃO LOCAL (DEPLOY-02). Não é uma composição de
 # produção, não foi homologada para uso clínico e NÃO deve ser exposta fora de 127.0.0.1.
 #
-# Uso (detalhes, preparação inicial e operação em docs/implantacao-demo.md):
+# Uso (detalhes, preparação inicial e operação em docs/implantacao-demo.md): NÃO inicie nem recrie
+# serviços com "docker compose ... up", "run", "start" ou "restart" diretos (nem docker start/restart):
+# eles contornam a verificação das imagens, da plataforma e do ingresso cidadão. Use SOMENTE as
+# funções do guia (blocos "bash funcoes"), a partir da raiz do repositório, por exemplo:
 #   export DEMO_RUNTIME_DIR=<DEMO_STATE_DIR>   # contém o .env desta stack
-#   docker compose --env-file "$DEMO_RUNTIME_DIR/.env" -p pre-hospitalar-demo \
-#     -f infra/compose.demo.yaml up -d --wait --no-build --pull never
+#   PROJETO=pre-hospitalar-demo
+#   verificar_imagens                             # aprova o conjunto de imagens (seção 2.2 do guia)
+#   subir_stack -d --wait --no-build --pull never # rechecagem completa + ingresso cidadão + up
 #
 # Use SEMPRE o mesmo nome de projeto (-p), o mesmo arquivo e o mesmo .env: o nome do projeto
 # prefixa os volumes (app_data e identity_data) e as redes. Outro nome seleciona outros
