@@ -9,6 +9,9 @@ import type { ServicoSessoes, SessaoProfissional } from "../autenticacao/sessao"
 import { CorpoIlegivelError, lerTextoLimitado } from "./leitura-limitada";
 import { UUID, ehInstanteValido, resolverDestino } from "./registro-handler";
 import {
+  CABECALHO_INCLUIR_AVALIACAO,
+  VALOR_INCLUIR_AVALIACAO,
+  avaliacaoRegistradaDe,
   ehStatusOcorrenciaProfissional,
   type ConsultaDetalheOcorrenciaProfissional,
   type DetalheOcorrenciaProfissional,
@@ -118,7 +121,11 @@ function localizacaoValida(valor: unknown): LocalizacaoOcorrenciaProfissional | 
   };
 }
 
-function detalheValido(valor: unknown, idSolicitado: string): DetalheOcorrenciaProfissional | undefined {
+function detalheValido(
+  valor: unknown,
+  idSolicitado: string,
+  incluirAvaliacao: boolean,
+): DetalheOcorrenciaProfissional | undefined {
   if (!ehObjeto(valor)) {
     return undefined;
   }
@@ -140,7 +147,15 @@ function detalheValido(valor: unknown, idSolicitado: string): DetalheOcorrenciaP
   if (localizacao === undefined) {
     return undefined;
   }
-  return { id, status, registradaEm, descricao, telefoneContato, localizacao };
+  const detalhe: DetalheOcorrenciaProfissional = { id, status, registradaEm, descricao, telefoneContato, localizacao };
+  if (!incluirAvaliacao) {
+    return detalhe;
+  }
+  const registrada = avaliacaoRegistradaDe(valor, status);
+  if (!registrada.valida) {
+    return undefined;
+  }
+  return registrada.avaliacao === undefined ? detalhe : { ...detalhe, avaliacao: registrada.avaliacao };
 }
 
 function claimsDoAccessToken(accessToken: string): unknown {
@@ -177,9 +192,14 @@ export function criarDetalheOcorrenciaProfissionalHandler(
     identificador: string,
     idSolicitado: string,
     accessToken: string,
+    incluirAvaliacao: boolean,
   ): Promise<Response> {
     if (resposta.status === 200) {
-      const ocorrencia = detalheValido(parseJson(await lerTextoLimitado(resposta.body, LIMITE_CORPO_BYTES)), idSolicitado);
+      const ocorrencia = detalheValido(
+        parseJson(await lerTextoLimitado(resposta.body, LIMITE_CORPO_BYTES)),
+        idSolicitado,
+        incluirAvaliacao,
+      );
       if (ocorrencia === undefined) {
         return erro("RESPOSTA_INVALIDA");
       }
@@ -236,6 +256,7 @@ export function criarDetalheOcorrenciaProfissionalHandler(
       return erroIdentificador();
     }
 
+    const incluirAvaliacao = request.headers.get(CABECALHO_INCLUIR_AVALIACAO) === VALOR_INCLUIR_AVALIACAO;
     const destino = resolverDestino(dependencias.obterOrigem());
     if (destino === undefined) {
       return erro("CONSULTA_NAO_CONFIGURADA");
@@ -265,13 +286,17 @@ export function criarDetalheOcorrenciaProfissionalHandler(
     try {
       const resposta = await fetch(destino, {
         method: "GET",
-        headers: { Accept: "application/json", Authorization: `Bearer ${acesso.accessToken}` },
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${acesso.accessToken}`,
+          ...(incluirAvaliacao ? { [CABECALHO_INCLUIR_AVALIACAO]: VALOR_INCLUIR_AVALIACAO } : {}),
+        },
         cache: "no-store",
         credentials: "omit",
         redirect: "error",
         signal: controlador.signal,
       });
-      const traduzida = await traduzirResposta(resposta, identificador, id, acesso.accessToken);
+      const traduzida = await traduzirResposta(resposta, identificador, id, acesso.accessToken, incluirAvaliacao);
       return vigente() ? traduzida : respostaErro("SESSAO_AUSENTE");
     } catch (falha) {
       if (expirou) {
