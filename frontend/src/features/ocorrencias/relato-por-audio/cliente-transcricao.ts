@@ -65,7 +65,7 @@ export async function transcreverAudio({ blob, mime, signal }: PedidoDeTranscric
       headers: { "Content-Type": mime },
       body: blob,
       cache: "no-store",
-      credentials: "omit",
+      credentials: "same-origin",
       redirect: "error",
       signal,
     });

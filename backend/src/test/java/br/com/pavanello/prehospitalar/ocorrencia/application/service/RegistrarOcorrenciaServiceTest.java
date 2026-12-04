@@ -15,6 +15,7 @@ import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.command.Loc
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.command.RegistrarOcorrenciaCommand;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.result.RegistrarOcorrenciaResult;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.OcorrenciaRepository;
+import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.RegistroIdempotenteRepository;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Localizacao;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.Ocorrencia;
 import br.com.pavanello.prehospitalar.ocorrencia.domain.model.OcorrenciaInvalidaException;
@@ -45,6 +46,9 @@ class RegistrarOcorrenciaServiceTest {
     @Mock
     private OcorrenciaRepository ocorrenciaRepository;
 
+    @Mock
+    private RegistroIdempotenteRepository registroIdempotenteRepository;
+
     private RegistrarOcorrenciaService service;
 
     @BeforeEach
@@ -53,7 +57,8 @@ class RegistrarOcorrenciaServiceTest {
     }
 
     private RegistrarOcorrenciaService servicoComInstante(Instant instante) {
-        return new RegistrarOcorrenciaService(ocorrenciaRepository, Clock.fixed(instante, ZoneOffset.UTC));
+        return new RegistrarOcorrenciaService(
+                ocorrenciaRepository, registroIdempotenteRepository, Clock.fixed(instante, ZoneOffset.UTC));
     }
 
     private static RegistrarOcorrenciaCommand comando(String descricao, String telefone, LocalizacaoInput localizacao) {
@@ -245,13 +250,13 @@ class RegistrarOcorrenciaServiceTest {
     @Test
     void rejeitaRepositorioNulo() {
         assertThrows(NullPointerException.class,
-                () -> new RegistrarOcorrenciaService(null, Clock.fixed(INSTANTE, ZoneOffset.UTC)));
+                () -> new RegistrarOcorrenciaService(null, registroIdempotenteRepository, Clock.fixed(INSTANTE, ZoneOffset.UTC)));
     }
 
     @Test
     void rejeitaClockNulo() {
         assertThrows(NullPointerException.class,
-                () -> new RegistrarOcorrenciaService(ocorrenciaRepository, null));
+                () -> new RegistrarOcorrenciaService(ocorrenciaRepository, registroIdempotenteRepository, null));
     }
 
     @Test

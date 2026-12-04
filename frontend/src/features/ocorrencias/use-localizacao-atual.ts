@@ -83,13 +83,19 @@ export type LocalizacaoAtual = {
   estado: EstadoLocalizacao;
   capturar: () => void;
   descartar: () => void;
-  cancelarCapturaPendente: () => void;
+  cancelarCapturaPendente: (estadoSerializado: EstadoLocalizacao) => void;
 };
 
 export function useLocalizacaoAtual(): LocalizacaoAtual {
   const [estado, setEstado] = useState<EstadoLocalizacao>(INATIVA);
   const solicitacaoAtual = useRef(0);
   const capturaPendente = useRef(false);
+  const estadoPublicado = useRef<EstadoLocalizacao>(INATIVA);
+
+  const publicar = useCallback((proximo: EstadoLocalizacao) => {
+    estadoPublicado.current = proximo;
+    setEstado(proximo);
+  }, []);
 
   useEffect(() => {
     const solicitacao = solicitacaoAtual;
@@ -101,40 +107,43 @@ export function useLocalizacaoAtual(): LocalizacaoAtual {
   const descartar = useCallback(() => {
     solicitacaoAtual.current += 1;
     capturaPendente.current = false;
-    setEstado(INATIVA);
-  }, []);
+    publicar(INATIVA);
+  }, [publicar]);
 
-  const cancelarCapturaPendente = useCallback(() => {
-    if (capturaPendente.current) {
-      descartar();
-    }
-  }, [descartar]);
+  const cancelarCapturaPendente = useCallback(
+    (estadoSerializado: EstadoLocalizacao) => {
+      if (capturaPendente.current || estadoSerializado !== estadoPublicado.current) {
+        descartar();
+      }
+    },
+    [descartar],
+  );
 
   const capturar = useCallback(() => {
     if (capturaPendente.current) {
       return;
     }
     if (contextoInseguro()) {
-      setEstado(falha("contexto-inseguro"));
+      publicar(falha("contexto-inseguro"));
       return;
     }
     const geolocalizacao = typeof navigator === "undefined" ? undefined : navigator.geolocation;
     if (!geolocalizacao) {
-      setEstado(falha("indisponivel"));
+      publicar(falha("indisponivel"));
       return;
     }
 
     solicitacaoAtual.current += 1;
     const solicitacao = solicitacaoAtual.current;
     capturaPendente.current = true;
-    setEstado(CAPTURANDO);
+    publicar(CAPTURANDO);
 
     const concluir = (resultado: EstadoLocalizacao): void => {
       if (solicitacao !== solicitacaoAtual.current) {
         return;
       }
       capturaPendente.current = false;
-      setEstado(resultado);
+      publicar(resultado);
     };
 
     try {
@@ -153,7 +162,7 @@ export function useLocalizacaoAtual(): LocalizacaoAtual {
     } catch {
       concluir(falha("indisponivel"));
     }
-  }, []);
+  }, [publicar]);
 
   return { estado, capturar, descartar, cancelarCapturaPendente };
 }

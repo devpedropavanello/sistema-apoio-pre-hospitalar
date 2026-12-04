@@ -6,6 +6,7 @@ import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.ListarOcorr
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.RegistrarOcorrenciaUseCase;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.OcorrenciaConsultaRepository;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.OcorrenciaRepository;
+import br.com.pavanello.prehospitalar.ocorrencia.application.port.out.RegistroIdempotenteRepository;
 import br.com.pavanello.prehospitalar.ocorrencia.application.service.AvaliarOcorrenciaService;
 import br.com.pavanello.prehospitalar.ocorrencia.application.service.ConsultarOcorrenciaService;
 import br.com.pavanello.prehospitalar.ocorrencia.application.service.ListarOcorrenciasService;
@@ -21,10 +22,12 @@ public class OcorrenciaUseCaseConfiguration {
     @Bean
     RegistrarOcorrenciaUseCase registrarOcorrenciaUseCase(
             OcorrenciaRepository repository,
+            RegistroIdempotenteRepository registroIdempotenteRepository,
             Clock clock
     ) {
         return new RegistrarOcorrenciaService(
                 repository,
+                registroIdempotenteRepository,
                 clock
         );
     }

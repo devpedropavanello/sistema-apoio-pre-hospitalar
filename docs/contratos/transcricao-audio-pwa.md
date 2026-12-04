@@ -36,7 +36,7 @@ O formato é escolhido pelo suporte real do navegador (`MediaRecorder.isTypeSupp
 
 ## 6. Requisição e erros
 
-`POST /api/v1/transcricoes` (mesma origem), corpo binário (o próprio Blob), cabeçalho `Content-Type` apenas; `credentials: "omit"`, `cache: "no-store"`, `redirect: "error"`. O `Origin` é enviado pelo navegador e validado pelo BFF.
+`POST /api/v1/transcricoes` (mesma origem), corpo binário (o próprio Blob), cabeçalho `Content-Type` apenas; `credentials: "same-origin"`, `cache: "no-store"`, `redirect: "error"`. O `Origin` é enviado pelo navegador e validado pelo BFF. `same-origin` (o mesmo do registro e da sugestão de endereço) é necessário para que o navegador envie a autenticação básica do ingresso remoto da demonstração: com `omit`, o navegador não envia essas credenciais e o proxy responde `401` (observado no celular físico e reproduzido no Chromium com desafio real) (DEPLOY-03.3-D-R1). O BFF não copia `Cookie` nem `Authorization` para o backend.
 
 Os erros seguem o [contrato do BFF](transcricao-audio-bff.md) por status (400, 403, 408, 413, 415, 422, 429, 499, 502, 503, 504), com mensagens públicas fixas. Um `401` inesperado é tratado como resposta inesperada, nunca como erro de autenticação do cidadão. `Retry-After` de 1 a 86.400 s em respostas 429 é apresentado como **orientação**, sem garantia de disponibilidade. Cancelamento do usuário e prazo local são decididos pelo estado local do `AbortController`, não por HTTP 499.
 

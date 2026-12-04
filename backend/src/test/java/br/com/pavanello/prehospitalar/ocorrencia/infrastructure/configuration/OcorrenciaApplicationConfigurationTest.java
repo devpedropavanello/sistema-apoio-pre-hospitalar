@@ -164,7 +164,7 @@ class OcorrenciaApplicationConfigurationTest {
 
         MigrationInfo atual = flyway.info().current();
         assertNotNull(atual);
-        assertEquals("3", atual.getVersion().getVersion());
+        assertEquals("4", atual.getVersion().getVersion());
         assertEquals(MigrationState.SUCCESS, atual.getState());
     }
 

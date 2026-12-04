@@ -1,18 +1,25 @@
 # Stack integrada e persistente de DEMONSTRAÇÃO LOCAL (DEPLOY-02). Não é uma composição de
 # produção, não foi homologada para uso clínico e NÃO deve ser exposta fora de 127.0.0.1.
 #
-# Uso (detalhes, preparação inicial e operação em docs/implantacao-demo.md):
+# Uso (detalhes, preparação inicial e operação em docs/implantacao-demo.md): NÃO inicie nem recrie
+# serviços com "docker compose ... up", "run", "start" ou "restart" diretos (nem docker start/restart):
+# eles contornam a verificação das imagens, da plataforma e do ingresso cidadão. Use SOMENTE as
+# funções do guia (blocos "bash funcoes"), a partir da raiz do repositório, por exemplo:
 #   export DEMO_RUNTIME_DIR=<DEMO_STATE_DIR>   # contém o .env desta stack
-#   docker compose --env-file "$DEMO_RUNTIME_DIR/.env" -p pre-hospitalar-demo \
-#     -f infra/compose.demo.yaml up -d --wait --no-build --pull never
+#   PROJETO=pre-hospitalar-demo
+#   verificar_imagens                             # aprova o conjunto de imagens (seção 2.2 do guia)
+#   subir_stack -d --wait --no-build --pull never # rechecagem completa + ingresso cidadão + up
 #
 # Use SEMPRE o mesmo nome de projeto (-p), o mesmo arquivo e o mesmo .env: o nome do projeto
 # prefixa os volumes (app_data e identity_data) e as redes. Outro nome seleciona outros
 # volumes, vazios, e exige nova preparação (o guard dos bancos recusa clusters inexistentes).
 #
 # Seis serviços permanentes: proxy, web, api, app-postgres, keycloak e identity-postgres.
-# Sem container_name, sem redes ou volumes externos, sem portas publicadas além de
-# 127.0.0.1:${DEMO_HTTPS_PORT}. Segredos e referências ficam fora do repositório e das imagens.
+# Sem container_name, sem redes ou volumes externos. Somente o proxy publica portas, ambas em
+# 127.0.0.1: ${DEMO_HTTPS_PORT} (HTTPS local, portal e área profissional) e
+# ${DEMO_CIDADAO_HTTP_PORT} (HTTP do portal cidadão, destino futuro de um túnel; fechado por
+# padrão, veja BFF_CIDADAO_REMOTE_ENABLED). Segredos e referências ficam fora do repositório e
+# das imagens.
 
 name: ${COMPOSE_PROJECT_NAME:-pre-hospitalar-demo}
 
@@ -31,6 +38,10 @@ x-endurecimento: &endurecimento
   pull_policy: never
   logging: *logging
 
+x-ingresso-cidadao-ambiente: &ingresso-cidadao-ambiente
+  BFF_CIDADAO_REMOTE_ENABLED: ${BFF_CIDADAO_REMOTE_ENABLED:-false}
+  BFF_CIDADAO_REMOTE_ORIGIN: ${BFF_CIDADAO_REMOTE_ORIGIN:-}
+
 x-capacidades-postgres: &capacidades-postgres
   cap_add:
     - CHOWN
@@ -43,6 +54,9 @@ services:
   proxy:
     <<: *endurecimento
     image: ${DEMO_PROXY_IMAGE:?Defina DEMO_PROXY_IMAGE}
+    entrypoint:
+      - /bin/sh
+      - /opt/demo/ingresso-cidadao-launcher.sh
     command:
       - caddy
       - run
@@ -52,10 +66,14 @@ services:
       - caddyfile
     user: "65532:65532"
     read_only: true
+    group_add:
+      - "${DEMO_SECRET_GID:?Defina DEMO_SECRET_GID}"
     environment:
+      <<: *ingresso-cidadao-ambiente
       DEMO_PORTAL_HOST: ${DEMO_PORTAL_HOST:?Defina DEMO_PORTAL_HOST}
       DEMO_IDENTITY_HOST: ${DEMO_IDENTITY_HOST:?Defina DEMO_IDENTITY_HOST}
       DEMO_HTTPS_PORT: ${DEMO_HTTPS_PORT:?Defina DEMO_HTTPS_PORT}
+      DEMO_CIDADAO_HTTP_PORT: ${DEMO_CIDADAO_HTTP_PORT:-8081}
       SSL_CERT_FILE: /run/tls-ca/ca.pem
     extra_hosts:
       - "${DEMO_PORTAL_HOST}:127.0.0.1"
@@ -66,7 +84,24 @@ services:
         host_ip: 127.0.0.1
         protocol: tcp
         mode: ingress
+      - target: ${DEMO_CIDADAO_HTTP_PORT:-8081}
+        published: "${DEMO_CIDADAO_HTTP_PORT:-8081}"
+        host_ip: 127.0.0.1
+        protocol: tcp
+        mode: ingress
     volumes:
+      - type: bind
+        source: ./demo/ingresso-cidadao-launcher.sh
+        target: /opt/demo/ingresso-cidadao-launcher.sh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DEMO_STATE_DIR}/secrets/ingresso-cidadao
+        target: /run/ingresso-cidadao
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ./demo/Caddyfile
         target: /etc/caddy/Caddyfile
@@ -119,6 +154,8 @@ services:
       args:
         BUILD_REVISION: ${BUILD_REVISION:?Defina BUILD_REVISION}
     entrypoint:
+      - /bin/sh
+      - /opt/demo/ingresso-cidadao-launcher.sh
       - node
       - --env-file=/run/secrets/bff_oidc_env
       - node_modules/next/dist/bin/next
@@ -132,18 +169,36 @@ services:
     group_add:
       - "${DEMO_SECRET_GID:?Defina DEMO_SECRET_GID}"
     environment:
+      <<: *ingresso-cidadao-ambiente
       NODE_ENV: production
       NEXT_TELEMETRY_DISABLED: "1"
       NODE_EXTRA_CA_CERTS: /run/tls-ca/ca.pem
       BFF_OIDC_ISSUER: https://${DEMO_IDENTITY_HOST}:${DEMO_HTTPS_PORT}/realms/pre-hospitalar
       BFF_PUBLIC_ORIGIN: https://${DEMO_PORTAL_HOST}:${DEMO_HTTPS_PORT}
+      BFF_LOCALIZACAO_ALLOWED_ORIGINS: https://${DEMO_PORTAL_HOST}:${DEMO_HTTPS_PORT}
       BFF_OIDC_CLIENT_ID: pre-hospitalar-bff
       BFF_OIDC_MINIMUM_ACR: "2"
       BACKEND_API_ORIGIN: http://api:8080
-      BFF_TRANSCRICAO_ENABLED: "false"
+      # Transcrição de áudio (Groq/Whisper): desabilitada por padrão; DEMO_TRANSCRICAO_ENABLED=true habilita
+      # BFF e API juntos (docs/implantacao-demo.md, seção 26). Origens aceitas: o portal local e, quando
+      # definida, a origem do ingresso remoto.
+      BFF_TRANSCRICAO_ENABLED: ${DEMO_TRANSCRICAO_ENABLED:-false}
+      BFF_TRANSCRICAO_ALLOWED_ORIGINS: https://${DEMO_PORTAL_HOST}:${DEMO_HTTPS_PORT}${BFF_CIDADAO_REMOTE_ORIGIN:+,${BFF_CIDADAO_REMOTE_ORIGIN}}
     secrets:
       - bff_oidc_env
     volumes:
+      - type: bind
+        source: ./demo/ingresso-cidadao-launcher.sh
+        target: /opt/demo/ingresso-cidadao-launcher.sh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DEMO_STATE_DIR}/secrets/ingresso-cidadao
+        target: /run/ingresso-cidadao
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ${DEMO_STATE_DIR}/ca
         target: /run/tls-ca
@@ -173,7 +228,7 @@ services:
     build:
       context: ../backend
     command:
-      - -Djavax.net.ssl.trustStore=/run/tls-ca/truststore.p12
+      - -Djavax.net.ssl.trustStore=/run/tls-ca/${DEMO_API_TRUSTSTORE:-truststore.p12}
       - -Djavax.net.ssl.trustStoreType=PKCS12
       - -Djavax.net.ssl.trustStorePassword=changeit
       - -jar
@@ -190,12 +245,15 @@ services:
       OIDC_AUDIENCES: pre-hospitalar-api
       OIDC_AUTHORIZED_PARTY: pre-hospitalar-bff
       OIDC_MINIMUM_ACR: "2"
-      GROQ_TRANSCRICAO_ENABLED: "false"
-      TRANSCRICAO_HTTP_ENABLED: "false"
+      GROQ_TRANSCRICAO_ENABLED: ${DEMO_TRANSCRICAO_ENABLED:-false}
+      TRANSCRICAO_HTTP_ENABLED: ${DEMO_TRANSCRICAO_ENABLED:-false}
+      GROQ_TRANSCRICAO_MODEL: whisper-large-v3-turbo
       GEMINI_ESTRUTURACAO_ENABLED: "false"
     secrets:
       - source: app_db_password
         target: spring.datasource.password
+      - source: groq_api_key
+        target: app.transcricao.groq.api-key
     volumes:
       - type: bind
         source: ${DEMO_STATE_DIR}/ca
@@ -211,6 +269,7 @@ services:
     networks:
       - http_app
       - db_app
+      - egresso_api
     healthcheck:
       test:
         - CMD
@@ -397,6 +456,8 @@ networks:
     internal: true
   db_identidade:
     internal: true
+  # Saída da API para a Groq (HTTPS). Não publica portas e não é compartilhada com outro serviço.
+  egresso_api: {}
 
 volumes:
   app_data: {}
@@ -413,3 +474,6 @@ secrets:
     file: ${DEMO_STATE_DIR}/secrets/identity-db-password
   bff_oidc_env:
     file: ${DEMO_STATE_DIR}/secrets/bff-oidc.env
+  # Chave da Groq (sem quebra de linha); vazia enquanto a transcrição estiver desabilitada.
+  groq_api_key:
+    file: ${DEMO_STATE_DIR}/secrets/groq-api-key

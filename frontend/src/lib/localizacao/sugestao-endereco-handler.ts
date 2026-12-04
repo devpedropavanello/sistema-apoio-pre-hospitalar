@@ -1,6 +1,9 @@
 import "server-only";
 
+import { criarAdmissao } from "../admissao";
 import { validarOrigem } from "../autenticacao/csrf";
+import { avaliarIngressoCidadao, codificacaoDeConteudoAceita, type AmbienteIngressoCidadao } from "../ingresso-cidadao";
+import { encerrarLeitor } from "../ocorrencias/leitura-limitada";
 
 const LIMITE_CORPO_BYTES = 1024;
 const LIMITE_RESPOSTA_BYTES = 4096;
@@ -18,6 +21,7 @@ const HOST_E_PORTA = /^(?:\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\
 type CodigoErro =
   | "CORPO_INVALIDO"
   | "ORIGEM_NAO_PERMITIDA"
+  | "INGRESSO_NAO_AUTORIZADO"
   | "CORPO_MUITO_GRANDE"
   | "TIPO_DE_CONTEUDO_NAO_SUPORTADO"
   | "CONCORRENCIA_EXCEDIDA"
@@ -30,6 +34,7 @@ type CodigoErro =
 const ERROS: Readonly<Record<CodigoErro, { status: number; mensagem: string }>> = {
   CORPO_INVALIDO: { status: 400, mensagem: "O corpo da requisição é inválido ou incompatível com o contrato." },
   ORIGEM_NAO_PERMITIDA: { status: 403, mensagem: "A origem da requisição não é permitida." },
+  INGRESSO_NAO_AUTORIZADO: { status: 403, mensagem: "O ingresso da requisição não é permitido." },
   CORPO_MUITO_GRANDE: { status: 413, mensagem: "O corpo da requisição excede o tamanho permitido." },
   TIPO_DE_CONTEUDO_NAO_SUPORTADO: {
     status: 415,
@@ -53,14 +58,10 @@ export type OpcoesSugestaoEnderecoHandler = {
   obterOrigensPermitidas: () => string | undefined;
   sugerirEndereco: (latitude: number, longitude: number) => string | undefined;
   agora?: () => number;
+  obterAmbienteIngresso?: () => AmbienteIngressoCidadao;
 };
 
 type Coordenadas = { latitude: number; longitude: number };
-
-type ResultadoAdmissao =
-  | { admitida: true; liberar: () => void }
-  | { admitida: false; codigo: "CONCORRENCIA_EXCEDIDA" }
-  | { admitida: false; codigo: "QUOTA_EXCEDIDA"; retryAfterSegundos: number };
 
 type ResultadoLeitura =
   | { situacao: "LIDO"; bytes: Uint8Array }
@@ -139,42 +140,6 @@ function lerTamanhoDeclarado(valor: string | null): number | "INVALIDO" | undefi
   return CONTENT_LENGTH_DECIMAL.test(valor) ? Number(valor) : "INVALIDO";
 }
 
-function criarAdmissao(agora: () => number): () => ResultadoAdmissao {
-  const admissoesNaJanela: number[] = [];
-  let emAndamento = 0;
-
-  return () => {
-    if (emAndamento >= MAXIMO_CONCORRENTES) {
-      return { admitida: false, codigo: "CONCORRENCIA_EXCEDIDA" };
-    }
-    const instante = agora();
-    while (admissoesNaJanela.length > 0 && instante - (admissoesNaJanela[0] ?? instante) >= JANELA_MS) {
-      admissoesNaJanela.shift();
-    }
-    const maisAntiga = admissoesNaJanela[0];
-    if (admissoesNaJanela.length >= MAXIMO_POR_JANELA && maisAntiga !== undefined) {
-      const esperaMs = maisAntiga + JANELA_MS - instante;
-      return { admitida: false, codigo: "QUOTA_EXCEDIDA", retryAfterSegundos: Math.max(1, Math.ceil(esperaMs / 1000)) };
-    }
-    admissoesNaJanela.push(instante);
-    emAndamento++;
-    let liberada = false;
-    return {
-      admitida: true,
-      liberar: () => {
-        if (!liberada) {
-          liberada = true;
-          emAndamento--;
-        }
-      },
-    };
-  };
-}
-
-function cancelarEmMelhorEsforco(leitor: ReadableStreamDefaultReader<Uint8Array>): void {
-  void leitor.cancel().catch(() => undefined);
-}
-
 async function lerCorpoLimitado(
   corpo: ReadableStream<Uint8Array> | null,
   sinal: AbortSignal,
@@ -228,11 +193,7 @@ async function lerCorpoLimitado(
     return sinal.aborted ? { situacao: "INTERROMPIDO" } : { situacao: "ILEGIVEL" };
   } finally {
     sinal.removeEventListener("abort", sinalizarInterrupcao);
-    if (concluida) {
-      leitor.releaseLock();
-    } else {
-      cancelarEmMelhorEsforco(leitor);
-    }
+    encerrarLeitor(leitor, !concluida);
   }
 }
 
@@ -296,7 +257,13 @@ export function criarSugestaoEnderecoHandler(
   opcoes: OpcoesSugestaoEnderecoHandler,
 ): (request: Request) => Promise<Response> {
   const agora = opcoes.agora ?? (() => performance.now());
-  const admitir = criarAdmissao(agora);
+  const obterAmbienteIngresso = opcoes.obterAmbienteIngresso ?? ((): AmbienteIngressoCidadao => ({}));
+  const admissao = criarAdmissao({
+    maxConcorrentes: MAXIMO_CONCORRENTES,
+    maxPorJanela: MAXIMO_POR_JANELA,
+    janelaMs: JANELA_MS,
+    agora,
+  });
 
   function consultarCatalogo(coordenadas: Coordenadas): { endereco: string | undefined } | undefined {
     try {
@@ -366,17 +333,26 @@ export function criarSugestaoEnderecoHandler(
 
   return async function sugerirEnderecoHttp(request: Request): Promise<Response> {
     const prazo = agora() + PRAZO_MS;
-    const origensPermitidas = lerOrigensPermitidas(opcoes.obterOrigensPermitidas());
-    if (origensPermitidas === undefined) {
-      return erro("SERVICO_NAO_CONFIGURADO");
+    const ingresso = avaliarIngressoCidadao(request, obterAmbienteIngresso());
+    if (!ingresso.ok) {
+      return erro(ingresso.recusa);
     }
-    if (!origensPermitidas.some((origem) => validarOrigem(request, origem).valido)) {
-      return erro("ORIGEM_NAO_PERMITIDA");
+    if (ingresso.ingresso === "LOCAL") {
+      const origensPermitidas = lerOrigensPermitidas(opcoes.obterOrigensPermitidas());
+      if (origensPermitidas === undefined) {
+        return erro("SERVICO_NAO_CONFIGURADO");
+      }
+      if (!origensPermitidas.some((origem) => validarOrigem(request, origem).valido)) {
+        return erro("ORIGEM_NAO_PERMITIDA");
+      }
     }
     if (request.signal.aborted) {
       return erro("REQUISICAO_CANCELADA");
     }
     if (!tipoDeConteudoAceito(request.headers.get("content-type"))) {
+      return erro("TIPO_DE_CONTEUDO_NAO_SUPORTADO");
+    }
+    if (ingresso.ingresso === "REMOTO" && !codificacaoDeConteudoAceita(request.headers.get("content-encoding"))) {
       return erro("TIPO_DE_CONTEUDO_NAO_SUPORTADO");
     }
     const tamanhoDeclarado = lerTamanhoDeclarado(request.headers.get("content-length"));
@@ -390,10 +366,10 @@ export function criarSugestaoEnderecoHandler(
       return erro("TEMPO_ESGOTADO");
     }
 
-    const admissao = admitir();
-    if (!admissao.admitida) {
-      return admissao.codigo === "QUOTA_EXCEDIDA"
-        ? erro("QUOTA_EXCEDIDA", { "Retry-After": String(admissao.retryAfterSegundos) })
+    const vaga = admissao.admitir();
+    if (!vaga.admitida) {
+      return vaga.codigo === "QUOTA_EXCEDIDA"
+        ? erro("QUOTA_EXCEDIDA", { "Retry-After": String(vaga.retryAfterSegundos) })
         : erro("CONCORRENCIA_EXCEDIDA");
     }
     try {
@@ -401,7 +377,7 @@ export function criarSugestaoEnderecoHandler(
     } catch {
       return erro("SUGESTAO_INDISPONIVEL");
     } finally {
-      admissao.liberar();
+      vaga.liberar();
     }
   };
 }

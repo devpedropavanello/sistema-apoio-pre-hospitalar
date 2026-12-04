@@ -108,7 +108,7 @@ class RegistrarOcorrenciaHttpIntegrationTest {
         TestcontainersConfiguration.verificarContainerDescartavel(container);
         TestcontainersConfiguration.verificarDataSource(container, dataSource);
         TestcontainersConfiguration.verificarDataSource(container, flyway.getConfiguration().getDataSource());
-        assertEquals("3", flyway.info().current().getVersion().getVersion());
+        assertEquals("4", flyway.info().current().getVersion().getVersion());
         assertTrue(flyway.validateWithResult().validationSuccessful);
 
         assertEquals(InetAddress.getByName(LOOPBACK), serverProperties.getAddress());

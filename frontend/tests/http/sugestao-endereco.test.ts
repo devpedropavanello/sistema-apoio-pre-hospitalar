@@ -17,7 +17,7 @@ let configuracaoComControles: ServidorNext | undefined;
 type RespostaHttp = { status: number; corpo: string; headers: IncomingHttpHeaders };
 
 type OpcoesEnvio = {
-  headers: Record<string, string>;
+  headers: Record<string, string | string[]>;
   pedacos: Buffer[];
   encerrar?: boolean;
 };
@@ -385,4 +385,103 @@ describe("quota de POST /api/v1/localizacoes/sugestao-endereco em servidor next 
       await servidor.encerrar();
     }
   }, 120_000);
+});
+
+describe("ingresso remoto de POST /api/v1/localizacoes/sugestao-endereco sob next start", () => {
+  const ORIGEM_REMOTA = "https://demo.exemplo.test";
+  const SEGREDO = "segredo-sintetico-de-teste-0123456789abcdef";
+  const REMOTO: Record<string, string | string[]> = {
+    "content-type": "application/json",
+    origin: ORIGEM_REMOTA,
+    "x-bff-ingresso-remoto": "1",
+    "x-bff-proxy-proof": `remoto:${SEGREDO}`,
+  };
+  const ambiente = {
+    BFF_LOCALIZACAO_ALLOWED_ORIGINS: ORIGEM,
+    BFF_CIDADAO_REMOTE_ENABLED: "true",
+    BFF_CIDADAO_REMOTE_ORIGIN: ORIGEM_REMOTA,
+    BFF_CIDADAO_PROXY_PROOF: SEGREDO,
+  };
+  let servidor: ServidorNext | undefined;
+  let invalido: ServidorNext | undefined;
+
+  beforeAll(async () => {
+    servidor = await iniciarServidorNext(ambiente);
+    invalido = await iniciarServidorNext({ ...ambiente, BFF_CIDADAO_REMOTE_ORIGIN: "http://demo.exemplo.test" });
+  });
+
+  afterAll(async () => {
+    await servidor?.encerrar();
+    await invalido?.encerrar();
+  });
+
+  function corpoPadrao(): Buffer {
+    return Buffer.from(JSON.stringify({ latitude: 0, longitude: 0 }));
+  }
+
+  function postar(base: string, headers: Record<string, string | string[]>): Promise<RespostaHttp> {
+    const corpo = corpoPadrao();
+    return enviar(base, { headers: { ...headers, "content-length": String(corpo.byteLength) }, pedacos: [corpo] });
+  }
+
+  it("aceita o ingresso remoto com a origem remota, a prova e o marcador, sem repassar cabeçalhos CORS", async () => {
+    const resposta = await postar(exigir(servidor).base, REMOTO);
+
+    expect(resposta.status).toBe(200);
+    expect(JSON.parse(resposta.corpo)).toEqual({ situacao: "DISPONIVEL", enderecoSugerido: ALFA });
+    expect(resposta.headers["cache-control"]).toBe("no-store");
+    expect(resposta.headers["access-control-allow-origin"]).toBeUndefined();
+  });
+
+  it.each([
+    ["Origin duplicada", { ...REMOTO, origin: [ORIGEM_REMOTA, ORIGEM_REMOTA] }, "ORIGEM_NAO_PERMITIDA"],
+    ["Origin local no ingresso remoto", { ...REMOTO, origin: ORIGEM }, "ORIGEM_NAO_PERMITIDA"],
+    ["prova duplicada", { ...REMOTO, "x-bff-proxy-proof": [`remoto:${SEGREDO}`, `remoto:${SEGREDO}`] }, "INGRESSO_NAO_AUTORIZADO"],
+    ["prova incorreta", { ...REMOTO, "x-bff-proxy-proof": `remoto:${SEGREDO}x` }, "INGRESSO_NAO_AUTORIZADO"],
+    ["chamada sem prova", { "content-type": "application/json", origin: ORIGEM }, "INGRESSO_NAO_AUTORIZADO"],
+  ])("recusa com 403 %s pelo HTTP real", async (_nome, headers, codigo) => {
+    const resposta = await postar(exigir(servidor).base, headers);
+
+    expect(resposta.status).toBe(403);
+    expect(JSON.parse(resposta.corpo)).toMatchObject({ codigo });
+    expect(resposta.corpo).not.toContain(SEGREDO);
+  });
+
+  it.each(["gzip", "br", "identity, gzip"])(
+    "rejeita Content-Encoding %s no ingresso remoto com 415 e aceita identity",
+    async (codificacao) => {
+      const base = exigir(servidor).base;
+
+      const recusada = await postar(base, { ...REMOTO, "content-encoding": codificacao });
+      const aceita = await postar(base, { ...REMOTO, "content-encoding": "identity" });
+
+      expect(recusada.status).toBe(415);
+      expect(JSON.parse(recusada.corpo)).toMatchObject({ codigo: "TIPO_DE_CONTEUDO_NAO_SUPORTADO" });
+      expect(aceita.status).toBe(200);
+    },
+  );
+
+  it("aceita o ramo local com a prova local e rejeita a origem remota nele", async () => {
+    const local = { "content-type": "application/json", "x-bff-proxy-proof": `local:${SEGREDO}`, origin: ORIGEM };
+
+    const aceita = await postar(exigir(servidor).base, local);
+    const recusada = await postar(exigir(servidor).base, { ...local, origin: ORIGEM_REMOTA });
+
+    expect(aceita.status).toBe(200);
+    expect(recusada.status).toBe(403);
+  });
+
+  it("rejeita os cabeçalhos reservados quando o modo remoto está desabilitado", async () => {
+    const resposta = await postar(exigir(configurado).base, { ...REMOTO, origin: ORIGEM });
+
+    expect(resposta.status).toBe(403);
+    expect(JSON.parse(resposta.corpo)).toMatchObject({ codigo: "INGRESSO_NAO_AUTORIZADO" });
+  });
+
+  it("responde 503 com o modo remoto habilitado e configuração inválida", async () => {
+    const resposta = await postar(exigir(invalido).base, REMOTO);
+
+    expect(resposta.status).toBe(503);
+    expect(JSON.parse(resposta.corpo)).toMatchObject({ codigo: "SERVICO_NAO_CONFIGURADO" });
+  });
 });

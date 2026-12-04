@@ -4,6 +4,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 
 import org.springframework.http.CacheControl;
@@ -24,6 +25,7 @@ import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.AvaliarOcor
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.ConsultarOcorrenciaUseCase;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.ListarOcorrenciasUseCase;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.RegistrarOcorrenciaUseCase;
+import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.command.ChaveIdempotencia;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.query.PaginacaoOcorrencias;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.result.AvaliarOcorrenciaResult;
 import br.com.pavanello.prehospitalar.ocorrencia.application.port.in.result.RegistrarOcorrenciaResult;
@@ -71,8 +73,11 @@ public class OcorrenciaController {
     }
 
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<RegistrarOcorrenciaResponse> registrar(@RequestBody RegistrarOcorrenciaRequest request) {
-        RegistrarOcorrenciaResult resultado = registrarOcorrenciaUseCase.registrar(request.toCommand());
+    public ResponseEntity<RegistrarOcorrenciaResponse> registrar(
+            @RequestBody RegistrarOcorrenciaRequest request,
+            HttpServletRequest requisicao) {
+        ChaveIdempotencia chave = LeitorChaveIdempotencia.ler(requisicao);
+        RegistrarOcorrenciaResult resultado = registrarOcorrenciaUseCase.registrar(request.toCommand(chave));
 
         return ResponseEntity.status(HttpStatus.CREATED)
                 .cacheControl(CacheControl.noStore())

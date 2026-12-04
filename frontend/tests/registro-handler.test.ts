@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { AmbienteIngressoCidadao } from "../src/lib/ingresso-cidadao";
 import { criarRegistroOcorrenciaHandler } from "../src/lib/ocorrencias/registro-handler";
 import {
   iniciarUpstream,
@@ -640,6 +641,909 @@ describe("configuração e confidencialidade", () => {
     }
     for (const espiao of espioes) {
       expect(espiao).not.toHaveBeenCalled();
+    }
+  });
+});
+
+const ORIGEM_REMOTA = "https://demo.exemplo.test";
+const SEGREDO = "segredo-sintetico-de-teste-0123456789abcdef";
+const CHAVE = "6f1c1e0a-3b7d-4c1e-9a52-0d4f3c2b1a90";
+const LIMITE_BYTES = 64 * 1024;
+
+const AMBIENTE_REMOTO = { habilitado: "true", origem: ORIGEM_REMOTA, prova: SEGREDO };
+
+type OpcoesHandlerRemoto = {
+  timeoutMs?: number;
+  prazoLeituraMs?: number;
+  prazoTotalMs?: number;
+  agora?: () => number;
+  ambiente?: AmbienteIngressoCidadao;
+};
+
+function handlerRemoto(origem: string | undefined, opcoes: OpcoesHandlerRemoto = {}) {
+  return criarRegistroOcorrenciaHandler({
+    obterOrigem: () => origem,
+    timeoutMs: opcoes.timeoutMs ?? 2000,
+    obterAmbienteIngresso: () => opcoes.ambiente ?? AMBIENTE_REMOTO,
+    ...(opcoes.prazoLeituraMs === undefined ? {} : { prazoLeituraMs: opcoes.prazoLeituraMs }),
+    ...(opcoes.prazoTotalMs === undefined ? {} : { prazoTotalMs: opcoes.prazoTotalMs }),
+    ...(opcoes.agora === undefined ? {} : { agora: opcoes.agora }),
+  });
+}
+
+function headersRemotos(extras: Record<string, string | null> = {}): Headers {
+  const base: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    Origin: ORIGEM_REMOTA,
+    "X-BFF-Ingresso-Remoto": "1",
+    "X-BFF-Proxy-Proof": `remoto:${SEGREDO}`,
+    "Idempotency-Key": CHAVE,
+  };
+  const headers = new Headers(base);
+  for (const [nome, valor] of Object.entries(extras)) {
+    if (valor === null) {
+      headers.delete(nome);
+    } else {
+      headers.set(nome, valor);
+    }
+  }
+  return headers;
+}
+
+function requisicaoRemota(
+  corpo: BodyInit | null = JSON.stringify(PAYLOAD),
+  extras: Record<string, string | null> = {},
+  sinal?: AbortSignal,
+): Request {
+  return new Request("http://localhost:3000/api/v1/ocorrencias", {
+    method: "POST",
+    headers: headersRemotos(extras),
+    body: corpo,
+    ...(sinal === undefined ? {} : { signal: sinal }),
+  });
+}
+
+type CorpoControlado = { corpo: ReadableStream<Uint8Array>; lidoPeloMenosUmaVez: () => boolean; encerrar: () => void };
+
+function corpoControlado(pedacos: Uint8Array[] = [], concluir = false): CorpoControlado {
+  let lido = false;
+  let controlador: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const corpo = new ReadableStream<Uint8Array>(
+    {
+      start(c) {
+        controlador = c;
+      },
+      pull() {
+        lido = true;
+        for (const pedaco of pedacos.splice(0)) {
+          controlador?.enqueue(pedaco);
+        }
+        if (concluir) {
+          controlador?.close();
+        }
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return {
+    corpo,
+    lidoPeloMenosUmaVez: () => lido,
+    encerrar: () => {
+      try {
+        controlador?.close();
+      } catch {
+        return;
+      }
+    },
+  };
+}
+
+function requisicaoComStream(
+  stream: ReadableStream<Uint8Array>,
+  extras: Record<string, string | null> = {},
+  sinal?: AbortSignal,
+): Request {
+  return new Request("http://localhost:3000/api/v1/ocorrencias", {
+    method: "POST",
+    headers: headersRemotos(extras),
+    body: stream,
+    duplex: "half",
+    ...(sinal === undefined ? {} : { signal: sinal }),
+  } as RequestInit);
+}
+
+function corpoComBytes(total: number): Uint8Array {
+  const base = new TextEncoder().encode(JSON.stringify(PAYLOAD));
+  const resultado = new Uint8Array(total).fill(0x20);
+  resultado.set(base);
+  return resultado;
+}
+
+describe("ingresso remoto: chave, procedência e origem", () => {
+  it("encaminha a chave e somente os cabeçalhos previstos ao backend", async () => {
+    const upstream = await subir(responder201);
+
+    const resposta = await handlerRemoto(upstream.origem)(
+      requisicaoRemota(JSON.stringify(PAYLOAD), {
+        Authorization: "Basic c2VncmVkbw==",
+        "Proxy-Authorization": "Basic c2VncmVkbw==",
+        Cookie: "__Host-aph-sessao=segredo",
+        Forwarded: "for=203.0.113.10",
+        "X-Forwarded-For": "203.0.113.10",
+        "X-Forwarded-Host": "externo.invalid",
+      }),
+    );
+
+    expect(resposta.status).toBe(201);
+    expect(await resposta.json()).toEqual({ id: ID, status: "RECEBIDA", registradaEm: REGISTRADA_EM });
+    const headers = upstream.requisicoes[0]?.headers ?? {};
+    expect(headers["idempotency-key"]).toBe(CHAVE);
+    expect(headers["content-type"]).toBe("application/json");
+    expect(headers.accept).toBe("application/json");
+    for (const proibido of [
+      "authorization",
+      "proxy-authorization",
+      "cookie",
+      "origin",
+      "referer",
+      "forwarded",
+      "x-forwarded-for",
+      "x-forwarded-host",
+      "x-bff-ingresso-remoto",
+      "x-bff-proxy-proof",
+    ]) {
+      expect(headers[proibido]).toBeUndefined();
+    }
+    expect(JSON.stringify(headers)).not.toContain(SEGREDO);
+  });
+
+  it("encaminha a chave em maiúsculas exatamente como recebida", async () => {
+    const upstream = await subir(responder201);
+
+    await handlerRemoto(upstream.origem)(requisicaoRemota(undefined, { "Idempotency-Key": CHAVE.toUpperCase() }));
+
+    expect(upstream.requisicoes[0]?.headers["idempotency-key"]).toBe(CHAVE.toUpperCase());
+  });
+
+  it("exige a chave no ingresso remoto antes de ler o corpo e sem consultar o backend", async () => {
+    const upstream = await subir(responder201);
+    const controlado = corpoControlado([], true);
+
+    const resposta = await handlerRemoto(upstream.origem)(
+      requisicaoComStream(controlado.corpo, { "Idempotency-Key": null }),
+    );
+
+    expect(resposta.status).toBe(400);
+    expect(await resposta.json()).toMatchObject({ codigo: "CHAVE_IDEMPOTENCIA_AUSENTE" });
+    expect(controlado.lidoPeloMenosUmaVez()).toBe(false);
+    expect(upstream.requisicoes).toHaveLength(0);
+  });
+
+  it.each([
+    ["vazia", ""],
+    ["malformada", "abc"],
+    ["UUID v1", "6f1c1e0a-3b7d-1c1e-9a52-0d4f3c2b1a90"],
+    ["combinada", `${CHAVE}, ${CHAVE}`],
+  ])("rejeita chave %s com 400 antes de ler o corpo", async (_nome, chave) => {
+    const upstream = await subir(responder201);
+    const controlado = corpoControlado([], true);
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoComStream(controlado.corpo, { "Idempotency-Key": chave }));
+
+    expect(resposta.status).toBe(400);
+    expect(await resposta.json()).toMatchObject({ codigo: "CHAVE_IDEMPOTENCIA_INVALIDA" });
+    expect(controlado.lidoPeloMenosUmaVez()).toBe(false);
+    expect(upstream.requisicoes).toHaveLength(0);
+  });
+
+  it.each([
+    ["ausente", null],
+    ["vazia", ""],
+    ["null", "null"],
+    ["divergente", "https://outro.exemplo.test"],
+    ["duplicada", `${ORIGEM_REMOTA}, ${ORIGEM_REMOTA}`],
+  ])("rejeita Origin %s com 403 antes de ler o corpo e sem ocupar vaga", async (_nome, origem) => {
+    const upstream = await subir(responder201);
+    const handler = handlerRemoto(upstream.origem);
+    const corpos = Array.from({ length: 13 }, () => corpoControlado([], true));
+
+    for (const controlado of corpos) {
+      const resposta = await handler(requisicaoComStream(controlado.corpo, { Origin: origem }));
+      expect(resposta.status).toBe(403);
+      expect(await resposta.json()).toMatchObject({ codigo: "ORIGEM_NAO_PERMITIDA" });
+    }
+
+    expect(corpos.some((controlado) => controlado.lidoPeloMenosUmaVez())).toBe(false);
+    expect(upstream.requisicoes).toHaveLength(0);
+    expect((await handler(requisicaoRemota())).status).toBe(201);
+  });
+
+  it.each([
+    ["prova ausente", { "X-BFF-Proxy-Proof": null }],
+    ["prova incorreta", { "X-BFF-Proxy-Proof": `remoto:${SEGREDO}x` }],
+    ["prova com prefixo local", { "X-BFF-Proxy-Proof": `local:${SEGREDO}` }],
+    ["marcador ausente", { "X-BFF-Ingresso-Remoto": null }],
+    ["marcador diferente de 1", { "X-BFF-Ingresso-Remoto": "true" }],
+  ])("rejeita procedência inválida (%s) com 403 sem consultar o backend nem vazar o segredo", async (_nome, extras) => {
+    const upstream = await subir(responder201);
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota(undefined, extras));
+
+    expect(resposta.status).toBe(403);
+    const texto = await resposta.text();
+    expect(JSON.parse(texto)).toMatchObject({ codigo: "INGRESSO_NAO_AUTORIZADO" });
+    expect(texto).not.toContain(SEGREDO);
+    expect(upstream.requisicoes).toHaveLength(0);
+  });
+
+  it.each([
+    ["sem origem", { habilitado: "true", prova: SEGREDO }],
+    ["com origem HTTP", { habilitado: "true", origem: "http://demo.exemplo.test", prova: SEGREDO }],
+    ["sem prova", { habilitado: "true", origem: ORIGEM_REMOTA }],
+  ])("responde 503 quando o modo remoto está habilitado %s", async (_nome, ambiente) => {
+    const upstream = await subir(responder201);
+
+    const resposta = await handlerRemoto(upstream.origem, { ambiente })(requisicaoRemota());
+
+    expect(resposta.status).toBe(503);
+    expect(await resposta.json()).toMatchObject({ codigo: "SERVICO_NAO_CONFIGURADO" });
+    expect(upstream.requisicoes).toHaveLength(0);
+  });
+
+  it("com o modo remoto desabilitado, rejeita os cabeçalhos reservados e preserva a chamada local comum", async () => {
+    const upstream = await subir(responder201);
+    const handler = handlerRemoto(upstream.origem, { ambiente: {} });
+
+    const reservado = await handler(requisicaoRemota());
+    const comum = await handler(requisicao());
+
+    expect(reservado.status).toBe(403);
+    expect(await reservado.json()).toMatchObject({ codigo: "INGRESSO_NAO_AUTORIZADO" });
+    expect(comum.status).toBe(201);
+    expect(upstream.requisicoes).toHaveLength(1);
+  });
+
+  it("com o modo remoto habilitado, aceita o ramo local sem Origin e sem chave e rejeita a origem remota", async () => {
+    const upstream = await subir(responder201);
+    const handler = handlerRemoto(upstream.origem);
+    const local = { "X-BFF-Proxy-Proof": `local:${SEGREDO}`, "X-BFF-Ingresso-Remoto": null, Origin: null, "Idempotency-Key": null };
+
+    const legado = await handler(requisicaoRemota(undefined, local));
+    const comOrigemRemota = await handler(requisicaoRemota(undefined, { ...local, Origin: ORIGEM_REMOTA }));
+
+    expect(legado.status).toBe(201);
+    expect(upstream.requisicoes[0]?.headers["idempotency-key"]).toBeUndefined();
+    expect(comOrigemRemota.status).toBe(403);
+    expect(await comOrigemRemota.json()).toMatchObject({ codigo: "ORIGEM_NAO_PERMITIDA" });
+  });
+
+  it("no ramo local, a chave continua opcional, é encaminhada quando válida e rejeitada quando inválida", async () => {
+    const upstream = await subir(responder201);
+    const handler = handlerPara(upstream.origem);
+
+    const valida = await handler(requisicao(JSON.stringify(PAYLOAD), { "Content-Type": "application/json", "Idempotency-Key": CHAVE }));
+    const invalida = await handler(requisicao(JSON.stringify(PAYLOAD), { "Content-Type": "application/json", "Idempotency-Key": "abc" }));
+
+    expect(valida.status).toBe(201);
+    expect(upstream.requisicoes[0]?.headers["idempotency-key"]).toBe(CHAVE);
+    expect(invalida.status).toBe(400);
+    expect(await invalida.json()).toMatchObject({ codigo: "CHAVE_IDEMPOTENCIA_INVALIDA" });
+    expect(upstream.requisicoes).toHaveLength(1);
+  });
+
+  it("devolve cabeçalhos no-store e nenhum cabeçalho CORS", async () => {
+    const upstream = await subir(responder201);
+
+    const sucesso = await handlerRemoto(upstream.origem)(requisicaoRemota());
+    const recusa = await handlerRemoto(upstream.origem)(requisicaoRemota(undefined, { Origin: null }));
+
+    for (const resposta of [sucesso, recusa]) {
+      expect(resposta.headers.get("Cache-Control")).toBe("no-store");
+      expect(resposta.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(resposta.headers.get("Access-Control-Allow-Origin")).toBeNull();
+      expect(resposta.headers.get("Access-Control-Allow-Credentials")).toBeNull();
+      expect(resposta.headers.get("Set-Cookie")).toBeNull();
+    }
+  });
+});
+
+describe("ingresso remoto: respostas do backend com chave", () => {
+  it("devolve somente id, status e registradaEm no 201 e preserva o comprovante original", async () => {
+    const upstream = await subir((_req, resposta) =>
+      responderJson(resposta, 201, { id: ID, status: "RECEBIDA", registradaEm: REGISTRADA_EM, descricao: DESCRICAO }),
+    );
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota());
+
+    expect(await resposta.json()).toEqual({ id: ID, status: "RECEBIDA", registradaEm: REGISTRADA_EM });
+  });
+
+  it("preserva 409 CHAVE_IDEMPOTENCIA_CONFLITANTE sem repassar detail, instance nem título", async () => {
+    const upstream = await subir((_req, resposta) =>
+      responderJson(
+        resposta,
+        409,
+        {
+          type: "about:blank",
+          title: "Chave de idempotência em conflito",
+          status: 409,
+          detail: `interno ${DESCRICAO}`,
+          instance: "/api/v1/ocorrencias",
+          campo: "Idempotency-Key",
+          codigo: "CHAVE_IDEMPOTENCIA_CONFLITANTE",
+        },
+        "application/problem+json",
+      ),
+    );
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota());
+
+    expect(resposta.status).toBe(409);
+    const texto = await resposta.text();
+    expect(JSON.parse(texto)).toEqual({
+      codigo: "CHAVE_IDEMPOTENCIA_CONFLITANTE",
+      mensagem: "A chave de idempotência já está associada a outro conteúdo.",
+    });
+    expect(texto).not.toContain("interno");
+    expect(texto).not.toContain("instance");
+  });
+
+  it("preserva 400 CHAVE_IDEMPOTENCIA_INVALIDA vindo do backend", async () => {
+    const upstream = await subir((_req, resposta) =>
+      responderJson(resposta, 400, { campo: "Idempotency-Key", codigo: "CHAVE_IDEMPOTENCIA_INVALIDA", detail: "x" }),
+    );
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota());
+
+    expect(resposta.status).toBe(400);
+    expect(await resposta.json()).toMatchObject({ codigo: "CHAVE_IDEMPOTENCIA_INVALIDA" });
+  });
+
+  it("preserva somente campo e codigo reconhecidos no 422", async () => {
+    const upstream = await subir((_req, resposta) =>
+      responderJson(resposta, 422, { campo: "telefoneContato", codigo: "FORMATO_INVALIDO", detail: DESCRICAO }),
+    );
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota());
+
+    expect(resposta.status).toBe(422);
+    expect(await resposta.json()).toEqual({ campo: "telefoneContato", codigo: "FORMATO_INVALIDO" });
+  });
+
+  it.each([
+    ["400 sem código reconhecido", 400, { codigo: "OUTRO" }],
+    ["400 sem corpo JSON", 400, "texto"],
+    ["409 sem código reconhecido", 409, { codigo: "OUTRO" }],
+    ["404", 404, { codigo: "OCORRENCIA_NAO_ENCONTRADA" }],
+    ["500", 500, { detail: DESCRICAO }],
+  ])("trata %s como resultado indeterminado e não como rejeição conclusiva", async (_nome, status, corpo) => {
+    const upstream = await subir((_req, resposta) => responderJson(resposta, status, corpo));
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota());
+
+    expect(resposta.status).toBe(502);
+    const texto = await resposta.text();
+    expect(JSON.parse(texto)).toMatchObject({ registroIncerto: true });
+    expect(texto).not.toContain(DESCRICAO);
+  });
+
+  it("trata 201 inválido como indeterminado", async () => {
+    const upstream = await subir((_req, resposta) => responderJson(resposta, 201, { id: ID, status: "AVALIADA", registradaEm: REGISTRADA_EM }));
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota());
+
+    expect(resposta.status).toBe(502);
+    expect(await resposta.json()).toMatchObject({ codigo: "RESPOSTA_INVALIDA", registroIncerto: true });
+  });
+
+  it("não segue redirecionamento do backend nem encaminha credenciais para o destino", async () => {
+    const alvo = await subir(responder201);
+    const upstream = await subir((_req, resposta) => {
+      resposta.writeHead(307, { Location: `${alvo.origem}/api/v1/ocorrencias` });
+      resposta.end();
+    });
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota());
+
+    expect(resposta.status).toBe(502);
+    expect(alvo.requisicoes).toHaveLength(0);
+  });
+});
+
+describe("limites de corpo e conteúdo", () => {
+  it.each([
+    ["text/plain", "text/plain"],
+    ["charset diferente de UTF-8", "application/json; charset=iso-8859-1"],
+    ["parâmetro adicional", "application/json; boundary=x"],
+  ])("rejeita Content-Type %s no ingresso remoto com 415", async (_nome, tipo) => {
+    const upstream = await subir(responder201);
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota(undefined, { "Content-Type": tipo }));
+
+    expect(resposta.status).toBe(415);
+    expect(upstream.requisicoes).toHaveLength(0);
+  });
+
+  it("rejeita codificação de conteúdo diferente de identity com 415 e aceita identity", async () => {
+    const upstream = await subir(responder201);
+    const handler = handlerRemoto(upstream.origem);
+
+    const gzip = await handler(requisicaoRemota(undefined, { "Content-Encoding": "gzip" }));
+    const identity = await handler(requisicaoRemota(undefined, { "Content-Encoding": "identity" }));
+
+    expect(gzip.status).toBe(415);
+    expect(identity.status).toBe(201);
+  });
+
+  it("aceita o Content-Type com charset UTF-8", async () => {
+    const upstream = await subir(responder201);
+
+    const resposta = await handlerRemoto(upstream.origem)(
+      requisicaoRemota(undefined, { "Content-Type": 'application/json; charset="UTF-8"' }),
+    );
+
+    expect(resposta.status).toBe(201);
+  });
+
+  it("rejeita Content-Length declarado acima do limite com 413 sem ler o corpo", async () => {
+    const upstream = await subir(responder201);
+    const controlado = corpoControlado([], true);
+
+    const resposta = await handlerRemoto(upstream.origem)(
+      requisicaoComStream(controlado.corpo, { "Content-Length": String(LIMITE_BYTES + 1) }),
+    );
+
+    expect(resposta.status).toBe(413);
+    expect(controlado.lidoPeloMenosUmaVez()).toBe(false);
+  });
+
+  it("rejeita Content-Length não decimal com 400", async () => {
+    const upstream = await subir(responder201);
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota(undefined, { "Content-Length": "abc" }));
+
+    expect(resposta.status).toBe(400);
+    expect(await resposta.json()).toMatchObject({ codigo: "CORPO_INVALIDO" });
+  });
+
+  it.each([
+    ["remoto", true],
+    ["local", false],
+  ])("aceita exatamente 64 KiB e rejeita 64 KiB + 1 byte contados no stream, sem Content-Length (%s)", async (_nome, remoto) => {
+    const upstream = await subir(responder201);
+    const handler = remoto ? handlerRemoto(upstream.origem) : handlerPara(upstream.origem);
+    const criar = (bytes: Uint8Array): Request => {
+      const controlado = corpoControlado([bytes.subarray(0, 100), bytes.subarray(100)], true);
+      const extras: Record<string, string | null> = remoto ? {} : { Origin: null, "X-BFF-Ingresso-Remoto": null, "X-BFF-Proxy-Proof": null, "Idempotency-Key": null };
+      return requisicaoComStream(controlado.corpo, extras);
+    };
+
+    const noLimite = await handler(criar(corpoComBytes(LIMITE_BYTES)));
+    const acima = await handler(criar(corpoComBytes(LIMITE_BYTES + 1)));
+
+    expect(noLimite.status).toBe(201);
+    expect(acima.status).toBe(413);
+    expect(await acima.json()).toMatchObject({ codigo: "CORPO_MUITO_GRANDE" });
+    expect(upstream.requisicoes).toHaveLength(1);
+  });
+
+  it("rejeita UTF-8 malformado no fluxo idempotente com 400, sem substituição silenciosa", async () => {
+    const upstream = await subir(responder201);
+    const invalido = new Uint8Array([...new TextEncoder().encode('{"descricao":"'), 0xc3, 0x28, ...new TextEncoder().encode('"}')]);
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota(invalido));
+
+    expect(resposta.status).toBe(400);
+    expect(await resposta.json()).toMatchObject({ codigo: "CORPO_INVALIDO" });
+    expect(upstream.requisicoes).toHaveLength(0);
+  });
+
+  it("aceita UTF-8 válido com acentos e emoji, encaminhando-os sem alteração", async () => {
+    const upstream = await subir(responder201);
+    const descricao = "Ocorrência sintética ação 🚑";
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota(JSON.stringify({ ...PAYLOAD, descricao })));
+
+    expect(resposta.status).toBe(201);
+    expect(JSON.parse(upstream.requisicoes[0]?.corpo ?? "").descricao).toBe(descricao);
+  });
+});
+
+describe("prazos, cancelamento e liberação de vagas", () => {
+  it.each([
+    ["remoto", true],
+    ["local", false],
+  ])("responde 408 quando o corpo não é recebido dentro do prazo de leitura (%s)", async (_nome, remoto) => {
+    const upstream = await subir(responder201);
+    const opcoes = { prazoLeituraMs: 60 };
+    const handler = remoto ? handlerRemoto(upstream.origem, opcoes) : criarRegistroOcorrenciaHandler({ obterOrigem: () => upstream.origem, timeoutMs: 2000, ...opcoes });
+    const parcial = corpoControlado([new TextEncoder().encode('{"descricao":')]);
+    const extras: Record<string, string | null> = remoto ? {} : { Origin: null, "X-BFF-Ingresso-Remoto": null, "X-BFF-Proxy-Proof": null, "Idempotency-Key": null };
+
+    const resposta = await handler(requisicaoComStream(parcial.corpo, extras));
+
+    expect(resposta.status).toBe(408);
+    expect(await resposta.json()).toMatchObject({ codigo: "ENVIO_EXPIRADO" });
+    expect(upstream.requisicoes).toHaveLength(0);
+  });
+
+  it("responde 504 incerto quando a resposta do backend não termina de chegar", async () => {
+    const upstream = await subir((_req, resposta) => {
+      resposta.writeHead(201, { "Content-Type": "application/json" });
+      resposta.write('{"id":');
+    });
+
+    const resposta = await handlerRemoto(upstream.origem, { timeoutMs: 80 })(requisicaoRemota());
+
+    expect(resposta.status).toBe(504);
+    expect(await resposta.json()).toMatchObject({ codigo: "TEMPO_ESGOTADO", registroIncerto: true });
+  });
+
+  it("limita o prazo total do handler ao prazo configurado", async () => {
+    const upstream = await subir(() => undefined);
+    const inicio = performance.now();
+
+    const resposta = await handlerRemoto(upstream.origem, { timeoutMs: 5000, prazoTotalMs: 100 })(requisicaoRemota());
+
+    expect(resposta.status).toBe(504);
+    expect(performance.now() - inicio).toBeLessThan(2000);
+  });
+
+  it("responde 499 e aborta a chamada ao backend quando o cliente se desconecta", async () => {
+    const upstream = await subir(() => undefined);
+    const cliente = new AbortController();
+    const pendente = handlerRemoto(upstream.origem, { timeoutMs: 5000 })(requisicaoRemota(undefined, {}, cliente.signal));
+    await vi.waitFor(() => expect(upstream.requisicoes).toHaveLength(1));
+
+    cliente.abort();
+    const resposta = await pendente;
+
+    expect(resposta.status).toBe(499);
+    expect(await resposta.json()).toMatchObject({ codigo: "REQUISICAO_CANCELADA" });
+  });
+
+  it("não inicia o processamento quando o cliente já desconectou", async () => {
+    const upstream = await subir(responder201);
+    const cliente = new AbortController();
+    cliente.abort();
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota(undefined, {}, cliente.signal));
+
+    expect(resposta.status).toBe(499);
+    expect(upstream.requisicoes).toHaveLength(0);
+  });
+
+  it("recusa a quinta requisição simultânea com 429 imediato e Retry-After de 1 s, sem fila", async () => {
+    const upstream = await subir(responder201);
+    const handler = handlerRemoto(upstream.origem, { prazoLeituraMs: 5000 });
+    const pendentes = Array.from({ length: 4 }, () => corpoControlado([new TextEncoder().encode("{")]));
+    const emAndamento = pendentes.map((p) => handler(requisicaoComStream(p.corpo)));
+    await vi.waitFor(() => expect(pendentes.every((p) => p.lidoPeloMenosUmaVez())).toBe(true));
+
+    const inicio = performance.now();
+    const quinta = await handler(requisicaoRemota());
+
+    expect(performance.now() - inicio).toBeLessThan(500);
+    expect(quinta.status).toBe(429);
+    expect(quinta.headers.get("Retry-After")).toBe("1");
+    expect(await quinta.json()).toMatchObject({ codigo: "CONCORRENCIA_EXCEDIDA" });
+    expect(upstream.requisicoes).toHaveLength(0);
+
+    for (const pendente of pendentes) {
+      pendente.encerrar();
+    }
+    await Promise.all(emAndamento);
+  });
+
+  it("libera a vaga em sucesso, falha, timeout e cancelamento", async () => {
+    const respostasPorChamada: ComportamentoUpstream[] = [
+      responder201,
+      (_req, resposta) => responderJson(resposta, 500, {}),
+      () => undefined,
+      responder201,
+    ];
+    let chamada = 0;
+    const upstream = await subir((req, resposta, original) => {
+      const comportamento = respostasPorChamada[Math.min(chamada++, respostasPorChamada.length - 1)];
+      comportamento?.(req, resposta, original);
+    });
+    const handler = handlerRemoto(upstream.origem, { timeoutMs: 80 });
+
+    for (let i = 0; i < 6; i++) {
+      await handler(requisicaoRemota());
+    }
+    const cliente = new AbortController();
+    cliente.abort();
+    await handler(requisicaoRemota(undefined, {}, cliente.signal));
+    const falha = await handler(requisicaoRemota(JSON.stringify({ ...PAYLOAD, extra: 1 })));
+
+    expect(falha.status).toBe(400);
+  });
+
+  it("recusa a 13ª admissão em 60 s com 429 QUOTA_EXCEDIDA e Retry-After calculado, mesmo após falhas", async () => {
+    const upstream = await subir(responder201);
+    const relogio = { agora: 0 };
+    const handler = handlerRemoto(upstream.origem, { agora: () => relogio.agora });
+
+    for (let i = 0; i < 12; i++) {
+      relogio.agora = i * 1000;
+      const resposta = await handler(requisicaoRemota(i % 2 === 0 ? JSON.stringify({ ...PAYLOAD, extra: 1 }) : undefined));
+      expect([201, 400]).toContain(resposta.status);
+    }
+    relogio.agora = 12_000;
+    const recusada = await handler(requisicaoRemota());
+    relogio.agora = 60_000;
+    const readmitida = await handler(requisicaoRemota());
+
+    expect(recusada.status).toBe(429);
+    expect(recusada.headers.get("Retry-After")).toBe("48");
+    expect(await recusada.json()).toMatchObject({ codigo: "QUOTA_EXCEDIDA" });
+    expect(readmitida.status).toBe(201);
+  });
+
+  it("prioriza a cota quando concorrência e cota estão esgotadas ao mesmo tempo", async () => {
+    const upstream = await subir(responder201);
+    const handler = handlerRemoto(upstream.origem, { prazoLeituraMs: 5000 });
+    for (let i = 0; i < 8; i++) {
+      await handler(requisicaoRemota());
+    }
+    const pendentes = Array.from({ length: 4 }, () => corpoControlado([new TextEncoder().encode("{")]));
+    const emAndamento = pendentes.map((p) => handler(requisicaoComStream(p.corpo)));
+    await vi.waitFor(() => expect(pendentes.every((p) => p.lidoPeloMenosUmaVez())).toBe(true));
+
+    const recusada = await handler(requisicaoRemota());
+
+    expect(recusada.status).toBe(429);
+    expect(await recusada.json()).toMatchObject({ codigo: "QUOTA_EXCEDIDA" });
+    for (const pendente of pendentes) {
+      pendente.encerrar();
+    }
+    await Promise.all(emAndamento);
+  });
+
+  it("não aplica o controle de admissão ao ramo local", async () => {
+    const upstream = await subir(responder201);
+    const handler = handlerRemoto(upstream.origem);
+    const local = { "X-BFF-Proxy-Proof": `local:${SEGREDO}`, "X-BFF-Ingresso-Remoto": null, Origin: null, "Idempotency-Key": null };
+
+    for (let i = 0; i < 15; i++) {
+      expect((await handler(requisicaoRemota(undefined, local))).status).toBe(201);
+    }
+    expect((await handler(requisicaoRemota())).status).toBe(201);
+  });
+});
+
+describe("ingresso remoto: 422 e 400 do backend fora do contrato", () => {
+  it.each([
+    ["campo desconhecido", { campo: "campoInexistente", codigo: "FORMATO_INVALIDO" }],
+    ["código desconhecido", { campo: "descricao", codigo: "CODIGO_INEXISTENTE" }],
+    ["combinação inválida de campo e código conhecidos", { campo: "descricao", codigo: "METADADOS_INCOMPATIVEIS" }],
+    ["campo de outro contrato", { campo: "Idempotency-Key", codigo: "CHAVE_IDEMPOTENCIA_INVALIDA" }],
+    ["propriedade herdada de Object", { campo: "constructor", codigo: "FORMATO_INVALIDO" }],
+  ])("trata 422 com %s como indeterminado, sem repassar o par", async (_nome, corpo) => {
+    const upstream = await subir((_req, resposta) => responderJson(resposta, 422, { ...corpo, detail: DESCRICAO }));
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota());
+
+    expect(resposta.status).toBe(502);
+    const texto = await resposta.text();
+    expect(JSON.parse(texto)).toMatchObject({ codigo: "RESPOSTA_INVALIDA", registroIncerto: true });
+    expect(texto).not.toContain(corpo.campo);
+    expect(texto).not.toContain(DESCRICAO);
+  });
+
+  it.each([
+    ["telefoneContato", "FORMATO_INVALIDO"],
+    ["localizacao", "LOCALIZACAO_INSUFICIENTE"],
+    ["dispositivoNoLocal", "METADADOS_INCOMPATIVEIS"],
+  ])("preserva o par %s/%s reconhecido no 422", async (campo, codigo) => {
+    const upstream = await subir((_req, resposta) => responderJson(resposta, 422, { campo, codigo }));
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota());
+
+    expect(resposta.status).toBe(422);
+    expect(await resposta.json()).toEqual({ campo, codigo });
+  });
+
+  it("preserva 400 CORPO_INVALIDO emitido pelo backend como rejeição anterior ao caso de uso", async () => {
+    const upstream = await subir((_req, resposta) =>
+      responderJson(resposta, 400, { title: "Requisição inválida", detail: DESCRICAO, codigo: "CORPO_INVALIDO" }),
+    );
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota());
+
+    expect(resposta.status).toBe(400);
+    const texto = await resposta.text();
+    const corpo = JSON.parse(texto) as Record<string, unknown>;
+    expect(corpo.codigo).toBe("CORPO_INVALIDO");
+    expect(corpo.registroIncerto).toBeUndefined();
+    expect(texto).not.toContain(DESCRICAO);
+  });
+
+  it.each([
+    ["400 com código desconhecido", 400, { codigo: "ERRO_QUALQUER" }],
+    ["400 sem código", 400, { detail: "x" }],
+    ["400 com código de outro contrato", 400, { codigo: "PARAMETRO_INVALIDO", campo: "id" }],
+  ])("mantém %s como indeterminado", async (_nome, status, corpo) => {
+    const upstream = await subir((_req, resposta) => responderJson(resposta, status, corpo));
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoRemota());
+
+    expect(resposta.status).toBe(502);
+    expect(await resposta.json()).toMatchObject({ codigo: "RESPOSTA_INVALIDA", registroIncerto: true });
+  });
+
+  it("preserva o contrato legado sem chave: repassa o par sintaticamente válido do 422", async () => {
+    const upstream = await subir((_req, resposta) => responderJson(resposta, 422, { campo: "campoNovo", codigo: "CODIGO_NOVO" }));
+
+    const resposta = await handlerPara(upstream.origem)(requisicao());
+
+    expect(resposta.status).toBe(422);
+    expect(await resposta.json()).toEqual({ campo: "campoNovo", codigo: "CODIGO_NOVO" });
+  });
+});
+
+describe("ingresso remoto: consistência do Content-Length com os bytes recebidos", () => {
+  const CORPO = JSON.stringify(PAYLOAD);
+  const TAMANHO = new TextEncoder().encode(CORPO).byteLength;
+
+  it("aceita o Content-Length correto e a ausência do cabeçalho", async () => {
+    const upstream = await subir(responder201);
+    const handler = handlerRemoto(upstream.origem);
+
+    const correto = await handler(requisicaoRemota(CORPO, { "Content-Length": String(TAMANHO) }));
+    const ausente = await handler(requisicaoRemota(CORPO));
+
+    expect(correto.status).toBe(201);
+    expect(ausente.status).toBe(201);
+    expect(upstream.requisicoes).toHaveLength(2);
+  });
+
+  it.each([
+    ["menor que o corpo recebido", -1],
+    ["maior que o corpo recebido", 1],
+  ])("rejeita Content-Length %s com 400, sem consultar o backend", async (_nome, delta) => {
+    const upstream = await subir(responder201);
+
+    const resposta = await handlerRemoto(upstream.origem)(
+      requisicaoRemota(CORPO, { "Content-Length": String(TAMANHO + delta) }),
+    );
+
+    expect(resposta.status).toBe(400);
+    expect(await resposta.json()).toMatchObject({ codigo: "CORPO_INVALIDO" });
+    expect(upstream.requisicoes).toHaveLength(0);
+  });
+
+  it("conta bytes e não caracteres ao comparar com o declarado", async () => {
+    const upstream = await subir(responder201);
+    const corpo = JSON.stringify({ ...PAYLOAD, descricao: "Ocorrência sintética ação 🚑" });
+    const bytes = new TextEncoder().encode(corpo).byteLength;
+
+    const certo = await handlerRemoto(upstream.origem)(requisicaoRemota(corpo, { "Content-Length": String(bytes) }));
+    const errado = await handlerRemoto(upstream.origem)(requisicaoRemota(corpo, { "Content-Length": String(corpo.length) }));
+
+    expect(certo.status).toBe(201);
+    expect(errado.status).toBe(400);
+  });
+
+  it("aceita exatamente 64 KiB declarados e rejeita 64 KiB + 1 byte declarado com 413 sem ler o corpo", async () => {
+    const upstream = await subir(responder201);
+    const handler = handlerRemoto(upstream.origem);
+
+    const noLimite = await handler(
+      requisicaoComStream(corpoControlado([corpoComBytes(LIMITE_BYTES)], true).corpo, { "Content-Length": String(LIMITE_BYTES) }),
+    );
+    const controlado = corpoControlado([], true);
+    const acima = await handler(requisicaoComStream(controlado.corpo, { "Content-Length": String(LIMITE_BYTES + 1) }));
+
+    expect(noLimite.status).toBe(201);
+    expect(acima.status).toBe(413);
+    expect(controlado.lidoPeloMenosUmaVez()).toBe(false);
+  });
+
+  it("rejeita o corpo de 64 KiB + 1 byte recebido sob Content-Length de 64 KiB", async () => {
+    const upstream = await subir(responder201);
+
+    const resposta = await handlerRemoto(upstream.origem)(
+      requisicaoComStream(corpoControlado([corpoComBytes(LIMITE_BYTES + 1)], true).corpo, {
+        "Content-Length": String(LIMITE_BYTES),
+      }),
+    );
+
+    expect([400, 413]).toContain(resposta.status);
+    expect(upstream.requisicoes).toHaveLength(0);
+  });
+
+  it("preserva o contrato local: não compara o Content-Length com o corpo recebido", async () => {
+    const upstream = await subir(responder201);
+
+    const resposta = await handlerPara(upstream.origem)(
+      new Request("http://localhost:3000/api/v1/ocorrencias", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Content-Length": String(TAMANHO + 5) },
+        body: CORPO,
+      }),
+    );
+
+    expect(resposta.status).toBe(201);
+  });
+});
+
+describe("liberação do leitor do corpo da requisição", () => {
+  const MAIS_UM = new TextEncoder().encode("{");
+
+  it("libera o leitor após o sucesso", async () => {
+    const upstream = await subir(responder201);
+    const controlado = corpoControlado([new TextEncoder().encode(JSON.stringify(PAYLOAD))], true);
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoComStream(controlado.corpo));
+
+    expect(resposta.status).toBe(201);
+    expect(controlado.corpo.locked).toBe(false);
+  });
+
+  it("libera o leitor após corpo acima do limite", async () => {
+    const upstream = await subir(responder201);
+    const controlado = corpoControlado([corpoComBytes(LIMITE_BYTES + 1)], true);
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoComStream(controlado.corpo));
+
+    expect(resposta.status).toBe(413);
+    expect(controlado.corpo.locked).toBe(false);
+  });
+
+  it("libera o leitor após UTF-8 inválido", async () => {
+    const upstream = await subir(responder201);
+    const controlado = corpoControlado([new Uint8Array([0xc3, 0x28])], true);
+
+    const resposta = await handlerRemoto(upstream.origem)(requisicaoComStream(controlado.corpo));
+
+    expect(resposta.status).toBe(400);
+    expect(controlado.corpo.locked).toBe(false);
+  });
+
+  it("libera o leitor após o prazo de leitura, mesmo com o cancelamento do stream pendente", async () => {
+    const upstream = await subir(responder201);
+    const controlado = corpoControlado([MAIS_UM]);
+
+    const resposta = await handlerRemoto(upstream.origem, { prazoLeituraMs: 40 })(requisicaoComStream(controlado.corpo));
+
+    expect(resposta.status).toBe(408);
+    expect(controlado.corpo.locked).toBe(false);
+  });
+
+  it("libera o leitor e a vaga quando o cliente cancela durante a leitura", async () => {
+    const upstream = await subir(responder201);
+    const handler = handlerRemoto(upstream.origem, { prazoLeituraMs: 5000 });
+    const cliente = new AbortController();
+    const controlado = corpoControlado([MAIS_UM]);
+
+    const pendente = handler(requisicaoComStream(controlado.corpo, {}, cliente.signal));
+    await vi.waitFor(() => expect(controlado.lidoPeloMenosUmaVez()).toBe(true));
+    cliente.abort();
+    const resposta = await pendente;
+
+    expect(resposta.status).toBe(499);
+    expect(controlado.corpo.locked).toBe(false);
+    for (let i = 0; i < 4; i++) {
+      expect((await handler(requisicaoRemota())).status).toBe(201);
+    }
+  });
+
+  it("libera o leitor e a vaga quando o cancelamento do stream não termina", async () => {
+    const upstream = await subir(responder201);
+    const handler = handlerRemoto(upstream.origem, { prazoLeituraMs: 40 });
+    const corpo = new ReadableStream<Uint8Array>(
+      { pull: () => new Promise<void>(() => undefined), cancel: () => new Promise<void>(() => undefined) },
+      { highWaterMark: 0 },
+    );
+
+    const resposta = await handler(requisicaoComStream(corpo));
+
+    expect(resposta.status).toBe(408);
+    expect(corpo.locked).toBe(false);
+    for (let i = 0; i < 4; i++) {
+      expect((await handler(requisicaoRemota())).status).toBe(201);
     }
   });
 });

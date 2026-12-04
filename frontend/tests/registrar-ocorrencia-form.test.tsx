@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,8 @@ const REGISTRADA_EM = "2026-10-20T15:00:00Z";
 const DESCRICAO = "Ocorrência sintética para demonstração.";
 const TELEFONE = "+5500000000000";
 const ENDERECO = "Rua Fictícia, 100, Cidade Exemplo";
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -41,7 +43,7 @@ function textoDoErro(campo: HTMLElement): string {
   return document.getElementById(idErro ?? "")?.textContent ?? "";
 }
 function botaoEnviar(): HTMLButtonElement {
-  return screen.getByRole("button", { name: /enviar ocorrência|enviando/i }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: /enviar ocorrência|reenviar mesma tentativa|enviando/i }) as HTMLButtonElement;
 }
 function regiaoStatus(): HTMLElement {
   return screen.getByRole("status");
@@ -406,8 +408,13 @@ describe("RegistrarOcorrenciaForm — envio", () => {
       localizacao: { enderecoInformado: ENDERECO, origemEndereco: "MANUAL", enderecoConfirmado: true },
     });
     const cabecalhos = new Headers(init?.headers);
-    expect([...cabecalhos.keys()].sort()).toEqual(["accept", "content-type"]);
+    expect([...cabecalhos.keys()].sort()).toEqual(["accept", "content-type", "idempotency-key"]);
     expect(cabecalhos.get("content-type")).toBe("application/json");
+    expect(cabecalhos.get("idempotency-key")).toMatch(UUID_V4);
+    expect(init?.credentials).toBe("same-origin");
+    expect(init?.redirect).toBe("error");
+    expect(init?.cache).toBe("no-store");
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("não chama o backend Spring diretamente nem usa a origem do backend", async () => {
@@ -528,12 +535,12 @@ describe("RegistrarOcorrenciaForm — erros do BFF/backend", () => {
   });
 
   it.each([
-    ["descricao", () => campoDescricao()],
-    ["localizacao", () => campoEndereco()],
-    ["enderecoInformado", () => campoEndereco()],
-  ])("mapeia o campo %s do backend para o controle correto", async (campo, obterControle) => {
+    ["descricao", "OBRIGATORIO", () => campoDescricao()],
+    ["localizacao", "OBRIGATORIO", () => campoEndereco()],
+    ["enderecoInformado", "FORMATO_INVALIDO", () => campoEndereco()],
+  ])("mapeia o campo %s do backend para o controle correto", async (campo, codigo, obterControle) => {
     const usuario = userEvent.setup();
-    fetchMock.mockResolvedValue(resposta(422, { campo, codigo: "OBRIGATORIO" }));
+    fetchMock.mockResolvedValue(resposta(422, { campo, codigo }));
     render(<RegistrarOcorrenciaForm />);
 
     await preencher(usuario);
@@ -578,7 +585,7 @@ describe("RegistrarOcorrenciaForm — erros do BFF/backend", () => {
     expect(campoEndereco().getAttribute("aria-invalid")).toBe("false");
   });
 
-  it("trata campo 422 desconhecido com mensagem geral, sem expor o valor retornado", async () => {
+  it("trata campo 422 desconhecido como resultado incerto, sem expor o valor retornado", async () => {
     const usuario = userEvent.setup();
     fetchMock.mockResolvedValue(resposta(422, { campo: "campoInexistente", codigo: "ALGO" }));
     render(<RegistrarOcorrenciaForm />);
@@ -586,7 +593,7 @@ describe("RegistrarOcorrenciaForm — erros do BFF/backend", () => {
     await preencher(usuario);
     await usuario.click(botaoEnviar());
 
-    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/revise/i));
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i));
     expect(document.body.textContent).not.toContain("campoInexistente");
   });
 
@@ -862,7 +869,6 @@ describe("RegistrarOcorrenciaForm — falhas 5xx e resultado incerto (PWA-01-A2-
       [resposta(400, { codigo: "CORPO_INVALIDO" }), /revise os dados/i],
       [resposta(413, { codigo: "CORPO_MUITO_GRANDE" }), /grande demais/i],
       [resposta(415, { codigo: "TIPO_DE_CONTEUDO_NAO_SUPORTADO" }), /formato dos dados não é suportado/i],
-      [resposta(422, { campo: "campoInexistente", codigo: "ALGO" }), /dados não foram aceitos/i],
     ];
     for (const [resp, esperado] of casos) {
       const usuario = userEvent.setup();
@@ -997,5 +1003,505 @@ describe("RegistrarOcorrenciaForm — privacidade", () => {
 
     expect(formulario.getAttribute("noValidate")).not.toBeNull();
     expect(within(formulario).getAllByRole("textbox").length).toBe(3);
+  });
+});
+
+type Usuario = ReturnType<typeof userEvent.setup>;
+
+function chaveDaChamada(indice: number): string {
+  const init = fetchMock.mock.calls[indice]?.[1];
+  return new Headers(init?.headers).get("idempotency-key") ?? "";
+}
+
+function corpoBrutoDaChamada(indice: number): string {
+  return String(fetchMock.mock.calls[indice]?.[1]?.body);
+}
+
+function botaoPorNome(nome: string | RegExp): HTMLButtonElement {
+  return screen.getByRole("button", { name: nome }) as HTMLButtonElement;
+}
+
+function formularioBloqueado(): boolean {
+  return campoDescricao().readOnly && campoTelefone().readOnly && campoEndereco().readOnly;
+}
+
+async function enviarEFicarIncerto(usuario: Usuario): Promise<void> {
+  fetchMock.mockRejectedValueOnce(new TypeError("falha de rede"));
+  await preencher(usuario);
+  await usuario.click(botaoEnviar());
+  await waitFor(() => expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i));
+}
+
+describe("RegistrarOcorrenciaForm — tentativa idempotente (DEPLOY-03.2-B)", () => {
+  it("gera uma chave UUID v4 por tentativa e uma nova chave para o registro seguinte", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockImplementation(async () => confirmada());
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/registro recebido/i));
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    expect(chaveDaChamada(0)).toMatch(UUID_V4);
+    expect(chaveDaChamada(1)).toMatch(UUID_V4);
+    expect(chaveDaChamada(0)).not.toBe(chaveDaChamada(1));
+  });
+
+  it("bloqueia envios concorrentes pela mesma interface antes de qualquer await", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
+    render(<RegistrarOcorrenciaForm />);
+    await preencher(usuario);
+
+    const formulario = botaoEnviar().closest("form") as HTMLFormElement;
+    await act(async () => {
+      fireEvent.submit(formulario);
+      fireEvent.submit(formulario);
+      fireEvent.submit(formulario);
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("reenvia manualmente a mesma chave e exatamente o mesmo JSON após falha de rede, e confirma sem duplicar", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await enviarEFicarIncerto(usuario);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(formularioBloqueado()).toBe(true);
+    expect(botaoPorNome("Reenviar mesma tentativa").disabled).toBe(false);
+
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/registro recebido/i));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(chaveDaChamada(1)).toBe(chaveDaChamada(0));
+    expect(corpoBrutoDaChamada(1)).toBe(corpoBrutoDaChamada(0));
+    expect(regiaoStatus().textContent).toContain(ID);
+    expect(campoDescricao().value).toBe("");
+    expect(campoDescricao().readOnly).toBe(false);
+  });
+
+  it("confirma com o comprovante original sem recalcular identificador ou data", async () => {
+    const usuario = userEvent.setup();
+    const original = "11111111-2222-4333-8444-555555555555";
+    render(<RegistrarOcorrenciaForm />);
+    await enviarEFicarIncerto(usuario);
+
+    fetchMock.mockResolvedValueOnce(resposta(201, { id: original, status: "RECEBIDA", registradaEm: "2025-01-02T03:04:05Z" }));
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+
+    await waitFor(() => expect(regiaoStatus().textContent).toContain(original));
+  });
+
+  it("não usa armazenamento do navegador nem Math.random para a tentativa", async () => {
+    const usuario = userEvent.setup();
+    const aleatorio = vi.spyOn(Math, "random");
+    const gravacao = vi.spyOn(Storage.prototype, "setItem");
+    render(<RegistrarOcorrenciaForm />);
+
+    await enviarEFicarIncerto(usuario);
+
+    expect(aleatorio).not.toHaveBeenCalled();
+    expect(gravacao).not.toHaveBeenCalled();
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("não envia nada quando a API criptográfica está indisponível e preserva o rascunho editável", async () => {
+    const usuario = userEvent.setup();
+    vi.stubGlobal("crypto", {});
+    const aleatorio = vi.spyOn(Math, "random");
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(aleatorio).not.toHaveBeenCalled();
+    expect(regiaoStatus().textContent).toMatch(/nada foi enviado/i);
+    expect(campoDescricao().value).toBe(DESCRICAO);
+    expect(formularioBloqueado()).toBe(false);
+    expect(botaoEnviar().textContent).toMatch(/enviar ocorrência/i);
+  });
+
+  it("informa a perda da tentativa ao recarregar, sem localStorage, e não reenvia sozinho com o passar do tempo", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const usuario = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<RegistrarOcorrenciaForm />);
+    await enviarEFicarIncerto(usuario);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      window.dispatchEvent(new Event("online"));
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(regiaoStatus().textContent).toMatch(/não recarregue nem feche/i);
+  });
+
+  it.each([
+    ["201 inválido", () => resposta(201, { id: ID, status: "AVALIADA", registradaEm: REGISTRADA_EM })],
+    ["201 com propriedade adicional", () => resposta(201, { id: ID, status: "RECEBIDA", registradaEm: REGISTRADA_EM, extra: 1 })],
+    ["502", () => resposta(502, { codigo: "FALHA_DE_COMUNICACAO", registroIncerto: true })],
+    ["504", () => resposta(504, { codigo: "TEMPO_ESGOTADO", registroIncerto: true })],
+    ["400 sem código reconhecido", () => resposta(400, { codigo: "OUTRO" })],
+    ["429 sem código reconhecido", () => resposta(429, { codigo: "OUTRO" })],
+    ["403 sem código reconhecido", () => resposta(403, {})],
+  ])("trata %s como resultado indeterminado e preserva chave e corpo para o reenvio", async (_nome, criarResposta) => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(criarResposta());
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i));
+    expect(formularioBloqueado()).toBe(true);
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(chaveDaChamada(1)).toBe(chaveDaChamada(0));
+    expect(corpoBrutoDaChamada(1)).toBe(corpoBrutoDaChamada(0));
+  });
+
+  it.each([
+    ["400", () => resposta(400, { codigo: "CORPO_INVALIDO" })],
+    ["422", () => resposta(422, { campo: "telefoneContato", codigo: "FORMATO_INVALIDO" })],
+    ["429", () => resposta(429, { codigo: "QUOTA_EXCEDIDA" })],
+    ["503", () => resposta(503, { codigo: "SERVICO_NAO_CONFIGURADO" })],
+  ])("uma rejeição %s posterior não resolve a incerteza anterior", async (_nome, criarResposta) => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await enviarEFicarIncerto(usuario);
+
+    fetchMock.mockResolvedValueOnce(criarResposta());
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/ainda pode ter sido registrada/i));
+    expect(formularioBloqueado()).toBe(true);
+    expect(screen.queryByText(/corrija os campos/i)).toBeNull();
+    expect(botaoPorNome("Iniciar nova tentativa")).toBeTruthy();
+    expect(chaveDaChamada(1)).toBe(chaveDaChamada(0));
+  });
+
+  it("429 sem incerteza anterior preserva a tentativa, informa Retry-After e permite reenviar a mesma chave", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ codigo: "QUOTA_EXCEDIDA" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "17" },
+      }),
+    );
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/aguarde 17 s/i));
+    expect(regiaoStatus().textContent).not.toMatch(/pode ter sido registrada/i);
+    expect(formularioBloqueado()).toBe(true);
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/registro recebido/i));
+    expect(chaveDaChamada(1)).toBe(chaveDaChamada(0));
+  });
+
+  it("503 SERVICO_NAO_CONFIGURADO permite novo envio manual da mesma tentativa", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(resposta(503, { codigo: "SERVICO_NAO_CONFIGURADO" }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/indisponível no momento/i));
+    expect(botaoPorNome("Reenviar mesma tentativa").disabled).toBe(false);
+  });
+
+  it("sem incerteza, “Iniciar nova tentativa” libera a edição imediatamente e a próxima chave é outra", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(resposta(429, { codigo: "CONCORRENCIA_EXCEDIDA" }));
+    render(<RegistrarOcorrenciaForm />);
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/envios demais/i));
+
+    await usuario.click(botaoPorNome("Iniciar nova tentativa"));
+
+    expect(screen.queryByRole("group", { name: /confirmar nova tentativa/i })).toBeNull();
+    expect(formularioBloqueado()).toBe(false);
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.type(campoDescricao(), " Complemento.");
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(chaveDaChamada(1)).not.toBe(chaveDaChamada(0));
+    expect(corpoBrutoDaChamada(1)).not.toBe(corpoBrutoDaChamada(0));
+  });
+
+  it("409 preserva o contexto, não cria chave nova, bloqueia o reenvio e exige confirmação para descartar", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(resposta(409, { codigo: "CHAVE_IDEMPOTENCIA_CONFLITANTE" }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/associada a outro conteúdo/i));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(botaoPorNome("Reenviar mesma tentativa").disabled).toBe(true);
+    expect(formularioBloqueado()).toBe(true);
+    expect(campoDescricao().value).toBe(DESCRICAO);
+
+    await usuario.click(botaoPorNome("Iniciar nova tentativa"));
+    expect(screen.getByRole("group", { name: /confirmar nova tentativa/i }).textContent).toMatch(/duplicado/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("com incerteza, o descarte exige confirmação explícita, preserva o rascunho editável e gera outra chave só no próximo envio", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await enviarEFicarIncerto(usuario);
+
+    await usuario.click(botaoPorNome("Iniciar nova tentativa"));
+    const grupo = screen.getByRole("group", { name: /confirmar nova tentativa/i });
+    expect(grupo.textContent).toMatch(/pode criar um registro duplicado/i);
+    expect(formularioBloqueado()).toBe(true);
+
+    await usuario.click(botaoPorNome("Manter tentativa atual"));
+    expect(screen.queryByRole("group", { name: /confirmar nova tentativa/i })).toBeNull();
+    expect(formularioBloqueado()).toBe(true);
+
+    await usuario.click(botaoPorNome("Iniciar nova tentativa"));
+    await usuario.click(botaoPorNome("Confirmar nova tentativa"));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(formularioBloqueado()).toBe(false);
+    expect(campoDescricao().value).toBe(DESCRICAO);
+    expect(campoTelefone().value).toBe(TELEFONE);
+    expect(campoEndereco().value).toBe(ENDERECO);
+    expect(botaoEnviar().textContent).toMatch(/enviar ocorrência/i);
+
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(chaveDaChamada(1)).not.toBe(chaveDaChamada(0));
+  });
+
+  it("422 na primeira tentativa libera a edição, mostra o campo e usa outra chave no envio corrigido", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(resposta(422, { campo: "telefoneContato", codigo: "FORMATO_INVALIDO" }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(textoDoErro(campoTelefone())).toMatch(/formato internacional/i));
+    expect(formularioBloqueado()).toBe(false);
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(chaveDaChamada(1)).not.toBe(chaveDaChamada(0));
+  });
+
+  it.each([
+    ["400 CORPO_INVALIDO", () => resposta(400, { codigo: "CORPO_INVALIDO" }), /não foi confirmado/i],
+    ["413", () => resposta(413, { codigo: "CORPO_MUITO_GRANDE" }), /grande demais/i],
+    ["415", () => resposta(415, { codigo: "TIPO_DE_CONTEUDO_NAO_SUPORTADO" }), /formato dos dados/i],
+  ])("%s na primeira tentativa é rejeição conclusiva e libera a edição", async (_nome, criarResposta, texto) => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(criarResposta());
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(texto));
+    expect(formularioBloqueado()).toBe(false);
+    expect(screen.queryByRole("button", { name: "Iniciar nova tentativa" })).toBeNull();
+  });
+
+  it("não permite alterar o formulário nem acionar os controles de localização enquanto há incerteza", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await enviarEFicarIncerto(usuario);
+
+    await usuario.type(campoDescricao(), "alteração");
+
+    expect(campoDescricao().value).toBe(DESCRICAO);
+    for (const nome of ["Endereço confirmado", "Usar minha localização"]) {
+      expect(botaoPorNome(nome).disabled).toBe(true);
+    }
+  });
+
+  it("não deixa a tentativa descartada interferir na seguinte e envia com credentials same-origin e redirect error", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await enviarEFicarIncerto(usuario);
+    await usuario.click(botaoPorNome("Iniciar nova tentativa"));
+    await usuario.click(botaoPorNome("Confirmar nova tentativa"));
+
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const init = fetchMock.mock.calls[1]?.[1];
+    expect(init?.credentials).toBe("same-origin");
+    expect(init?.redirect).toBe("error");
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/registro recebido/i));
+  });
+});
+
+describe("RegistrarOcorrenciaForm — 422 fora do contrato e incerteza preservada (DEPLOY-03.2-B-R1)", () => {
+  it.each([
+    ["campo desconhecido", { campo: "campoInexistente", codigo: "FORMATO_INVALIDO" }],
+    ["código desconhecido", { campo: "descricao", codigo: "CODIGO_INEXISTENTE" }],
+    ["combinação inválida de campo e código conhecidos", { campo: "descricao", codigo: "METADADOS_INCOMPATIVEIS" }],
+  ])("422 com %s preserva a tentativa, bloqueia o formulário e permite reenvio manual com a mesma chave e o mesmo JSON", async (_nome, corpo) => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(resposta(422, corpo));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i));
+    expect(formularioBloqueado()).toBe(true);
+    expect(botaoPorNome("Iniciar nova tentativa")).toBeTruthy();
+    expect(screen.queryByText(/corrija os campos/i)).toBeNull();
+    expect(document.body.textContent).not.toContain(corpo.campo);
+
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/registro recebido/i));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(chaveDaChamada(1)).toBe(chaveDaChamada(0));
+    expect(corpoBrutoDaChamada(1)).toBe(corpoBrutoDaChamada(0));
+  });
+
+  it("422 reconhecido na primeira tentativa continua sendo rejeição conclusiva do campo", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(resposta(422, { campo: "descricao", codigo: "TAMANHO_EXCEDIDO" }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(textoDoErro(campoDescricao())).toMatch(/no máximo/i));
+    expect(formularioBloqueado()).toBe(false);
+  });
+
+  it("422 reconhecido após incerteza anterior preserva a chave, o JSON e a incerteza", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await enviarEFicarIncerto(usuario);
+
+    fetchMock.mockResolvedValueOnce(resposta(422, { campo: "descricao", codigo: "OBRIGATORIO" }));
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/ainda pode ter sido registrada/i));
+    expect(formularioBloqueado()).toBe(true);
+    expect(screen.queryByText(/corrija os campos/i)).toBeNull();
+    expect(chaveDaChamada(1)).toBe(chaveDaChamada(0));
+    expect(corpoBrutoDaChamada(1)).toBe(corpoBrutoDaChamada(0));
+
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/registro recebido/i));
+    expect(chaveDaChamada(2)).toBe(chaveDaChamada(0));
+  });
+
+  it("400 CORPO_INVALIDO reconhecido na primeira tentativa é rejeição conclusiva", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(resposta(400, { codigo: "CORPO_INVALIDO" }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/não foi confirmado/i));
+    expect(formularioBloqueado()).toBe(false);
+  });
+
+  it("400 CORPO_INVALIDO após incerteza anterior preserva a incerteza", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await enviarEFicarIncerto(usuario);
+
+    fetchMock.mockResolvedValueOnce(resposta(400, { codigo: "CORPO_INVALIDO" }));
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/ainda pode ter sido registrada/i));
+    expect(formularioBloqueado()).toBe(true);
+    expect(chaveDaChamada(1)).toBe(chaveDaChamada(0));
+  });
+
+  it("400 desconhecido preserva a tentativa como incerta", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(resposta(400, { codigo: "ERRO_QUALQUER" }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i));
+    expect(formularioBloqueado()).toBe(true);
+  });
+
+  it.each([
+    ["CHAVE_IDEMPOTENCIA_INVALIDA"],
+    ["CHAVE_IDEMPOTENCIA_AUSENTE"],
+  ])("falha de cabeçalho %s após incerteza anterior não descarta o contexto", async (codigo) => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await enviarEFicarIncerto(usuario);
+
+    fetchMock.mockResolvedValueOnce(resposta(400, { codigo }));
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/ainda pode ter sido registrada/i));
+    expect(formularioBloqueado()).toBe(true);
+    expect(chaveDaChamada(1)).toBe(chaveDaChamada(0));
+    expect(corpoBrutoDaChamada(1)).toBe(corpoBrutoDaChamada(0));
+  });
+
+  it("201 com data inexistente não confirma a ocorrência e preserva a tentativa", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(resposta(201, { id: ID, status: "RECEBIDA", registradaEm: "2026-02-30T00:00:00Z" }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i));
+    expect(regiaoStatus().textContent).not.toMatch(/registro recebido/i);
+    expect(regiaoStatus().textContent).not.toContain(ID);
+    expect(formularioBloqueado()).toBe(true);
+    expect(campoDescricao().value).toBe(DESCRICAO);
+
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/registro recebido/i));
+    expect(chaveDaChamada(1)).toBe(chaveDaChamada(0));
+    expect(corpoBrutoDaChamada(1)).toBe(corpoBrutoDaChamada(0));
+  });
+
+  it("201 válido confirma com o comprovante original", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(resposta(201, { id: ID, status: "RECEBIDA", registradaEm: "2028-02-29T10:00:00.123456Z" }));
+    render(<RegistrarOcorrenciaForm />);
+
+    await preencher(usuario);
+    await usuario.click(botaoEnviar());
+
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/registro recebido/i));
+    expect(regiaoStatus().textContent).toContain(ID);
   });
 });

@@ -145,19 +145,15 @@ export function InstalarAplicativo() {
             Como instalar
           </button>
           <div id={idDaOrientacao} className="publicoInstalacaoOrientacao" hidden={!orientacaoAberta}>
-            <p>No Safari do iPhone ou do iPad, a instalação é opcional e feita por você:</p>
-            <ol>
-              <li>
-                Toque em <strong>Compartilhar</strong>, na barra do Safari ou no menu <strong>…</strong>, conforme a
-                versão do iOS.
-              </li>
-              <li>
-                Escolha <strong>Adicionar à Tela de Início</strong>.
-              </li>
-              <li>
-                Confirme em <strong>Adicionar</strong>.
-              </li>
-            </ol>
+            <p>
+              <strong>Como instalar o aplicativo</strong>
+            </p>
+            <p>No navegador do seu telefone ou tablet, a instalação é opcional e feita por você.</p>
+            <p>
+              Quando disponível, acesse o menu do navegador e selecione a opção de instalar o aplicativo ou adicioná-lo à
+              tela inicial.
+            </p>
+            <p>Você também pode utilizar o sistema diretamente pelo navegador, sem precisar instalar.</p>
           </div>
         </>
       ) : null}

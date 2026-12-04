@@ -105,7 +105,7 @@ function opcao(nome: string): HTMLInputElement {
 }
 
 function botaoRegistrar(): HTMLButtonElement {
-  return screen.getByRole("button", { name: /enviar ocorrência|enviando/i }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: /enviar ocorrência|reenviar mesma tentativa|enviando/i }) as HTMLButtonElement;
 }
 
 function desabilitado(botao: HTMLButtonElement): boolean {
@@ -729,8 +729,25 @@ describe("revisão da transcrição — aplicação duplicada", () => {
     await usuario.click(botaoRegistrar());
 
     expect(desabilitado(botaoAudio("Aplicar à descrição"))).toBe(true);
-    await act(async () => concluirRegistro(json(503, { codigo: "OUTRO" })));
+    await act(async () => concluirRegistro(json(400, { codigo: "CORPO_INVALIDO" })));
     expect(desabilitado(botaoAudio("Aplicar à descrição"))).toBe(false);
+    expect(campos().descricao.value).toBe(DESCRICAO);
+  });
+});
+
+describe("revisão da transcrição — tentativa de registro bloqueada por incerteza", () => {
+  it("mantém a aplicação bloqueada enquanto há resultado incerto e não altera a descrição", async () => {
+    const usuario = userEvent.setup();
+    registro = async () => json(503, { codigo: "OUTRO" });
+    render(<RegistrarOcorrenciaForm />);
+    await preencherTudo(usuario);
+    await transcrever(usuario);
+    await usuario.click(opcao("Acrescentar à descrição"));
+
+    await usuario.click(botaoRegistrar());
+    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/pode ter sido registrada/i));
+
+    expect(desabilitado(botaoAudio("Aplicar à descrição"))).toBe(true);
     expect(campos().descricao.value).toBe(DESCRICAO);
   });
 });

@@ -210,7 +210,7 @@ function documentoErro(codigo: CodigoErroAutenticacao): string {
     "<head>",
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    '<meta name="color-scheme" content="light dark">',
+    '<meta name="color-scheme" content="light">',
     '<meta name="robots" content="noindex">',
     '<link rel="icon" href="/icon.png" type="image/png">',
     "<title>Acesso profissional não concluído</title>",

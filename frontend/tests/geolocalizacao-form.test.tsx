@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -100,7 +100,7 @@ function campoEndereco(): HTMLInputElement {
   return screen.getByLabelText(/^endereço/i) as HTMLInputElement;
 }
 function botaoEnviar(): HTMLButtonElement {
-  return screen.getByRole("button", { name: /enviar ocorrência|enviando/i }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: /enviar ocorrência|reenviar mesma tentativa|enviando/i }) as HTMLButtonElement;
 }
 function regiaoStatus(): HTMLElement {
   return screen.getByRole("status");
@@ -875,7 +875,7 @@ describe("Geolocalização — desfechos do envio", () => {
     expect(getCurrentPosition).toHaveBeenCalledTimes(1);
     expect(watchPosition).not.toHaveBeenCalled();
     expect(textoDaLocalizacao()).toContain("-22,12346");
-    expect(botaoRemover().disabled).toBe(false);
+    expect(botaoRemover().disabled).toBe(true);
     expect(campoDescricao().value).toBe(DESCRICAO);
     expect(campoTelefone().value).toBe(TELEFONE);
     expect(campoEndereco().value).toBe(ENDERECO);
@@ -893,7 +893,7 @@ describe("Geolocalização — desfechos do envio", () => {
 
     await waitFor(() => expect(regiaoStatus().textContent).toMatch(/não foi possível confirmar/i));
     expect(textoDaLocalizacao()).toContain("Latitude");
-    expect(botaoRemover().disabled).toBe(false);
+    expect(botaoRemover().disabled).toBe(true);
   });
 
   it("preserva as coordenadas quando o backend rejeita o registro com 422", async () => {
@@ -1371,7 +1371,7 @@ describe("Declaração sobre o dispositivo (REG-01-C)", () => {
 
   it("remover as coordenadas desfaz o erro da pergunta apontado pelo serviço", async () => {
     const usuario = userEvent.setup();
-    fetchMock.mockResolvedValue(resposta(422, { campo: "dispositivoNoLocal", codigo: "INCOMPATIVEL" }));
+    fetchMock.mockResolvedValue(resposta(422, { campo: "dispositivoNoLocal", codigo: "METADADOS_INCOMPATIVEIS" }));
     render(<RegistrarOcorrenciaForm />);
 
     await preencherObrigatorios(usuario, null);
@@ -1663,7 +1663,7 @@ describe("Sugestão de endereço — consulta (REG-01-C)", () => {
     expect(url).toBe(ROTA_SUGESTAO);
     expect(init?.method).toBe("POST");
     expect(init?.body).toBe('{"latitude":0,"longitude":0}');
-    expect(init?.credentials).toBe("omit");
+    expect(init?.credentials).toBe("same-origin");
     expect(init?.cache).toBe("no-store");
     expect(init?.redirect).toBe("error");
     expect(init?.signal).toBeInstanceOf(AbortSignal);
@@ -2734,6 +2734,180 @@ describe("Sugestão de endereço — contrato de saída do BFF (REG-01-C-R1)", (
     await pedidoDeSugestao(0).responder(disponivel(" "));
     await usuario.click(botaoEnviar());
 
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(corpoEnviado().localizacao).toStrictEqual({ latitude: LATITUDE, longitude: LONGITUDE, ...METADADOS_GPS });
+  });
+});
+
+function botaoPorNome(nome: string): HTMLButtonElement {
+  return screen.getByRole("button", { name: nome }) as HTMLButtonElement;
+}
+
+function corpoBruto(chamada: number): string {
+  return String(fetchMock.mock.calls[chamada]?.[1]?.body);
+}
+
+async function enviarComCapturaPendenteEFicarIncerto(usuario: Usuario): Promise<void> {
+  fetchMock.mockRejectedValueOnce(new TypeError("falha de rede"));
+  await preencherObrigatorios(usuario);
+  await declarar(usuario, "Sim");
+  await usuario.click(botaoUsarLocalizacao());
+  expect(pedidos).toHaveLength(1);
+  await usuario.click(botaoEnviar());
+  await waitFor(() => expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i));
+}
+
+describe("Geolocalização e sugestão — eventos atrasados diante de uma tentativa congelada", () => {
+  it("uma posição entregue após o bloqueio não altera o rascunho nem o reenvio da mesma tentativa", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await enviarComCapturaPendenteEFicarIncerto(usuario);
+    const antes = corpoBruto(0);
+
+    entregarSucesso(0);
+
+    expect(screen.queryByRole("button", { name: "Remover localização" })).toBeNull();
+    expect(textoDaLocalizacao()).not.toContain("Latitude");
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(corpoBruto(1)).toBe(antes);
+    expect(corpoBruto(1)).not.toContain(String(LATITUDE));
+  });
+
+  it("uma falha de posição entregue após o bloqueio não altera a mensagem nem o estado da localização", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await enviarComCapturaPendenteEFicarIncerto(usuario);
+    const mensagem = regiaoStatus().textContent;
+    const localizacaoAntes = textoDaLocalizacao();
+
+    entregarFalha(0, 1);
+
+    expect(regiaoStatus().textContent).toBe(mensagem);
+    expect(textoDaLocalizacao()).toBe(localizacaoAntes);
+  });
+
+  it("uma sugestão de endereço respondida após o bloqueio não aparece nem altera o endereço", async () => {
+    const usuario = userEvent.setup();
+    let responderSugestao: (resposta: Response) => void = () => undefined;
+    sugestaoMock.mockImplementation(() => new Promise<Response>((resolver) => (responderSugestao = resolver)));
+    fetchMock.mockRejectedValueOnce(new TypeError("falha de rede"));
+    render(<RegistrarOcorrenciaForm />);
+    await preencherObrigatorios(usuario);
+    await capturarEntregando(usuario, 0, 0);
+    await waitFor(() => expect(sugestaoMock).toHaveBeenCalledTimes(1));
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i));
+    const antes = corpoBruto(0);
+
+    await act(async () => responderSugestao(resposta(200, { situacao: "DISPONIVEL", enderecoSugerido: "Rua Sintética Alfa, 10" })));
+
+    expect(screen.queryByText(/sugestão demonstrativa, ainda não confirmada/i)).toBeNull();
+    expect(campoEndereco().value).toBe(ENDERECO);
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoPorNome("Reenviar mesma tentativa"));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(corpoBruto(1)).toBe(antes);
+  });
+
+  it("eventos da tentativa descartada não modificam a tentativa seguinte", async () => {
+    const usuario = userEvent.setup();
+    render(<RegistrarOcorrenciaForm />);
+    await enviarComCapturaPendenteEFicarIncerto(usuario);
+    await usuario.click(botaoPorNome("Iniciar nova tentativa"));
+    await usuario.click(botaoPorNome("Confirmar nova tentativa"));
+
+    entregarSucesso(0);
+
+    expect(screen.queryByRole("button", { name: "Remover localização" })).toBeNull();
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(botaoEnviar());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(corpoBruto(1)).not.toContain(String(LATITUDE));
+  });
+});
+
+describe("Geolocalização — atualização enfileirada imediatamente antes do envio (DEPLOY-03.2-B-R1)", () => {
+  function entregarSemFlush(indice: number): void {
+    const pedido = pedidos[indice];
+    if (pedido === undefined) throw new Error(`pedido ${indice} inexistente`);
+    const ambiente = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const anterior = ambiente.IS_REACT_ACT_ENVIRONMENT;
+    ambiente.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      pedido.sucesso(posicao(LATITUDE, LONGITUDE));
+    } finally {
+      ambiente.IS_REACT_ACT_ENVIRONMENT = anterior;
+    }
+  }
+
+  function formulario(): HTMLFormElement {
+    return botaoEnviar().closest("form") as HTMLFormElement;
+  }
+
+  function corpoBruto(chamada: number): string {
+    return String(fetchMock.mock.calls[chamada]?.[1]?.body);
+  }
+
+  it("o rascunho bloqueado corresponde ao JSON serializado e os reenvios o preservam", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockRejectedValueOnce(new TypeError("falha de rede"));
+    render(<RegistrarOcorrenciaForm />);
+    await preencherObrigatorios(usuario);
+    await declarar(usuario, "Sim");
+    await usuario.click(botaoUsarLocalizacao());
+    expect(pedidos).toHaveLength(1);
+
+    entregarSemFlush(0);
+    await act(async () => {
+      fireEvent.submit(formulario());
+    });
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/pode ter sido registrada/i));
+    const serializado = corpoEnviado().localizacao;
+    const serializouCoordenadas = serializado.latitude !== undefined || serializado.longitude !== undefined;
+    expect(serializouCoordenadas).toBe(false);
+    expect(serializado.precisaoMetros).toBeUndefined();
+    expect(serializado.origemCoordenadas).toBeUndefined();
+    expect(temBotao("Remover localização")).toBe(false);
+    expect(textoDaLocalizacao()).not.toContain(String(LATITUDE));
+    expect(campoDescricao().readOnly).toBe(true);
+
+    const primeiro = corpoBruto(0);
+    fetchMock.mockRejectedValueOnce(new TypeError("falha de rede"));
+    await usuario.click(screen.getByRole("button", { name: "Reenviar mesma tentativa" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(regiaoStatus().textContent).toMatch(/ainda pode ter sido registrada/i));
+    fetchMock.mockResolvedValueOnce(confirmada());
+    await usuario.click(screen.getByRole("button", { name: "Reenviar mesma tentativa" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(corpoBruto(1)).toBe(primeiro);
+    expect(corpoBruto(2)).toBe(primeiro);
+    const chaves = [0, 1, 2].map((i) => new Headers(fetchMock.mock.calls[i]?.[1]?.headers).get("idempotency-key"));
+    expect(new Set(chaves).size).toBe(1);
+    expect(temBotao("Remover localização")).toBe(false);
+  });
+
+  it("sem endereço, o envio sobre o estado anterior é recusado e o GPS entregue em seguida entra no envio seguinte", async () => {
+    const usuario = userEvent.setup();
+    fetchMock.mockResolvedValue(confirmada());
+    render(<RegistrarOcorrenciaForm />);
+    await preencherObrigatorios(usuario, null);
+    await declarar(usuario, "Sim");
+    await usuario.click(botaoUsarLocalizacao());
+
+    entregarSemFlush(0);
+    await act(async () => {
+      fireEvent.submit(formulario());
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(temBotao("Remover localização")).toBe(true));
+    expect(campoDescricao().readOnly).toBe(false);
+
+    await usuario.click(botaoEnviar());
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(corpoEnviado().localizacao).toStrictEqual({ latitude: LATITUDE, longitude: LONGITUDE, ...METADADOS_GPS });
   });

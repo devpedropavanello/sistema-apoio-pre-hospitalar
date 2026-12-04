@@ -127,46 +127,9 @@
   grid-template-columns: var(--largura-lateral) minmax(0, 1fr);
   min-height: 100vh;
   min-height: 100dvh;
+  color-scheme: light;
   background: var(--cor-fundo);
   color: var(--cor-texto);
-}
-
-@media (prefers-color-scheme: dark) {
-  .portal {
-    --cor-primaria: #ff7b7b;
-    --cor-primaria-forte: #ff9c9c;
-    --cor-primaria-suave: #3a1c20;
-    --cor-primaria-contorno: rgb(255 123 123 / 22%);
-    --cor-fundo: #101317;
-    --cor-superficie: #181c22;
-    --cor-superficie-elevada: #1f242b;
-    --cor-titulo: #eef1f5;
-    --cor-texto: #dde2e8;
-    --cor-dica: #aab4c1;
-    --cor-borda: #2e353f;
-    --cor-borda-forte: #4a5361;
-    --cor-borda-campo: #768190;
-    --cor-neutro-suave: #2a3038;
-    --cor-sucesso: #7fd99a;
-    --cor-sucesso-suave: #173323;
-    --cor-sucesso-borda: #2f6a43;
-    --cor-atencao: #f3c86b;
-    --cor-atencao-suave: #33280f;
-    --cor-atencao-borda: #6d5420;
-    --cor-informacao: #a8c7fa;
-    --cor-informacao-suave: #172440;
-    --cor-informacao-borda: #34507f;
-    --cor-erro: #ffb4ab;
-    --cor-erro-suave: #3a1a19;
-    --cor-erro-borda: #7c3631;
-    --cor-indicador-sessao: #6dd58c;
-    --cor-foco: #a8c7fa;
-    --cor-botao: #c7202c;
-    --cor-botao-texto: #ffffff;
-    --cor-onda: #c7202c;
-    --sombra-suave: 0 1px 2px rgb(0 0 0 / 40%);
-    --sombra-cartao: 0 1px 3px rgb(0 0 0 / 45%);
-  }
 }
 
 .somenteLeitor {
