@@ -1,5 +1,7 @@
 package br.com.pavanello.prehospitalar.ocorrencia.infrastructure.web;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -45,6 +47,8 @@ public class OcorrenciaController {
 
     private static final String PAGE_PADRAO = "0";
     private static final String SIZE_PADRAO = "20";
+    private static final String CABECALHO_INCLUIR_AVALIACAO = "X-Incluir-Avaliacao";
+    private static final String VALOR_INCLUIR_AVALIACAO = "true";
     private static final Pattern UUID_CANONICO = Pattern.compile(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
@@ -96,12 +100,14 @@ public class OcorrenciaController {
     }
 
     @GetMapping(path = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<OcorrenciaDetalheResponse> consultar(@PathVariable("id") String id) {
+    public ResponseEntity<OcorrenciaDetalheResponse> consultar(
+            @PathVariable("id") String id,
+            HttpServletRequest requisicao) {
         var detalhe = consultarOcorrenciaUseCase.consultar(new OcorrenciaId(identificadorDe(id)));
 
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
-                .body(OcorrenciaDetalheResponse.fromResult(detalhe));
+                .body(OcorrenciaDetalheResponse.fromResult(detalhe, solicitaAvaliacao(requisicao)));
     }
 
     @PostMapping(
@@ -120,6 +126,11 @@ public class OcorrenciaController {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(AvaliarOcorrenciaResponse.fromResult(resultado));
+    }
+
+    private static boolean solicitaAvaliacao(HttpServletRequest requisicao) {
+        List<String> valores = Collections.list(requisicao.getHeaders(CABECALHO_INCLUIR_AVALIACAO));
+        return valores.size() == 1 && VALOR_INCLUIR_AVALIACAO.equals(valores.getFirst());
     }
 
     private static UUID identificadorDe(String texto) {

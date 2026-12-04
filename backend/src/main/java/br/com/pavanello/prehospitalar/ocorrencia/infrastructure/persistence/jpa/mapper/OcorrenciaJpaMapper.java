@@ -75,8 +75,18 @@ public final class OcorrenciaJpaMapper {
                 entidadeValidada.getTelefoneContato(),
                 toLocalizacao(entidadeValidada),
                 entidadeValidada.getStatus(),
-                entidadeValidada.getRegistradaEm()
+                entidadeValidada.getRegistradaEm(),
+                toAvaliacaoDetalhe(entidadeValidada)
         );
+    }
+
+    private static OcorrenciaDetalheResult.Avaliacao toAvaliacaoDetalhe(OcorrenciaJpaEntity entity) {
+        if (entity.getStatus() != StatusOcorrencia.AVALIADA
+                || entity.getAvaliacaoObservacoes() == null
+                || entity.getAvaliadaEm() == null) {
+            return null;
+        }
+        return new OcorrenciaDetalheResult.Avaliacao(entity.getAvaliacaoObservacoes(), entity.getAvaliadaEm());
     }
 
     public OcorrenciaResumoResult toResumo(OcorrenciaResumoProjecao projecao) {
