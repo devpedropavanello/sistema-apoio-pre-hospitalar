@@ -611,6 +611,7 @@ export function AreaProfissional({ apresentacao }: Props) {
                   alt=""
                   fill
                   sizes="(max-width: 899px) 100vw, 58vw"
+                  unoptimized
                   loading="eager"
                 />
               </div>
