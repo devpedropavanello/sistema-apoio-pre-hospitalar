@@ -10,12 +10,22 @@
 #                               de um arquivo montado somente leitura (BFF_CIDADAO_PROXY_PROOF_FILE,
 #                               padrão /run/ingresso-cidadao/proxy-proof), com no máximo uma quebra
 #                               de linha final e nenhum outro byte.
-# As três condições valem cumulativamente. Se qualquer uma falhar, o launcher exporta a habilitação
+#   credencial de acesso remoto  hash bcrypt (60 caracteres, prefixo $2a$, $2b$ ou $2y$) da senha da
+#                               autenticação básica exigida pelo listener cidadão, lido de um arquivo
+#                               montado somente leitura (BFF_CIDADAO_ACESSO_HASH_FILE, padrão
+#                               /run/ingresso-cidadao/acesso-remoto.bcrypt), com no máximo uma quebra
+#                               de linha final.
+# As quatro condições valem cumulativamente. Se qualquer uma falhar, o launcher exporta a habilitação
 # efetiva "false", descarta origem, host derivado e prova e inicia o serviço normalmente: o listener
 # cidadão fica fechado e o ingresso local continua funcionando. Proxy e web executam este mesmo
 # script, então recebem a mesma decisão para o mesmo ambiente e os mesmos arquivos. Quando
 # habilitado, também exporta BFF_CIDADAO_REMOTE_HOST (o FQDN da origem validada), que o Caddy usa
 # para recusar Host divergente e para fixar o Host encaminhado.
+#
+# O hash validado é exportado em BFF_CIDADAO_ACESSO_HASH (lido pelo Caddy por {env.*}). Quando o modo
+# remoto é desabilitado, exporta-se um hash bcrypt de um valor aleatório descartado (nenhuma senha
+# corresponde a ele), apenas para que a configuração do Caddy continue provisionável; o listener
+# cidadão responde 503 antes da autenticação.
 #
 # A prova é lida do arquivo, nunca de argumentos, de variável já presente no ambiente ou de arquivo
 # versionado, e jamais é impressa. As mensagens citam apenas o motivo da desabilitação.
@@ -32,12 +42,15 @@ falhar_configuracao() {
   exit 78
 }
 
+HASH_INUTILIZAVEL='$2a$10$97b9usQ8mhapC9ZvhAExOO7i.zKgdmTBklRw/jP7tzx5h84sPBxt2'
+
 desabilitar() {
   motivo="$1"
   shift
   aviso "modo remoto desabilitado ($motivo)."
   BFF_CIDADAO_REMOTE_ENABLED=false
-  export BFF_CIDADAO_REMOTE_ENABLED
+  BFF_CIDADAO_ACESSO_HASH="$HASH_INUTILIZAVEL"
+  export BFF_CIDADAO_REMOTE_ENABLED BFF_CIDADAO_ACESSO_HASH
   unset BFF_CIDADAO_REMOTE_ORIGIN BFF_CIDADAO_REMOTE_HOST BFF_CIDADAO_PROXY_PROOF
   exec "$@"
 }
@@ -85,9 +98,10 @@ if [ -n "${DEMO_CIDADAO_HTTP_PORT:-}" ]; then
 fi
 
 arquivo_da_prova="${BFF_CIDADAO_PROXY_PROOF_FILE:-/run/ingresso-cidadao/proxy-proof}"
+arquivo_do_hash="${BFF_CIDADAO_ACESSO_HASH_FILE:-/run/ingresso-cidadao/acesso-remoto.bcrypt}"
 habilitado="${BFF_CIDADAO_REMOTE_ENABLED:-}"
 origem="${BFF_CIDADAO_REMOTE_ORIGIN:-}"
-unset BFF_CIDADAO_PROXY_PROOF BFF_CIDADAO_PROXY_PROOF_FILE BFF_CIDADAO_REMOTE_HOST
+unset BFF_CIDADAO_PROXY_PROOF BFF_CIDADAO_PROXY_PROOF_FILE BFF_CIDADAO_REMOTE_HOST BFF_CIDADAO_ACESSO_HASH BFF_CIDADAO_ACESSO_HASH_FILE
 
 [ "$habilitado" = "true" ] || desabilitar 'BFF_CIDADAO_REMOTE_ENABLED diferente de true' "$@"
 
@@ -138,10 +152,28 @@ while [ -n "$bytes" ]; do
   esac
 done
 
+# Hash da credencial de acesso remoto: arquivo regular legível de no máximo 61 bytes; uma única linha
+# no formato bcrypt (alfabeto ./A-Za-z0-9 após o prefixo). Qualquer desvio desabilita o modo remoto.
+hash_invalido='credencial de acesso remoto ausente ou fora do formato bcrypt'
+[ -f "$arquivo_do_hash" ] && [ -r "$arquivo_do_hash" ] || desabilitar "$hash_invalido" "$@"
+tamanho_do_hash="$(wc -c < "$arquivo_do_hash" 2>/dev/null)" && tamanho_do_hash=$((tamanho_do_hash + 0)) \
+  || desabilitar "$hash_invalido" "$@"
+[ "$tamanho_do_hash" -ge 60 ] && [ "$tamanho_do_hash" -le 61 ] || desabilitar "$hash_invalido" "$@"
+IFS= read -r hash_lido < "$arquivo_do_hash" || [ -n "${hash_lido:-}" ] || desabilitar "$hash_invalido" "$@"
+[ "${#hash_lido}" -eq 60 ] || desabilitar "$hash_invalido" "$@"
+case "$hash_lido" in
+  '$2'[aby]'$'[0-9][0-9]'$'*) ;;
+  *) desabilitar "$hash_invalido" "$@" ;;
+esac
+case "${hash_lido#????????}" in
+  *[!./A-Za-z0-9]*) desabilitar "$hash_invalido" "$@" ;;
+esac
+
 BFF_CIDADAO_REMOTE_ENABLED=true
+BFF_CIDADAO_ACESSO_HASH="$hash_lido"
 BFF_CIDADAO_REMOTE_ORIGIN="$origem"
 BFF_CIDADAO_REMOTE_HOST="$fqdn"
 BFF_CIDADAO_PROXY_PROOF="$prova"
-export BFF_CIDADAO_REMOTE_ENABLED BFF_CIDADAO_REMOTE_ORIGIN BFF_CIDADAO_REMOTE_HOST BFF_CIDADAO_PROXY_PROOF
-unset prova bytes hex par formato_invalido habilitado origem fqdn arquivo_da_prova
+export BFF_CIDADAO_REMOTE_ENABLED BFF_CIDADAO_REMOTE_ORIGIN BFF_CIDADAO_REMOTE_HOST BFF_CIDADAO_PROXY_PROOF BFF_CIDADAO_ACESSO_HASH
+unset prova bytes hex par formato_invalido habilitado origem fqdn arquivo_da_prova arquivo_do_hash hash_lido tamanho_do_hash hash_invalido
 exec "$@"

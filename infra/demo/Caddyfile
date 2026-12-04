@@ -22,6 +22,7 @@
 		protocols h1
 		timeouts {
 			read_header 10s
+			read_body 15s
 		}
 	}
 	log {
@@ -193,8 +194,12 @@ https://:{$DEMO_HTTPS_PORT} {
 #   1. ingresso desabilitado: 503, sem upstream (POSTs cidadãos: SERVICO_NAO_CONFIGURADO no
 #      formato do BFF);
 #   2. Host diferente do host da origem configurada: 421;
-#   3. método e URI da lista positiva: controles específicos e encaminhamento;
-#   4. todo o resto: 404, sem upstream.
+#   3. autenticação básica temporária da demonstração (DEPLOY-03.3-D): usuário "banca" e hash bcrypt
+#      validado pelo launcher (BFF_CIDADAO_ACESSO_HASH, lido em tempo de execução por {env.*}); somente
+#      o manifesto e os ícones ficam dispensados (o navegador os busca sem credenciais). A senha nunca
+#      vai para o QR Code; o cabeçalho Authorization não chega ao upstream (remoto_base limpa tudo);
+#   4. método e URI da lista positiva: controles específicos e encaminhamento;
+#   5. todo o resto: 404, sem upstream.
 # A comparação usa a URI ORIGINAL, literal (sem decodificar, normalizar nem aceitar query): formas
 # codificadas, com segmentos de navegação, barras duplicadas ou invertidas, parâmetros de segmento,
 # sufixos e queries não pertencem à lista e recebem 404. A origem autorizada nunca é derivada de
@@ -221,7 +226,7 @@ http://:{$DEMO_CIDADAO_HTTP_PORT} {
 	# outros nomes e exige novo inventário (docs/implantacao-demo.md, seção 25.14).
 	@get_head_permitido {
 		method GET HEAD
-		expression `{http.request.orig_uri} in ["/", "/ambulancia-banner.webp", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png", "/apple-icon.png?apple-icon.0ql4dfk7fgm86.png", "/icon.png?icon.2mc23sftgriuw.png", "/_next/static/chunks/3fy4xog9gv-h9.css", "/_next/static/chunks/1rt8i_fst_7qb.css", "/_next/static/chunks/1pcw6gskne7pf.js", "/_next/static/chunks/0li7vzj18bfpo.js", "/_next/static/chunks/3jn_x8ihwq16e.js", "/_next/static/chunks/0iumlkwknlbd6.js", "/_next/static/chunks/turbopack-2u1d16houkiyo.js", "/_next/static/chunks/3qfy96eoyh-ek.js", "/_next/static/chunks/41vyt0bmv2704.js", "/_next/static/chunks/1o3bobm-zp1-g.js"]`
+		expression `{http.request.orig_uri} in ["/", "/ambulancia-banner.webp", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png", "/apple-icon.png?apple-icon.0ql4dfk7fgm86.png", "/icon.png?icon.2mc23sftgriuw.png", "/_next/static/chunks/3fy4xog9gv-h9.css", "/_next/static/chunks/1rt8i_fst_7qb.css", "/_next/static/chunks/1pcw6gskne7pf.js", "/_next/static/chunks/0li7vzj18bfpo.js", "/_next/static/chunks/3jn_x8ihwq16e.js", "/_next/static/chunks/0iumlkwknlbd6.js", "/_next/static/chunks/turbopack-2u1d16houkiyo.js", "/_next/static/chunks/3qfy96eoyh-ek.js", "/_next/static/chunks/41vyt0bmv2704.js", "/_next/static/chunks/3zzs_xbak0ovd.js"]`
 	}
 	@head_permitido method HEAD
 	@post_registro {
@@ -231,6 +236,14 @@ http://:{$DEMO_CIDADAO_HTTP_PORT} {
 	@post_sugestao {
 		method POST
 		expression `{http.request.orig_uri} == "/api/v1/localizacoes/sugestao-endereco"`
+	}
+	@post_transcricao {
+		method POST
+		expression `{http.request.orig_uri} == "/api/v1/transcricoes"`
+	}
+	@exige_credencial not {
+		method GET HEAD
+		expression `{http.request.orig_uri} in ["/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png", "/apple-icon.png?apple-icon.0ql4dfk7fgm86.png", "/icon.png?icon.2mc23sftgriuw.png"]`
 	}
 
 	@trailer_declarado header Trailer *
@@ -249,6 +262,7 @@ http://:{$DEMO_CIDADAO_HTTP_PORT} {
 	@chave_duplicada expression `{http.request.header.Idempotency-Key}.contains(",")`
 	@sem_comprimento not header Content-Length *
 	@registro_grande expression `{http.request.header.Content-Length}.matches("^0*([1-9][0-9]{5,}|[7-9][0-9]{4}|6[6-9][0-9]{3}|65[6-9][0-9]{2}|655[4-9][0-9]|6553[7-9])$")`
+	@transcricao_grande expression `{http.request.header.Content-Length}.matches("^0*([1-9][0-9]{7,}|[3-9][0-9]{6}|2[1-9][0-9]{5}|20[1-9][0-9]{4}|209[8-9][0-9]{3}|2097[2-9][0-9]{2}|20971[6-9][0-9]|209715[3-9])$")`
 	@sugestao_grande expression `{http.request.header.Content-Length}.matches("^0*([1-9][0-9]{4,}|[2-9][0-9]{3}|1[1-9][0-9]{2}|10[3-9][0-9]|102[5-9])$")`
 
 	route {
@@ -259,6 +273,9 @@ http://:{$DEMO_CIDADAO_HTTP_PORT} {
 		}
 		handle @host_incorreto {
 			respond "Host não autorizado" 421
+		}
+		basic_auth @exige_credencial bcrypt "Portal cidadao - demonstracao" {
+			banca {env.BFF_CIDADAO_ACESSO_HASH}
 		}
 
 		handle @get_head_permitido {
@@ -350,6 +367,30 @@ http://:{$DEMO_CIDADAO_HTTP_PORT} {
 						header_up Content-Type {http.request.header.Content-Type}
 						header_up Content-Encoding identity
 					}
+				}
+				reverse_proxy web:3000 {
+					import remoto_base
+					import resposta_remota
+					header_up Origin {http.request.header.Origin}
+					header_up Content-Type {http.request.header.Content-Type}
+				}
+			}
+		}
+
+		# Transcrição de áudio (DEPLOY-03.3-D): somente após a autenticação básica acima; corpo binário
+		# de até 2 MiB com Content-Length; Origin e Content-Type são validados de novo pelo BFF, que mantém
+		# os próprios limites de concorrência e quota (e o backend, os dele).
+		handle @post_transcricao {
+			route {
+				import erro_bff @trailer_declarado 400 `{"codigo":"CORPO_ILEGIVEL","mensagem":"Não foi possível ler o áudio enviado."}`
+				import erro_bff @upgrade_solicitado 400 `{"codigo":"CORPO_ILEGIVEL","mensagem":"Não foi possível ler o áudio enviado."}`
+				import erro_bff @origem_ausente_ou_duplicada 403 `{"codigo":"ORIGEM_NAO_PERMITIDA","mensagem":"A origem da requisição não é permitida."}`
+				import erro_bff @tipo_ausente_ou_duplicado 415 `{"codigo":"FORMATO_NAO_ACEITO","mensagem":"O formato de áudio não é aceito. Use audio/webm, audio/mp4 ou audio/ogg."}`
+				import erro_bff @com_codificacao 415 `{"codigo":"FORMATO_NAO_ACEITO","mensagem":"O formato de áudio não é aceito. Use audio/webm, audio/mp4 ou audio/ogg."}`
+				import erro_bff @transcricao_grande 413 `{"codigo":"TAMANHO_EXCEDIDO","mensagem":"O áudio excede o tamanho máximo permitido de 2 MiB."}`
+				import erro_bff @sem_comprimento 400 `{"codigo":"CORPO_ILEGIVEL","mensagem":"Não foi possível ler o áudio enviado."}`
+				request_body {
+					max_size 2097152
 				}
 				reverse_proxy web:3000 {
 					import remoto_base
