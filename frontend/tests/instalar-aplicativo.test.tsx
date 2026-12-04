@@ -296,21 +296,28 @@ describe("instalação nativa da PWA", () => {
 });
 
 describe("orientação manual no iOS", () => {
-  it("oferece Como instalar no Safari do iPhone, com passos da Tela de Início sob demanda", async () => {
+  it("oferece Como instalar com orientação universal, sem citar fabricantes, sistemas ou navegadores", async () => {
     const usuario = userEvent.setup();
     simularNavegador(SAFARI_IPHONE, 5);
     render(<InstalarAplicativo />);
 
     const botao = screen.getByRole("button", { name: "Como instalar" });
     expect(botao.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("list")).toBeNull();
+    const orientacao = document.getElementById(botao.getAttribute("aria-controls") ?? "");
+    expect(orientacao?.hidden).toBe(true);
 
     await usuario.click(botao);
 
     expect(botao.getAttribute("aria-expanded")).toBe("true");
-    const passos = screen.getByRole("list");
-    expect(passos.textContent).toMatch(/Compartilhar/);
-    expect(passos.textContent).toMatch(/Adicionar à Tela de Início/);
+    expect(orientacao?.hidden).toBe(false);
+    const texto = orientacao?.textContent ?? "";
+    expect(texto).toContain("Como instalar o aplicativo");
+    expect(texto).toContain("No navegador do seu telefone ou tablet, a instalação é opcional e feita por você.");
+    expect(texto).toContain(
+      "Quando disponível, acesse o menu do navegador e selecione a opção de instalar o aplicativo ou adicioná-lo à tela inicial.",
+    );
+    expect(texto).toContain("Você também pode utilizar o sistema diretamente pelo navegador, sem precisar instalar.");
+    expect(texto).not.toMatch(/Safari|iPhone|iPad|iOS|Android|Chrome|Apple|Samsung|Firefox|Compartilhar/i);
     expect(botaoInstalar()).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("");
   });
