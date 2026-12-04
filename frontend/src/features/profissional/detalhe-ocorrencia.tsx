@@ -287,6 +287,7 @@ export function DetalheOcorrencia({
   aoFechar,
 }: Props) {
   const idTitulo = useId();
+  const idTituloAvaliacao = useId();
   const [consulta, setConsulta] = useState<ConsultaDetalheOcorrenciaProfissional | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState<ErroDetalhe | null>(null);
@@ -649,6 +650,28 @@ export function DetalheOcorrencia({
           <span className={estilos.rotuloFechar}>Fechar detalhe</span>
         </button>
       </div>
+
+      {ocorrencia?.status === "AVALIADA" && ocorrencia.avaliacao !== undefined ? (
+        <section className={estilos.avaliacaoRegistrada} aria-labelledby={idTituloAvaliacao}>
+          <h4 id={idTituloAvaliacao} className={estilos.avaliacaoRegistradaTitulo}>
+            Avaliação do médico regulador
+          </h4>
+          <dl className={estilos.avaliacaoRegistradaCampos}>
+            <div>
+              <dt>Observações registradas</dt>
+              <dd className={estilos.textoLivre}>{ocorrencia.avaliacao.observacoes}</dd>
+            </div>
+            <div>
+              <dt>Avaliada em</dt>
+              <dd>
+                <time dateTime={ocorrencia.avaliacao.avaliadaEm}>
+                  {formatarInstanteBrasilia(ocorrencia.avaliacao.avaliadaEm)}
+                </time>
+              </dd>
+            </div>
+          </dl>
+        </section>
+      ) : null}
 
       {ocorrencia?.status === "AVALIADA" ? <p className={estilos.notaStatus}>{NOTA_AVALIADA}</p> : null}
 

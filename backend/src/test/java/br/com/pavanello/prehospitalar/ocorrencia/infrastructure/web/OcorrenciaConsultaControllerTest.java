@@ -80,6 +80,9 @@ class OcorrenciaConsultaControllerTest {
     private static final String TELEFONE = "+5500000000000";
     private static final String ENDERECO = "Rua Fictícia, 100";
     private static final String SENTINELA = "SENTINELA-SINTETICA-5521";
+    private static final String CABECALHO_AVALIACAO = "X-Incluir-Avaliacao";
+    private static final String OBSERVACOES = "Observações sintéticas\n<script>alert(1)</script> 𝄞";
+    private static final Instant AVALIADA_EM = Instant.parse("2026-10-20T16:30:00.654321Z");
 
     private static final Set<String> PROPRIEDADES_PERMITIDAS_DO_PROBLEMA =
             Set.of("type", "title", "status", "detail", "instance", "campo", "codigo");
@@ -491,6 +494,108 @@ class OcorrenciaConsultaControllerTest {
     }
 
     @Test
+    void detalheAvaliadaSemCabecalhoPreservaExatamenteOsSeisCamposAprovados() throws Exception {
+        when(consultarUseCase.consultar(any())).thenReturn(detalheAvaliado());
+
+        MvcResult resultado = mockMvc.perform(get(ROTA + "/" + ID))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.length()").value(6))
+                .andExpect(jsonPath("$.status").value("AVALIADA"))
+                .andReturn();
+
+        assertFalse(corpo(resultado).contains("avaliacao"));
+        assertFalse(corpo(resultado).contains("Observações sintéticas"));
+    }
+
+    @ParameterizedTest(name = "papel={0}")
+    @ValueSource(strings = {"CENTRAL", "REGULADOR"})
+    void detalheAvaliadaComCabecalhoIncluiSomenteObservacoesEInstante(String papel) throws Exception {
+        when(jwtDecoder.decode(TOKEN)).thenReturn(jwtComPapel(papel));
+        when(consultarUseCase.consultar(any())).thenReturn(detalheAvaliado());
+
+        MvcResult resultado = mockMvc.perform(get(ROTA + "/" + ID).header(CABECALHO_AVALIACAO, "true"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith("application/json"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.length()").value(7))
+                .andExpect(jsonPath("$.id").value(ID.toString()))
+                .andExpect(jsonPath("$.status").value("AVALIADA"))
+                .andExpect(jsonPath("$.registradaEm").value("2026-10-20T15:00:00.123456Z"))
+                .andExpect(jsonPath("$.descricao").value(DESCRICAO))
+                .andExpect(jsonPath("$.telefoneContato").value(TELEFONE))
+                .andExpect(jsonPath("$.localizacao.length()").value(3))
+                .andExpect(jsonPath("$.avaliacao.length()").value(2))
+                .andExpect(jsonPath("$.avaliacao.observacoes").value(OBSERVACOES))
+                .andExpect(jsonPath("$.avaliacao.avaliadaEm").value("2026-10-20T16:30:00.654321Z"))
+                .andReturn();
+
+        assertFalse(corpo(resultado).contains("sujeito-sintetico"));
+        assertFalse(corpo(resultado).contains("issuer"));
+        assertFalse(corpo(resultado).contains("subject"));
+        verify(consultarUseCase, times(1)).consultar(new OcorrenciaId(ID));
+    }
+
+    @ParameterizedTest(name = "valor=[{0}]")
+    @ValueSource(strings = {"TRUE", "True", "false", "1", "", "yes", "true,true", "true, true", "true;q=1"})
+    void cabecalhoComValorInvalidoPreservaARepresentacaoPadrao(String valor) throws Exception {
+        when(consultarUseCase.consultar(any())).thenReturn(detalheAvaliado());
+
+        MvcResult resultado = mockMvc.perform(get(ROTA + "/" + ID).header(CABECALHO_AVALIACAO, valor))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.length()").value(6))
+                .andReturn();
+
+        assertFalse(corpo(resultado).contains("avaliacao"));
+    }
+
+    @Test
+    void cabecalhoRepetidoPreservaARepresentacaoPadrao() throws Exception {
+        when(consultarUseCase.consultar(any())).thenReturn(detalheAvaliado());
+
+        MvcResult resultado = mockMvc.perform(get(ROTA + "/" + ID).header(CABECALHO_AVALIACAO, "true", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(6))
+                .andReturn();
+
+        assertFalse(corpo(resultado).contains("avaliacao"));
+    }
+
+    @Test
+    void detalheRecebidaComCabecalhoNaoApresentaAvaliacao() throws Exception {
+        when(consultarUseCase.consultar(any())).thenReturn(detalhe(Localizacao.create(null, null, ENDERECO)));
+
+        MvcResult resultado = mockMvc.perform(get(ROTA + "/" + ID).header(CABECALHO_AVALIACAO, "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(6))
+                .andExpect(jsonPath("$.status").value("RECEBIDA"))
+                .andReturn();
+
+        assertFalse(corpo(resultado).contains("avaliacao"));
+    }
+
+    @Test
+    void consultaEstendidaSemAutenticacaoContinuaProtegida() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.get(ROTA + "/" + ID)
+                        .header(CABECALHO_AVALIACAO, "true")
+                        .accept("application/json"))
+                .andExpect(status().isUnauthorized());
+
+        verifyNoInteractions(consultarUseCase);
+    }
+
+    @Test
+    void cabecalhoNaoAlteraAListagem() throws Exception {
+        when(listarUseCase.listar(any())).thenReturn(pagina(List.of(resumo(ID, REGISTRADA_EM)), 0, 20, 1));
+
+        mockMvc.perform(get(ROTA).header(CABECALHO_AVALIACAO, "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(5))
+                .andExpect(jsonPath("$.itens[0].length()").value(3));
+    }
+
+    @Test
     void naoUsaNemExpoeOCasoDeUsoDeRegistroNasConsultas() throws Exception {
         when(listarUseCase.listar(any())).thenReturn(pagina(List.of(), 0, 20, 0));
         when(consultarUseCase.consultar(any())).thenReturn(detalhe(Localizacao.create(null, null, ENDERECO)));
@@ -541,6 +646,13 @@ class OcorrenciaConsultaControllerTest {
     private static OcorrenciaDetalheResult detalhe(Localizacao localizacao) {
         return new OcorrenciaDetalheResult(
                 new OcorrenciaId(ID), DESCRICAO, TELEFONE, localizacao, StatusOcorrencia.RECEBIDA, REGISTRADA_EM);
+    }
+
+    private static OcorrenciaDetalheResult detalheAvaliado() {
+        return new OcorrenciaDetalheResult(
+                new OcorrenciaId(ID), DESCRICAO, TELEFONE, Localizacao.create(-23.55052, -46.633308, ENDERECO),
+                StatusOcorrencia.AVALIADA, REGISTRADA_EM,
+                new OcorrenciaDetalheResult.Avaliacao(OBSERVACOES, AVALIADA_EM));
     }
 
     private static Jwt jwtComPapel(String papel) {

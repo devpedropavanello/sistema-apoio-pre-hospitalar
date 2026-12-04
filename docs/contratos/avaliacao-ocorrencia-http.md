@@ -179,7 +179,12 @@ condicional único (`WHERE status = 'RECEBIDA'`) grava `status`, observações n
 originais da ocorrência permanecem inalterados; uma avaliação confirmada não é sobrescrita.
 
 As consultas (`GET` de listagem e detalhe) continuam com os mesmos campos e passam a refletir
-`status = AVALIADA`; elas não expõem observações nem autoria.
+`status = AVALIADA`; na representação padrão elas não expõem observações nem autoria. Desde a
+CENTRAL-01, a consulta de detalhe posterior ao `POST` pode solicitar, com `X-Incluir-Avaliacao: true`,
+a representação estendida com `avaliacao.observacoes` e `avaliacao.avaliadaEm` persistidos
+([contrato de consulta](consulta-ocorrencias-http.md#41-representação-estendida-com-a-avaliação-central-01));
+a autoria técnica (issuer, subject e papel) continua não exposta. A resposta deste `POST` permanece
+inalterada (`id`, `status`, `avaliadaEm`), e a escrita continua exclusiva de `REGULADOR`.
 
 ## 9. Testes
 

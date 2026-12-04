@@ -54,6 +54,7 @@ class AvaliacaoOcorrenciaProtegidaIntegrationTest {
     private static final String REGISTRADA_EM = "2026-10-20T15:00:00.123456Z";
     private static final String OBSERVACOES = "Avaliação manual registrada pelo profissional.";
     private static final String CLAVE_DE_SOL = "𝄞";
+    private static final String CABECALHO_AVALIACAO = "X-Incluir-Avaliacao";
     private static final String INSERT = """
             INSERT INTO ocorrencias
                 (id, descricao, telefone_contato, latitude, longitude, endereco_informado, status, registrada_em)
@@ -293,6 +294,101 @@ class AvaliacaoOcorrenciaProtegidaIntegrationTest {
         assertEquals(200, listagem.statusCode(), listagem.body());
         assertEquals(3, JsonPath.<Map<String, Object>>read(listagem.body(), "$.itens[0]").size());
         assertEquals("AVALIADA", JsonPath.<String>read(listagem.body(), "$.itens[0].status"));
+    }
+
+    @Test
+    void centralEReguladorConsultamAvaliacaoPersistidaSomenteQuandoSolicitada() throws Exception {
+        UUID id = inserirRecebida();
+        String observacoes = "Linha 1 com acentuação\n<b>Linha 2</b> " + CLAVE_DE_SOL;
+        assertEquals(200, avaliar(id, tokenRegulador("sujeito-sintetico"), corpo(observacoes)).statusCode());
+        Linha persistida = lerLinha(id);
+
+        for (String papel : List.of("CENTRAL", "REGULADOR")) {
+            HttpResponse<String> estendida = consultar(id, tokenCom(papel), "true");
+            assertEquals(200, estendida.statusCode(), estendida.body());
+            assertEquals("no-store", estendida.headers().firstValue("Cache-Control").orElseThrow());
+            assertEquals(7, JsonPath.<Map<String, Object>>read(estendida.body(), "$").size());
+            assertEquals(2, JsonPath.<Map<String, Object>>read(estendida.body(), "$.avaliacao").size());
+            assertEquals("AVALIADA", JsonPath.<String>read(estendida.body(), "$.status"));
+            assertEquals(persistida.observacoes(), JsonPath.<String>read(estendida.body(), "$.avaliacao.observacoes"));
+            assertEquals(observacoes, JsonPath.<String>read(estendida.body(), "$.avaliacao.observacoes"));
+            assertEquals(persistida.avaliadaEm(),
+                    Instant.parse(JsonPath.<String>read(estendida.body(), "$.avaliacao.avaliadaEm")));
+            assertFalse(estendida.body().contains("sujeito-sintetico"));
+            assertFalse(estendida.body().contains(JwtsSinteticos.ISSUER));
+
+            HttpResponse<String> padrao = consultar(id, tokenCom(papel), null);
+            assertEquals(200, padrao.statusCode(), padrao.body());
+            assertEquals(6, JsonPath.<Map<String, Object>>read(padrao.body(), "$").size());
+            assertFalse(padrao.body().contains("avaliacao"));
+        }
+        assertEquals(persistida, lerLinha(id));
+    }
+
+    @Test
+    void cabecalhoInvalidoOuRepetidoPreservaARepresentacaoPadrao() throws Exception {
+        UUID id = inserirRecebida();
+        assertEquals(200, avaliar(id, tokenRegulador("sujeito-sintetico"), corpo(OBSERVACOES)).statusCode());
+        String central = tokenCom("CENTRAL");
+
+        List<HttpResponse<String>> respostas = List.of(
+                consultar(id, central, "TRUE"),
+                consultar(id, central, "false"),
+                consultar(id, central, "true, true"),
+                consultar(id, central, "true", "true"));
+
+        for (HttpResponse<String> resposta : respostas) {
+            assertEquals(200, resposta.statusCode(), resposta.body());
+            assertEquals(6, JsonPath.<Map<String, Object>>read(resposta.body(), "$").size());
+            assertFalse(resposta.body().contains(OBSERVACOES));
+        }
+    }
+
+    @Test
+    void consultaEstendidaDeOcorrenciaRecebidaNaoApresentaAvaliacao() throws Exception {
+        UUID id = inserirRecebida();
+
+        HttpResponse<String> resposta = consultar(id, tokenCom("CENTRAL"), "true");
+
+        assertEquals(200, resposta.statusCode(), resposta.body());
+        assertEquals(6, JsonPath.<Map<String, Object>>read(resposta.body(), "$").size());
+        assertEquals("RECEBIDA", JsonPath.<String>read(resposta.body(), "$.status"));
+        assertFalse(resposta.body().contains("avaliacao"));
+    }
+
+    @Test
+    void consultaEstendidaSemAutenticacaoContinuaProtegidaECentralContinuaSemAvaliar() throws Exception {
+        UUID id = inserirRecebida();
+        assertEquals(200, avaliar(id, tokenRegulador("sujeito-sintetico"), corpo(OBSERVACOES)).statusCode());
+        Linha confirmada = lerLinha(id);
+
+        HttpResponse<String> anonima = consultar(id, null, "true");
+        HttpResponse<String> centralAvaliando = avaliar(id, tokenCom("CENTRAL"), corpo("Outra observação"));
+        HttpResponse<String> reguladorRepetindo = avaliar(id, tokenRegulador("outro"), corpo("Outra observação"));
+
+        assertEquals(401, anonima.statusCode());
+        assertFalse(anonima.body().contains(OBSERVACOES));
+        assertEquals(403, centralAvaliando.statusCode());
+        assertEquals(409, reguladorRepetindo.statusCode());
+        assertEquals(confirmada, lerLinha(id));
+    }
+
+    private HttpResponse<String> consultar(UUID id, String token, String... valoresCabecalho)
+            throws IOException, InterruptedException {
+        HttpRequest.Builder construtor = HttpRequest.newBuilder(
+                        URI.create("http://" + LOOPBACK + ":" + porta + ROTA + "/" + id))
+                .timeout(Duration.ofSeconds(15))
+                .header("Accept", "application/json")
+                .GET();
+        if (token != null) {
+            construtor.header("Authorization", "Bearer " + token);
+        }
+        if (valoresCabecalho != null) {
+            for (String valor : valoresCabecalho) {
+                construtor.header(CABECALHO_AVALIACAO, valor);
+            }
+        }
+        return cliente.send(construtor.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
     private UUID inserirRecebida() {

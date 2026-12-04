@@ -38,6 +38,11 @@ const DETALHE_AVALIADA = {
   localizacao: { latitude: null, longitude: null, enderecoInformado: "Endereço fictício" },
 };
 
+const AVALIACAO_REGISTRADA = {
+  observacoes: "Observações sintéticas com acentuação: ação.\nSegunda linha <b>literal</b> 𝄞",
+  avaliadaEm: "2026-10-20T16:30:00.654321Z",
+};
+
 const PAGINA = {
   itens: [{ id: ID_RECEBIDA, status: "RECEBIDA", registradaEm: "2026-10-20T15:00:00.123456Z" }],
   page: 0,
@@ -120,7 +125,13 @@ describe("GET /api/profissional/ocorrencias/{id} na composição real do Next.js
           responderJson(resposta, 200, DETALHE_RECEBIDA);
           return;
         case `/api/v1/ocorrencias/${ID_AVALIADA}`:
-          responderJson(resposta, 200, DETALHE_AVALIADA);
+          responderJson(
+            resposta,
+            200,
+            requisicao.headers["x-incluir-avaliacao"] === "true"
+              ? { ...DETALHE_AVALIADA, avaliacao: { ...AVALIACAO_REGISTRADA, avaliadorSubject: "sub-confidencial" } }
+              : DETALHE_AVALIADA,
+          );
           return;
         case `/api/v1/ocorrencias/${ID_INEXISTENTE}`:
           responderJson(
@@ -228,6 +239,53 @@ describe("GET /api/profissional/ocorrencias/{id} na composição real do Next.js
       expect(await resposta.json()).toEqual({ ocorrencia: DETALHE_RECEBIDA, podeAvaliar: false });
     } finally {
       oidc.definirPapeisAccessToken(["REGULADOR"]);
+    }
+  });
+
+  it("CENTRAL e REGULADOR consultam a avaliação registrada somente com o cabeçalho aprovado", async () => {
+    const { base } = exigir(servidor);
+    const oidc = exigir(provedor);
+    const upstream = exigir(api);
+    for (const papel of ["CENTRAL", "REGULADOR"]) {
+      oidc.definirPapeisAccessToken([papel]);
+      try {
+        const cookie = await autenticar(base, oidc);
+        const consultasAntes = upstream.requisicoes.length;
+
+        const estendida = await consultarDetalhe(base, ID_AVALIADA, {
+          headers: comVinculo(cookie, { "x-incluir-avaliacao": "true" }),
+        });
+        const padrao = await consultarDetalhe(base, ID_AVALIADA, { headers: comVinculo(cookie) });
+        const invalida = await consultarDetalhe(base, ID_AVALIADA, {
+          headers: comVinculo(cookie, { "x-incluir-avaliacao": "TRUE" }),
+        });
+        const repetidos = new Headers(comVinculo(cookie));
+        repetidos.append("x-incluir-avaliacao", "true");
+        repetidos.append("x-incluir-avaliacao", "true");
+        const repetida = await consultarDetalhe(base, ID_AVALIADA, { headers: repetidos });
+
+        expect(estendida.status).toBe(200);
+        expect(estendida.headers.get("cache-control")).toBe("no-store");
+        const textoEstendido = await estendida.text();
+        expect(JSON.parse(textoEstendido)).toEqual({
+          ocorrencia: { ...DETALHE_AVALIADA, avaliacao: AVALIACAO_REGISTRADA },
+          podeAvaliar: false,
+        });
+        expect(textoEstendido).not.toContain("sub-confidencial");
+        for (const resposta of [padrao, invalida, repetida]) {
+          expect(resposta.status).toBe(200);
+          expect(await resposta.json()).toEqual({ ocorrencia: DETALHE_AVALIADA, podeAvaliar: false });
+        }
+        const encaminhadas = upstream.requisicoes.slice(consultasAntes);
+        expect(encaminhadas.map((recebida) => recebida.headers["x-incluir-avaliacao"])).toEqual([
+          "true",
+          undefined,
+          undefined,
+          undefined,
+        ]);
+      } finally {
+        oidc.definirPapeisAccessToken(["REGULADOR"]);
+      }
     }
   });
 

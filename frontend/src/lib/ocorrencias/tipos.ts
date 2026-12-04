@@ -1,3 +1,5 @@
+import { ehInstanteAvaliacaoValido } from "./instante-avaliacao";
+
 export const ORIGENS_COORDENADAS = ["DISPOSITIVO"] as const;
 export const ORIGENS_ENDERECO = ["MANUAL", "SUGESTAO", "SUGESTAO_CORRIGIDA"] as const;
 
@@ -73,6 +75,15 @@ export type LocalizacaoOcorrenciaProfissional = {
   enderecoInformado: string | null;
 };
 
+export const CABECALHO_INCLUIR_AVALIACAO = "X-Incluir-Avaliacao";
+export const VALOR_INCLUIR_AVALIACAO = "true";
+export const TAMANHO_MAXIMO_OBSERVACOES_AVALIACAO = 4000;
+
+export type AvaliacaoRegistradaProfissional = {
+  observacoes: string;
+  avaliadaEm: string;
+};
+
 export type DetalheOcorrenciaProfissional = {
   id: string;
   status: StatusOcorrenciaProfissional;
@@ -80,7 +91,40 @@ export type DetalheOcorrenciaProfissional = {
   descricao: string;
   telefoneContato: string;
   localizacao: LocalizacaoOcorrenciaProfissional;
+  avaliacao?: AvaliacaoRegistradaProfissional;
 };
+
+function observacoesRegistradasValidas(valor: unknown): valor is string {
+  return (
+    typeof valor === "string" &&
+    valor !== "" &&
+    !valor.includes("\u0000") &&
+    valor.isWellFormed() &&
+    [...valor].length <= TAMANHO_MAXIMO_OBSERVACOES_AVALIACAO
+  );
+}
+
+export type ResultadoAvaliacaoRegistrada =
+  | { valida: true; avaliacao: AvaliacaoRegistradaProfissional | undefined }
+  | { valida: false };
+
+export function avaliacaoRegistradaDe(
+  ocorrencia: Record<string, unknown>,
+  status: StatusOcorrenciaProfissional,
+): ResultadoAvaliacaoRegistrada {
+  if (!Object.hasOwn(ocorrencia, "avaliacao")) {
+    return { valida: true, avaliacao: undefined };
+  }
+  const valor = ocorrencia.avaliacao;
+  if (status !== "AVALIADA" || typeof valor !== "object" || valor === null || Array.isArray(valor)) {
+    return { valida: false };
+  }
+  const { observacoes, avaliadaEm } = valor as Record<string, unknown>;
+  if (!observacoesRegistradasValidas(observacoes) || !ehInstanteAvaliacaoValido(avaliadaEm)) {
+    return { valida: false };
+  }
+  return { valida: true, avaliacao: { observacoes, avaliadaEm } };
+}
 
 export type ConsultaDetalheOcorrenciaProfissional = {
   ocorrencia: DetalheOcorrenciaProfissional;

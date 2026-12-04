@@ -81,6 +81,7 @@ type OpcoesDetalhe = {
   podeAvaliar?: boolean;
   localizacao?: unknown;
   descricao?: string;
+  avaliacao?: unknown;
 };
 
 function corpoDetalhe(id: string, opcoes: OpcoesDetalhe = {}): unknown {
@@ -92,6 +93,7 @@ function corpoDetalhe(id: string, opcoes: OpcoesDetalhe = {}): unknown {
       descricao: opcoes.descricao ?? "Descrição sintética.",
       telefoneContato: "+5500000000000",
       localizacao: opcoes.localizacao ?? { latitude: 0, longitude: 0, enderecoInformado: null },
+      ...(opcoes.avaliacao === undefined ? {} : { avaliacao: opcoes.avaliacao }),
     },
     podeAvaliar: opcoes.podeAvaliar ?? true,
   };
@@ -451,6 +453,103 @@ describe("consulta de detalhe", () => {
 
     expect(botaoDetalhe(ID_B).getAttribute("aria-current")).toBe("true");
     expect(botaoDetalhe(ID_A).getAttribute("aria-current")).toBeNull();
+  });
+});
+
+describe("avaliação do médico regulador no detalhe", () => {
+  const TITULO = "Avaliação do médico regulador";
+  const PERSISTIDAS = "Paciente estável, orientação: acionar unidade básica.\nSegunda linha <b>sem negrito</b> & ação 𝄞";
+  const REGISTRADA = { observacoes: PERSISTIDAS, avaliadaEm: AVALIADA_EM };
+  const detalheComAvaliacao = (id: string, avaliacaoRegistrada: unknown = REGISTRADA) =>
+    json(200, corpoDetalhe(id, { status: "AVALIADA", podeAvaliar: false, avaliacao: avaliacaoRegistrada }));
+
+  function secaoAvaliacao(): HTMLElement | null {
+    return within(secaoDetalhe()).queryByRole("region", { name: TITULO });
+  }
+
+  it("CENTRAL visualiza as observações e a data registradas, sem controles de avaliação", async () => {
+    await renderizarAutenticado();
+
+    await abrirDetalhe(ID_A, detalheComAvaliacao(ID_A));
+
+    const registrada = secaoAvaliacao() as HTMLElement;
+    expect(registrada).not.toBeNull();
+    expect(within(registrada).getByRole("heading", { level: 4, name: TITULO })).toBeTruthy();
+    expect(valorDe(registrada, "Observações registradas")).toBe(PERSISTIDAS);
+    expect(valorDe(registrada, "Avaliada em")).toBe("14/11/2026, 12:00:00 (Brasília)");
+    expect(registrada.querySelector("time")?.getAttribute("datetime")).toBe(AVALIADA_EM);
+    expect(registrada.querySelector("b")).toBeNull();
+    expect(within(registrada).queryByRole("button")).toBeNull();
+    expect(within(registrada).queryByRole("textbox")).toBeNull();
+    expectSemFormulario();
+    expect(vinculoDe(detalhe(ID_A))).toBe(TOKEN_CSRF);
+    const cabecalhos = new Headers(chamadas.find((chamada) => chamada.chave === detalhe(ID_A))?.init.headers);
+    expect(cabecalhos.get("x-incluir-avaliacao")).toBe("true");
+  });
+
+  it("posiciona a seção imediatamente após o cabeçalho com o status e antes da nota e dos cartões", async () => {
+    await renderizarAutenticado();
+
+    const secao = await abrirDetalhe(ID_A, detalheComAvaliacao(ID_A));
+
+    const registrada = secaoAvaliacao() as HTMLElement;
+    const cabecalho = registrada.previousElementSibling as HTMLElement;
+    expect(within(cabecalho).getByRole("heading", { level: 3, name: "Detalhe da ocorrência" })).toBeTruthy();
+    expect(valorDe(cabecalho, "Status")).toMatch(/Avaliada/);
+    expect(registrada.nextElementSibling?.textContent).toMatch(/não indica prioridade clínica nem despacho/);
+    const relato = within(secao).getByText("Relato do cidadão", { selector: "dt" });
+    expect(registrada.compareDocumentPosition(relato) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("apresenta integralmente observações com 4.000 pontos de código", async () => {
+    const longas = `${"Observação longa sem quebra ".repeat(100)}${"x".repeat(1200)}`;
+    await renderizarAutenticado();
+
+    await abrirDetalhe(ID_A, detalheComAvaliacao(ID_A, { observacoes: longas, avaliadaEm: AVALIADA_EM }));
+
+    expect([...longas].length).toBe(4000);
+    expect(valorDe(secaoAvaliacao() as HTMLElement, "Observações registradas")).toBe(longas);
+  });
+
+  it("não apresenta a seção para ocorrência RECEBIDA", async () => {
+    await renderizarAutenticado();
+
+    await abrirDetalhe(ID_A, detalheRecebida(ID_A, { podeAvaliar: false }));
+
+    expect(secaoAvaliacao()).toBeNull();
+    expect(screen.queryByText(TITULO)).toBeNull();
+  });
+
+  it("não apresenta a seção quando o BFF anterior não devolve a avaliação", async () => {
+    await renderizarAutenticado();
+
+    const secao = await abrirDetalhe(ID_A, detalheAvaliada(ID_A));
+
+    expect(secaoAvaliacao()).toBeNull();
+    expect(valorDe(secao, "Status")).toMatch(/Avaliada/);
+    expect(secao.textContent).toMatch(/não indica prioridade clínica nem despacho/);
+  });
+
+  it("REGULADOR visualiza a avaliação somente após a releitura que confirma o texto persistido", async () => {
+    await preparar();
+    programar(avaliacao(ID_A), confirmacao(ID_A));
+    const releitura = adiar(detalhe(ID_A));
+    programar(ocorrencias(0), pagina(0, [{ ...ITEM_A, status: "AVALIADA" }, ITEM_B], 2));
+
+    await confirmar();
+
+    await waitFor(() => expect(avisoDetalhe().textContent).toMatch(/Avaliação registrada/));
+    expect(secaoAvaliacao()).toBeNull();
+    expect(secaoDetalhe().textContent).not.toContain("sem negrito</b>\nSegunda linha");
+
+    await resolver(releitura, detalheComAvaliacao(ID_A));
+
+    await waitFor(() => expect(secaoAvaliacao()).not.toBeNull());
+    expect(valorDe(secaoAvaliacao() as HTMLElement, "Observações registradas")).toBe(PERSISTIDAS);
+    expect(valorDe(secaoAvaliacao() as HTMLElement, "Avaliada em")).toBe("14/11/2026, 12:00:00 (Brasília)");
+    expectSemFormulario();
+    expect(quantas(avaliacao(ID_A))).toBe(1);
+    expect(quantas(detalhe(ID_A))).toBe(2);
   });
 });
 

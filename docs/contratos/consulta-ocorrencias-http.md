@@ -120,6 +120,32 @@ Resposta `200`:
 - **Coordenadas zero** são valores reais: `0.0` e `0.0` são devolvidos como `0.0`, nunca como ausência.
 - Os dados persistidos que não podem ser representados sem alterar valores (`DadosPersistidosInconsistentesException`) resultam em `500` sanitizado, não em dados normalizados.
 
+### 4.1. Representação estendida com a avaliação (CENTRAL-01)
+
+O cabeçalho opcional `X-Incluir-Avaliacao: true` seleciona, **somente** nesta rota (`GET /api/v1/ocorrencias/{id}`), a representação estendida. Apenas um único valor exatamente igual a `true` a seleciona; cabeçalho ausente, valor diferente (`TRUE`, `false`, `1`, vazio), lista (`true, true`) ou cabeçalho repetido preservam a representação padrão acima, sem erro. A listagem, o registro público e a resposta do `POST /{id}/avaliacao` ignoram o cabeçalho e permanecem inalterados.
+
+Para uma ocorrência `AVALIADA` com avaliação persistida, a representação estendida acrescenta **somente** o objeto `avaliacao`:
+
+```json
+{
+  "id": "9c634733-8067-4ad6-9ddc-a792a1b95b0f",
+  "status": "AVALIADA",
+  "registradaEm": "2026-10-20T15:00:00.123456Z",
+  "descricao": "Descrição sintética de teste.",
+  "telefoneContato": "+5500000000000",
+  "localizacao": { "latitude": -23.55052, "longitude": -46.633308, "enderecoInformado": "Rua Fictícia, 100" },
+  "avaliacao": {
+    "observacoes": "Observações sintéticas registradas pelo regulador.",
+    "avaliadaEm": "2026-10-20T16:30:00.654321Z"
+  }
+}
+```
+
+- `avaliacao` tem **exatamente** dois campos: `observacoes` (texto persistido, literal, com quebras de linha) e `avaliadaEm` (instante persistido, com microssegundos). Issuer, subject, papel e qualquer identificador técnico do autor **não** são devolvidos.
+- Os seis campos da representação padrão são preservados sem alteração. Para ocorrências `RECEBIDA`, o campo `avaliacao` é **omitido** (não é serializado como `null`), mesmo com o cabeçalho.
+- A autorização não muda: o cabeçalho não amplia acesso. `CENTRAL` e `REGULADOR` consultam pela política existente de consulta; sem token a resposta continua `401`. A visualização é consultiva: a escrita da avaliação continua exclusiva de `REGULADOR` (`POST /{id}/avaliacao`), e `CENTRAL` continua recebendo `403` nela.
+- `Cache-Control: no-store` e os códigos HTTP existentes são preservados.
+
 ## 5. Erros
 
 Os erros usam `application/problem+json` (RFC 9457) e carregam `Cache-Control: no-store`. Além dos campos padrão (`type`, `title`, `status`, `detail`, `instance`), podem trazer somente `campo` e `codigo`. O campo `instance` repete o caminho da requisição, como definido pelo padrão.

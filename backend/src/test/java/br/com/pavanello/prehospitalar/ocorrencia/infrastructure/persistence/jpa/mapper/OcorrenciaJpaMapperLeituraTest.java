@@ -16,6 +16,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -144,6 +145,40 @@ class OcorrenciaJpaMapperLeituraTest {
     }
 
     @Test
+    void detalheDeOcorrenciaRecebidaNaoProjetaAvaliacao() {
+        assertNull(mapper.toDetalhe(entity(null, null, ENDERECO)).avaliacao());
+    }
+
+    @Test
+    void detalheDeOcorrenciaAvaliadaProjetaObservacoesEInstanteLiteralmente() {
+        String observacoes = "Linha 1 com acentuação\n<b>Linha 2</b> 𝄞";
+        Instant avaliadaEm = Instant.parse("2026-01-01T13:14:15.654321Z");
+        OcorrenciaJpaEntity entity = avaliada(observacoes, avaliadaEm);
+
+        OcorrenciaDetalheResult detalhe = mapper.toDetalhe(entity);
+
+        assertEquals(StatusOcorrencia.AVALIADA, detalhe.status());
+        assertSame(observacoes, detalhe.avaliacao().observacoes());
+        assertEquals(avaliadaEm, detalhe.avaliacao().avaliadaEm());
+        assertEquals(654_321_000, detalhe.avaliacao().avaliadaEm().getNano());
+    }
+
+    @Test
+    void detalheDeOcorrenciaAvaliadaSemDadosDeAvaliacaoNaoProjetaAvaliacao() {
+        assertNull(mapper.toDetalhe(avaliada(null, Instant.parse("2026-01-01T13:00:00Z"))).avaliacao());
+        assertNull(mapper.toDetalhe(avaliada("Observações", null)).avaliacao());
+    }
+
+    @Test
+    void detalheDeOcorrenciaRecebidaComColunasDeAvaliacaoNaoProjetaAvaliacao() {
+        OcorrenciaJpaEntity entity = new OcorrenciaJpaEntity(
+                UUID_FIXO, DESCRICAO, TELEFONE, null, null, ENDERECO, StatusOcorrencia.RECEBIDA, REGISTRADA_EM,
+                "Observações", Instant.parse("2026-01-01T13:00:00Z"), "issuer", "subject", "REGULADOR");
+
+        assertNull(mapper.toDetalhe(entity).avaliacao());
+    }
+
+    @Test
     void resumoPreservaIdentificadorStatusEInstante() {
         OcorrenciaResumoProjecao projecao = new OcorrenciaResumoProjecao(
                 UUID_FIXO, StatusOcorrencia.RECEBIDA, REGISTRADA_EM);
@@ -158,6 +193,12 @@ class OcorrenciaJpaMapperLeituraTest {
     @Test
     void resumoRejeitaProjecaoNula() {
         assertThrows(NullPointerException.class, () -> mapper.toResumo(null));
+    }
+
+    private static OcorrenciaJpaEntity avaliada(String observacoes, Instant avaliadaEm) {
+        return new OcorrenciaJpaEntity(
+                UUID_FIXO, DESCRICAO, TELEFONE, null, null, ENDERECO, StatusOcorrencia.AVALIADA, REGISTRADA_EM,
+                observacoes, avaliadaEm, "issuer-sintetico", "subject-sintetico", "REGULADOR");
     }
 
     private static OcorrenciaJpaEntity entity(Double latitude, Double longitude, String endereco) {

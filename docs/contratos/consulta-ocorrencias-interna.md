@@ -119,8 +119,11 @@ Ambos os construtores rejeitam a porta de consulta nula (`NullPointerException`)
 | `localizacao` | `Localizacao` | Obrigatória (objeto de valor do domínio). |
 | `status` | `StatusOcorrencia` | Obrigatório. `StatusOcorrencia` define `RECEBIDA` e `AVALIADA`, e o banco os aceita (V2). O endpoint de avaliação e o caso de uso que coordena a transição ainda não existem. |
 | `registradaEm` | `Instant` | Obrigatório. |
+| `avaliacao` | `OcorrenciaDetalheResult.Avaliacao` | Opcional (`null` quando ausente). Projetado somente para ocorrências `AVALIADA` com observações e instante persistidos (CENTRAL-01). |
 
-O construtor rejeita qualquer campo nulo com `NullPointerException`, sem substituir por valor padrão. O record **não normaliza nem completa** valores. Não contém relato estruturado, pré-avaliação nem qualquer dado de IA.
+O record aninhado `Avaliacao` contém **somente** `observacoes` (`String`) e `avaliadaEm` (`Instant`), ambos obrigatórios. Não contém issuer, subject, papel ou qualquer identificador técnico do autor. O construtor de seis argumentos foi preservado e equivale a `avaliacao = null`.
+
+O construtor rejeita qualquer campo obrigatório nulo com `NullPointerException`, sem substituir por valor padrão. O record **não normaliza nem completa** valores. Não contém relato estruturado, pré-avaliação nem qualquer dado de IA.
 
 ### `OcorrenciaResumoResult` (record)
 
@@ -251,6 +254,7 @@ O `OcorrenciaJpaMapper` converte a leitura **sem reaplicar as regras de criaçã
 
 - `descricao` e `telefoneContato` são repassados **como gravados**, sem `strip()` nem nova validação;
 - `status` e `registradaEm` são repassados sem alteração; o instante mantém a precisão de microssegundos da coluna `TIMESTAMPTZ(6)`;
+- a avaliação (`toDetalhe`, somente leitura) é projetada a partir das colunas existentes `avaliacao_observacoes` e `avaliada_em` apenas quando `status = AVALIADA` e ambas estão presentes; as observações e o instante são repassados **literalmente**, sem nova normalização. Ocorrências `RECEBIDA` (ou `AVALIADA` sem esses dados) resultam em `avaliacao = null`. A reconstituição do agregado (`toDomain`) e a persistência de escrita não foram alteradas;
 - a `Localizacao` é reconstruída com `Localizacao.create(latitude, longitude, enderecoInformado)` a partir das colunas persistidas.
 
 Regras do mapeamento de localização (`toLocalizacao`):

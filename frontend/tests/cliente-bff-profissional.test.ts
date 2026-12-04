@@ -393,6 +393,85 @@ describe("consultarDetalhe", () => {
   });
 });
 
+describe("consultarDetalhe — avaliação registrada", () => {
+  const AVALIADA_EM = "2026-10-20T16:30:00.654321Z";
+  const OBSERVACOES = "Observações com acentuação: ação.\nSegunda linha <b>literal</b> 𝄞";
+  const AVALIADA = { ...DETALHE.ocorrencia, status: "AVALIADA" };
+
+  function comAvaliacao(avaliacao: unknown, ocorrencia: Record<string, unknown> = AVALIADA) {
+    return { ocorrencia: { ...ocorrencia, avaliacao }, podeAvaliar: false };
+  }
+
+  it("solicita a avaliação somente pelo cabeçalho aprovado, preservando vínculo, método, URL e no-store", async () => {
+    fetchMock.mockResolvedValue(json(200, DETALHE));
+
+    await consultarDetalhe(ID, VINCULO, sinal());
+
+    const { url, init } = chamada();
+    expect(url).toBe(`/api/profissional/ocorrencias/${ID}`);
+    expect(init.method).toBe("GET");
+    expect(init.cache).toBe("no-store");
+    expect(init.headers).toEqual({ Accept: "application/json", "X-CSRF-Token": VINCULO, "X-Incluir-Avaliacao": "true" });
+  });
+
+  it("não envia o cabeçalho de avaliação na listagem nem na sessão", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(json(200, PAGINA)));
+
+    await consultarOcorrencias(0, VINCULO, sinal());
+    await consultarSessao(sinal(), VINCULO);
+
+    for (const indice of [0, 1]) {
+      expect(JSON.stringify(chamada(indice).init.headers)).not.toContain("X-Incluir-Avaliacao");
+    }
+  });
+
+  it("projeta somente observações e instante da avaliação registrada", async () => {
+    fetchMock.mockResolvedValue(
+      json(200, comAvaliacao({ observacoes: OBSERVACOES, avaliadaEm: AVALIADA_EM, avaliadorSubject: "sub-confidencial" })),
+    );
+
+    expect(await consultarDetalhe(ID, VINCULO, sinal())).toEqual({
+      tipo: "detalhe",
+      consulta: {
+        ocorrencia: { ...AVALIADA, avaliacao: { observacoes: OBSERVACOES, avaliadaEm: AVALIADA_EM } },
+        podeAvaliar: false,
+      },
+    });
+  });
+
+  it("aceita observações com 4.000 pontos de código", async () => {
+    const observacoes = "𝄞".repeat(4000);
+    fetchMock.mockResolvedValue(json(200, comAvaliacao({ observacoes, avaliadaEm: AVALIADA_EM })));
+
+    expect(await consultarDetalhe(ID, VINCULO, sinal())).toMatchObject({
+      consulta: { ocorrencia: { avaliacao: { observacoes } } },
+    });
+  });
+
+  it("aceita BFF anterior que não devolve o campo de avaliação", async () => {
+    fetchMock.mockResolvedValue(json(200, { ocorrencia: AVALIADA, podeAvaliar: false }));
+
+    expect(await consultarDetalhe(ID, VINCULO, sinal())).toEqual({
+      tipo: "detalhe",
+      consulta: { ocorrencia: AVALIADA, podeAvaliar: false },
+    });
+  });
+
+  it.each([
+    ["avaliação nula", comAvaliacao(null)],
+    ["observações vazias", comAvaliacao({ observacoes: "", avaliadaEm: AVALIADA_EM })],
+    ["observações com NUL", comAvaliacao({ observacoes: "a\u0000b", avaliadaEm: AVALIADA_EM })],
+    ["surrogate isolado", comAvaliacao({ observacoes: "a\ud834", avaliadaEm: AVALIADA_EM })],
+    ["acima de 4.000 pontos de código", comAvaliacao({ observacoes: "a".repeat(4001), avaliadaEm: AVALIADA_EM })],
+    ["instante inválido", comAvaliacao({ observacoes: OBSERVACOES, avaliadaEm: "ontem" })],
+    ["avaliação em ocorrência RECEBIDA", comAvaliacao({ observacoes: OBSERVACOES, avaliadaEm: AVALIADA_EM }, DETALHE.ocorrencia)],
+  ])("rejeita 200 incompatível: %s", async (_caso, corpo) => {
+    fetchMock.mockResolvedValue(json(200, corpo));
+
+    expect(await consultarDetalhe(ID, VINCULO, sinal())).toEqual({ tipo: "falha", motivo: "resposta-invalida" });
+  });
+});
+
 const CONFIRMACAO = { id: ID, status: "AVALIADA", avaliadaEm: "2026-11-14T15:00:00.123456Z" };
 
 describe("avaliarOcorrencia", () => {

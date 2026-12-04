@@ -1143,3 +1143,143 @@ describe("GET /api/profissional/ocorrencias/{id} — concorrência com a listage
     expect(ambiente.upstream.requisicoes).toHaveLength(1);
   });
 });
+
+describe("GET /api/profissional/ocorrencias/{id} — avaliação registrada", () => {
+  const CABECALHO = "x-incluir-avaliacao";
+  const AVALIADA_EM = "2026-10-20T16:30:00.654321Z";
+  const OBSERVACOES = "Observações sintéticas com acentuação: ação, coração.\nSegunda linha <b>não interpretada</b> 𝄞";
+  const AVALIADA = { ...DETALHE, status: "AVALIADA" };
+
+  function responderAvaliada(avaliacao: unknown, base: Record<string, unknown> = AVALIADA): ComportamentoUpstream {
+    return responderDetalhe({ ...base, avaliacao });
+  }
+
+  it("encaminha somente o cabeçalho fixo aprovado quando o navegador solicita a avaliação", async () => {
+    const ambiente = await cenario(responderAvaliada({ observacoes: OBSERVACOES, avaliadaEm: AVALIADA_EM }));
+    const { cookie } = ambiente.criarSessao();
+
+    await ambiente.consultar(ID, { cookie, [CABECALHO]: "true" });
+
+    expect(ambiente.upstream.requisicoes).toHaveLength(1);
+    expect(ambiente.upstream.requisicoes[0]?.headers[CABECALHO]).toBe("true");
+    expect(ambiente.upstream.requisicoes[0]?.headers.authorization).toBe(`Bearer ${TOKEN_REGULADOR}`);
+  });
+
+  it.each(["TRUE", "True", "false", "1", "", "true, true", "true,true", " yes"])(
+    "não encaminha o cabeçalho nem projeta avaliação para o valor [%s]",
+    async (valor) => {
+      const ambiente = await cenario(responderAvaliada({ observacoes: OBSERVACOES, avaliadaEm: AVALIADA_EM }));
+      const { cookie } = ambiente.criarSessao();
+
+      const resposta = await ambiente.consultar(ID, { cookie, [CABECALHO]: valor });
+
+      expect(resposta.status).toBe(200);
+      expect(ambiente.upstream.requisicoes[0]?.headers[CABECALHO]).toBeUndefined();
+      expect((await corpoDe(resposta)).ocorrencia).toEqual(AVALIADA);
+    },
+  );
+
+  it("não encaminha o cabeçalho quando o navegador não o envia", async () => {
+    const ambiente = await cenario(responderAvaliada({ observacoes: OBSERVACOES, avaliadaEm: AVALIADA_EM }));
+    const { cookie } = ambiente.criarSessao();
+
+    const resposta = await ambiente.consultar(ID, { cookie });
+
+    expect(ambiente.upstream.requisicoes[0]?.headers[CABECALHO]).toBeUndefined();
+    expect((await corpoDe(resposta)).ocorrencia).toEqual(AVALIADA);
+  });
+
+  it.each([
+    ["REGULADOR", TOKEN_REGULADOR],
+    ["CENTRAL", TOKEN_CENTRAL],
+  ])("projeta somente observações e instante para %s sem conceder capacidade de avaliar", async (_papel, token) => {
+    const ambiente = await cenario(
+      responderAvaliada({
+        observacoes: OBSERVACOES,
+        avaliadaEm: AVALIADA_EM,
+        avaliadorIssuer: "issuer-confidencial",
+        avaliadorSubject: "sub-confidencial",
+      }),
+    );
+    const { cookie } = ambiente.criarSessao({ accessToken: token });
+
+    const resposta = await ambiente.consultar(ID, { cookie, [CABECALHO]: "true" });
+    const texto = await resposta.text();
+
+    expect(resposta.status).toBe(200);
+    expect(resposta.headers.get("cache-control")).toBe("no-store");
+    expect(JSON.parse(texto)).toEqual({
+      ocorrencia: { ...AVALIADA, avaliacao: { observacoes: OBSERVACOES, avaliadaEm: AVALIADA_EM } },
+      podeAvaliar: false,
+    });
+    expect(texto).not.toContain("confidencial");
+  });
+
+  it("aceita observações com exatamente 4.000 pontos de código suplementares", async () => {
+    const observacoes = "𝄞".repeat(4000);
+    const ambiente = await cenario(responderAvaliada({ observacoes, avaliadaEm: AVALIADA_EM }));
+    const { cookie } = ambiente.criarSessao();
+
+    const resposta = await ambiente.consultar(ID, { cookie, [CABECALHO]: "true" });
+
+    expect(resposta.status).toBe(200);
+    expect((await corpoDe(resposta)).ocorrencia).toMatchObject({ avaliacao: { observacoes } });
+  });
+
+  it("aceita API anterior que não devolve o campo de avaliação", async () => {
+    const ambiente = await cenario(responderDetalhe(AVALIADA));
+    const { cookie } = ambiente.criarSessao();
+
+    const resposta = await ambiente.consultar(ID, { cookie, [CABECALHO]: "true" });
+
+    expect(resposta.status).toBe(200);
+    expect(await corpoDe(resposta)).toEqual({ ocorrencia: AVALIADA, podeAvaliar: false });
+  });
+
+  it("ocorrência RECEBIDA sem avaliação permanece sem o campo", async () => {
+    const ambiente = await cenario();
+    const { cookie } = ambiente.criarSessao();
+
+    const resposta = await ambiente.consultar(ID, { cookie, [CABECALHO]: "true" });
+
+    expect(resposta.status).toBe(200);
+    expect(await corpoDe(resposta)).toEqual({ ocorrencia: DETALHE, podeAvaliar: true });
+  });
+
+  it.each([
+    ["avaliação nula", null],
+    ["avaliação textual", "Observações"],
+    ["avaliação em lista", [{ observacoes: OBSERVACOES, avaliadaEm: AVALIADA_EM }]],
+    ["observações ausentes", { avaliadaEm: AVALIADA_EM }],
+    ["observações vazias", { observacoes: "", avaliadaEm: AVALIADA_EM }],
+    ["observações não textuais", { observacoes: 10, avaliadaEm: AVALIADA_EM }],
+    ["observações com NUL", { observacoes: "a\u0000b", avaliadaEm: AVALIADA_EM }],
+    ["observações com surrogate alto isolado", { observacoes: "a\ud834b", avaliadaEm: AVALIADA_EM }],
+    ["observações com surrogate baixo isolado", { observacoes: "a\udd1eb", avaliadaEm: AVALIADA_EM }],
+    ["observações acima de 4.000 pontos de código", { observacoes: "𝄞".repeat(4001), avaliadaEm: AVALIADA_EM }],
+    ["instante ausente", { observacoes: OBSERVACOES }],
+    ["instante sem fuso UTC", { observacoes: OBSERVACOES, avaliadaEm: "2026-10-20T16:30:00" }],
+    ["instante inexistente", { observacoes: OBSERVACOES, avaliadaEm: "2026-02-30T16:30:00Z" }],
+  ])("responde 502 RESPOSTA_INVALIDA para %s", async (_caso, avaliacao) => {
+    const ambiente = await cenario(responderAvaliada(avaliacao));
+    const { cookie } = ambiente.criarSessao();
+
+    const resposta = await ambiente.consultar(ID, { cookie, [CABECALHO]: "true" });
+
+    expect(resposta.status).toBe(502);
+    expect(await resposta.json()).toMatchObject({ codigo: "RESPOSTA_INVALIDA" });
+  });
+
+  it("não propaga avaliação inconsistente com ocorrência RECEBIDA", async () => {
+    const ambiente = await cenario(
+      responderAvaliada({ observacoes: OBSERVACOES, avaliadaEm: AVALIADA_EM }, DETALHE),
+    );
+    const { cookie } = ambiente.criarSessao();
+
+    const resposta = await ambiente.consultar(ID, { cookie, [CABECALHO]: "true" });
+    const texto = await resposta.text();
+
+    expect(resposta.status).toBe(502);
+    expect(texto).not.toContain("Observações sintéticas");
+  });
+});

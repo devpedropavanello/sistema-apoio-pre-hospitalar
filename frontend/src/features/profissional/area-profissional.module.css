@@ -948,6 +948,46 @@ code.identificador {
   }
 }
 
+.avaliacaoRegistrada {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.875rem 1.125rem;
+  border: 1px solid var(--cor-sucesso-borda);
+  border-left-width: 4px;
+  border-radius: 0.875rem;
+  background: var(--cor-superficie-elevada);
+  box-shadow: var(--sombra-suave);
+}
+
+.avaliacaoRegistradaTitulo {
+  margin: 0;
+  color: var(--cor-titulo);
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.avaliacaoRegistradaCampos {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.avaliacaoRegistradaCampos dt {
+  color: var(--cor-dica);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.avaliacaoRegistradaCampos dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--cor-texto);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .notaStatus {
   margin: -0.25rem 0 0;
   color: var(--cor-dica);

@@ -1,5 +1,8 @@
 import { ehInstanteAvaliacaoValido } from "../../lib/ocorrencias/instante-avaliacao";
 import {
+  CABECALHO_INCLUIR_AVALIACAO,
+  VALOR_INCLUIR_AVALIACAO,
+  avaliacaoRegistradaDe,
   ehStatusOcorrenciaProfissional,
   type AvaliacaoOcorrenciaConfirmada,
   type ConsultaDetalheOcorrenciaProfissional,
@@ -137,11 +140,19 @@ function lerJson(texto: string): unknown {
   }
 }
 
-function requisitarJson(caminho: string, sinal: AbortSignal, vinculo?: string): Promise<Execucao<RespostaLida>> {
+function requisitarJson(
+  caminho: string,
+  sinal: AbortSignal,
+  vinculo?: string,
+  adicionais: Record<string, string> = {},
+): Promise<Execucao<RespostaLida>> {
   return executar(sinal, async (sinalInterno) => {
     const resposta = await fetch(caminho, {
       method: "GET",
-      headers: vinculo === undefined ? { Accept: "application/json" } : { Accept: "application/json", "X-CSRF-Token": vinculo },
+      headers:
+        vinculo === undefined
+          ? { Accept: "application/json", ...adicionais }
+          : { Accept: "application/json", "X-CSRF-Token": vinculo, ...adicionais },
       cache: "no-store",
       credentials: "same-origin",
       signal: sinalInterno,
@@ -208,7 +219,12 @@ function detalheValido(valor: unknown, idSolicitado: string): DetalheOcorrenciaP
     textoNaoVazio(telefoneContato) &&
     localizacao !== undefined
   ) {
-    return { id, status, registradaEm, descricao, telefoneContato, localizacao };
+    const registrada = avaliacaoRegistradaDe(valor, status);
+    if (!registrada.valida) {
+      return undefined;
+    }
+    const detalhe: DetalheOcorrenciaProfissional = { id, status, registradaEm, descricao, telefoneContato, localizacao };
+    return registrada.avaliacao === undefined ? detalhe : { ...detalhe, avaliacao: registrada.avaliacao };
   }
   return undefined;
 }
@@ -328,7 +344,9 @@ export async function consultarOcorrencias(pagina: number, vinculo: string, sina
 }
 
 export async function consultarDetalhe(id: string, vinculo: string, sinal: AbortSignal): Promise<ResultadoDetalhe> {
-  const execucao = await requisitarJson(`${ROTA_OCORRENCIAS}/${encodeURIComponent(id)}`, sinal, vinculo);
+  const execucao = await requisitarJson(`${ROTA_OCORRENCIAS}/${encodeURIComponent(id)}`, sinal, vinculo, {
+    [CABECALHO_INCLUIR_AVALIACAO]: VALOR_INCLUIR_AVALIACAO,
+  });
   if (!execucao.concluida) {
     return { tipo: "falha", motivo: execucao.falha };
   }

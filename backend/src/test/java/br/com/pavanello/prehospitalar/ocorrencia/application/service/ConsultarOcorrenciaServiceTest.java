@@ -246,7 +246,8 @@ class ConsultarOcorrenciaServiceTest {
 
         assertAll(
                 () -> assertEquals(
-                        Set.of("id", "descricao", "telefoneContato", "localizacao", "status", "registradaEm"),
+                        Set.of("id", "descricao", "telefoneContato", "localizacao", "status", "registradaEm",
+                                "avaliacao"),
                         componentes),
                 () -> assertFalse(expoeInfraestrutura));
     }
@@ -266,6 +267,41 @@ class ConsultarOcorrenciaServiceTest {
                         ID, DESCRICAO, TELEFONE, coordenadas(), null, REGISTRADA_EM)),
                 () -> assertThrows(NullPointerException.class, () -> new OcorrenciaDetalheResult(
                         ID, DESCRICAO, TELEFONE, coordenadas(), StatusOcorrencia.RECEBIDA, null)));
+    }
+
+    @Test
+    void preservaAAvaliacaoPersistidaQuandoProjetada() {
+        Instant avaliadaEm = Instant.parse("2026-01-01T13:00:00.654321Z");
+        String observacoes = "Observações\ncom acentuação: ação";
+        OcorrenciaDetalheResult persistido = new OcorrenciaDetalheResult(
+                ID, DESCRICAO, TELEFONE, coordenadas(), StatusOcorrencia.AVALIADA, REGISTRADA_EM,
+                new OcorrenciaDetalheResult.Avaliacao(observacoes, avaliadaEm));
+
+        OcorrenciaDetalheResult result = consultarPersistido(persistido);
+
+        assertAll(
+                () -> assertSame(persistido, result),
+                () -> assertEquals(observacoes, result.avaliacao().observacoes()),
+                () -> assertEquals(avaliadaEm, result.avaliacao().avaliadaEm()));
+    }
+
+    @Test
+    void construtorDeSeisCamposMantemAAvaliacaoAusente() {
+        assertNull(detalhe(DESCRICAO, coordenadas()).avaliacao());
+    }
+
+    @Test
+    void avaliacaoDoResultadoExpoeSomenteObservacoesEInstante() {
+        Set<String> componentes = Arrays.stream(OcorrenciaDetalheResult.Avaliacao.class.getRecordComponents())
+                .map(RecordComponent::getName)
+                .collect(Collectors.toSet());
+
+        assertAll(
+                () -> assertEquals(Set.of("observacoes", "avaliadaEm"), componentes),
+                () -> assertThrows(NullPointerException.class,
+                        () -> new OcorrenciaDetalheResult.Avaliacao(null, REGISTRADA_EM)),
+                () -> assertThrows(NullPointerException.class,
+                        () -> new OcorrenciaDetalheResult.Avaliacao("Observações", null)));
     }
 
     @Test
