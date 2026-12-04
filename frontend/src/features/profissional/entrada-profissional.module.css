@@ -40,43 +40,9 @@
     "foto principal";
   min-height: 100vh;
   min-height: 100dvh;
+  color-scheme: light;
   background: linear-gradient(180deg, var(--cor-superficie) 0%, var(--cor-fundo) 100%);
   color: var(--cor-texto);
-}
-
-@media (prefers-color-scheme: dark) {
-  .entrada {
-    --cor-primaria: #ff7b7b;
-    --cor-primaria-forte: #ff9c9c;
-    --cor-primaria-suave: #3a1c20;
-    --cor-fundo: #101317;
-    --cor-superficie: #181c22;
-    --cor-superficie-suave: #1f242b;
-    --cor-titulo: #eef1f5;
-    --cor-texto: #dde2e8;
-    --cor-dica: #aab4c1;
-    --cor-borda: #2e353f;
-    --cor-borda-forte: #4a5361;
-    --cor-borda-controle: #6b7584;
-    --cor-sucesso: #7fd99a;
-    --cor-atencao: #f3c86b;
-    --cor-erro: #ffb4ab;
-    --cor-erro-suave: #3a1a19;
-    --cor-erro-borda: #7c3631;
-    --cor-fundo-mensagem: #1f242b;
-    --cor-foco: #a8c7fa;
-    --cor-botao: #c7202c;
-    --cor-botao-forte: #a8121d;
-    --cor-botao-texto: #ffffff;
-    --cor-onda-marca-clara-inicio: #d63a41;
-    --cor-onda-marca-clara-fim: #c4222b;
-    --cor-onda-marca-escura: #a8101c;
-    --cor-fotografia: #24282e;
-    --sombra-cartao: 0 1px 3px rgb(0 0 0 / 45%), 0 14px 36px -10px rgb(0 0 0 / 40%);
-    --sombra-botao: 0 1px 3px rgb(0 0 0 / 45%);
-
-    background: linear-gradient(180deg, var(--cor-superficie) 0%, var(--cor-fundo) 100%);
-  }
 }
 
 .fotografia {
