@@ -55,7 +55,7 @@ describe("transcreverAudio — requisição", () => {
     expect(init?.headers).toEqual({ "Content-Type": WEBM });
     expect(init?.body).toBe(gravacao);
     expect(Array.from(await lerBytes(init?.body as Blob))).toEqual([1, 2, 3, 4]);
-    expect(init?.credentials).toBe("omit");
+    expect(init?.credentials).toBe("same-origin");
     expect(init?.cache).toBe("no-store");
     expect(init?.redirect).toBe("error");
   });

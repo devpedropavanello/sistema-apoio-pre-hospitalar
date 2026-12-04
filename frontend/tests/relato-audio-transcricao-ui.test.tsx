@@ -152,7 +152,7 @@ describe("RelatoPorAudio — início automático da transcrição", () => {
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe("/api/v1/transcricoes");
     expect(init?.headers).toEqual({ "Content-Type": WEBM });
-    expect(init?.credentials).toBe("omit");
+    expect(init?.credentials).toBe("same-origin");
     expect(init?.cache).toBe("no-store");
     expect(init?.redirect).toBe("error");
     expect(Array.from(await lerBytes(init?.body as Blob))).toEqual([1, 2, 3, 4, 5]);
