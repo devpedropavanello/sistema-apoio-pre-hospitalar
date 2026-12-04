@@ -346,9 +346,9 @@ definir_conjunto() { # anterior|nova|definitiva; FONTE ÚNICA das referências a
     nova)     ref_api="pre-hospitalar/api:deploy03.3-b-4d3b0c5"; ref_web="pre-hospitalar/web:deploy03.3-b-4d3b0c5"; rev="4d3b0c55c4ad2e522fad4549ff793366d3d07eeb"
               id_api="sha256:28b20bf7ed8157d019dfbc97e95771ede2aa93de649f780b06c0b85da937ff69"
               id_web="sha256:ebfbc8912db7e5f691b45755f5aedf323353afaade98f3f2184067b4717e42be" ;;
-    definitiva) ref_api="pre-hospitalar/api:deploy03.3-b-4d3b0c5"; ref_web="pre-hospitalar/web:deploy03.3-b-4d3b0c5"; rev="4d3b0c55c4ad2e522fad4549ff793366d3d07eeb"
+    definitiva) ref_api="pre-hospitalar/api:deploy03.3-b-4d3b0c5"; ref_web="pre-hospitalar/web:deploy03.3-f-r1-b5ef427"; rev="4d3b0c55c4ad2e522fad4549ff793366d3d07eeb"
               id_api="sha256:28b20bf7ed8157d019dfbc97e95771ede2aa93de649f780b06c0b85da937ff69"
-              id_web="sha256:ebfbc8912db7e5f691b45755f5aedf323353afaade98f3f2184067b4717e42be"
+              id_web="sha256:6a0cf29b865ec01173351e5ce99efe07b8a75407fb3a8415218e9136a89c996c"   # web DEPLOY-FINAL-R2 (revisão OCI b5ef427…-f-r1; anteriores: deploy03.3-e-r1-b5ef427, sha256:4d3e0dc6…; deploy03.3-d-r1-b5ef427, sha256:5e1de523…); BUILD_REVISION do conjunto segue a da API
               ref_pg="postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"; man_pg="sha256:e711be2c7ff64c9eb8883fc87571621be6caa2f943d825a49e5d20ac5b0221d7"
               ref_kc="quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3"; man_kc="sha256:75b5c435a83b530caba5923922f93d47b2e3f8b4ad9e79200581122996653e55"
               versao_kc="" ;;   # versão de schema (migration_model) NÃO comprovada: só é observada na implantação autorizada; vazia recusa a compatibilidade de backups
@@ -2420,7 +2420,8 @@ e bancos permanecem inacessíveis por esse ingresso, que responde `404` a qualqu
 | HTTP cidadão dedicado | `127.0.0.1:8081` (`DEMO_CIDADAO_HTTP_PORT`, opcional) | Portal cidadão em lista positiva; destino futuro do túnel |
 
 Somente o `proxy` publica portas (`host_ip: 127.0.0.1`, `protocol: tcp`). O listener cidadão é HTTP/1.1 (`protocols h1`,
-sem h2c), com `read_header` de 10 s (valor generoso para redes móveis; o prazo de leitura do corpo é o do BFF, 3 s) e
+sem h2c), com `read_header` de 10 s (valor generoso para redes móveis) e `read_body` de 15 s (DEPLOY-03.3-C, 25.16; o prazo
+de leitura do corpo no BFF continua de 3 s) e
 o proxy encaminha somente para `web:3000` na rede interna `http_app`. As redes, os usuários, o `read_only`, o `cap_drop`
 e o `no-new-privileges` existentes foram preservados; o `proxy` ganhou apenas o grupo suplementar `DEMO_SECRET_GID` para
 ler a prova (25.4).
@@ -2589,8 +2590,9 @@ ngrok ou o *parser* HTTP já descartaram ou normalizaram antes dele.
   *framing* nem os *trailers* (`max_size 1` ainda encaminhava corpo de 1 byte, `Transfer-Encoding` e *trailers* declarados). A
   técnica depende do comportamento da versão fixada (2.11.9): reavalie-a ao atualizar a imagem. O registro de acesso continua
   mostrando o método original. Não se confundem *trailers* de requisição com *trailers* de resposta nem com o HTTP `103`, cuja
-  validação com a imagem real permanece na DEPLOY-03.3-B. O listener não define `read_body`: a leitura do corpo descartado
-  depende do ritmo do cliente (limitação preexistente, sem relação com o encaminhamento).
+  validação com a imagem real permanece na DEPLOY-03.3-B. Desde a DEPLOY-03.3-C o listener define `read_body 15s` (somente
+  nele; o HTTPS local não muda): a leitura de qualquer corpo, inclusive o descartado, é encerrada 15 s após o início da
+  requisição (25.16).
 - Registro: `Content-Length` acima de 65536 → `413 CORPO_MUITO_GRANDE` antes de encaminhar; sugestão: acima de 1024.
   `request_body max_size` complementa a proteção para o fluxo em *streaming*. Não se afirma ausência de encaminhamento
   parcial quando o limite é excedido durante a leitura do fluxo. `request_buffers` **não** é usado: o corpo com comprimento
@@ -2599,7 +2601,9 @@ ngrok ou o *parser* HTTP já descartaram ou normalizaram antes dele.
   e 12 admissões por 60 s no registro remoto, quatro vagas e 30 por 60 s na sugestão; `Retry-After` preservado. Nenhum outro
   mecanismo de *rate limiting* foi introduzido.
 - Se o agente do túnel encaminhar POSTs legítimos em *chunked*, esta configuração os recusará (`400`): é **bloqueio de
-  compatibilidade** a ser registrado na 03.3-C, sem enfraquecer a proteção sem revisão.
+  compatibilidade** a ser registrado na 03.3-C, sem enfraquecer a proteção sem revisão. Registrado na 03.3-C (25.16): com o
+  `cloudflared`, o *upstream* recebeu `Content-Length` (sem `Transfer-Encoding`) também quando o cliente enviou *chunked* ou
+  *stream* HTTP/2; não há bloqueio de compatibilidade.
 
 ### 25.10. Respostas remotas
 
@@ -2932,7 +2936,8 @@ sequência em 25.15).
   Condições **anteriores à exposição remota**: `read_body` configurado **exclusivamente** no listener cidadão (prazo inicial candidato de
   15 s); validação de uma requisição legítima; encerramento da conexão no caso de corpo incompleto; ausência de encaminhamento indevido ao
   BFF; compatibilidade do agente de acesso remoto com `Content-Length` e *chunked*; preservação da lista literal, dos filtros e dos
-  controles anteriores. O `Caddyfile` **não** foi alterado na B1-R1 nem na B1-R2.
+  controles anteriores. O `Caddyfile` **não** foi alterado na B1-R1 nem na B1-R2. **Executado na DEPLOY-03.3-C (25.16):**
+  `read_body 15s` somente no listener cidadão e as validações acima.
 - **Ambiente persistente:** localização/confirmação (Caminho A) ou autorização de provisionamento novo (Caminho B), conforme 25.14.10.
 - **Dependências e bases:** decisões **consolidadas** em 2.1.1 (MANTER Tomcat 11.0.24, Jackson, Guava, `cross-spawn` e `minimatch` do
   *lockfile*, `cross-spawn` vendorizado, bases Temurin, Node.js e Alpine do Caddy; sem reconstruir imagens por esses advisories). Só
@@ -3269,3 +3274,163 @@ Funções extraídas literalmente dos blocos `bash funcoes` deste documento, sem
 identidades das imagens, registros do *pull*, sondas com códigos de saída e listagens antes e depois, *harness*, funções extraídas, resultados
 RED, GREEN e dos mutantes e conferências finais. Sem credenciais nem configurações sensíveis (somente dados sintéticos). As evidências das
 etapas anteriores não foram modificadas. A implantação definitiva (B2.2) depende de autorização explícita; a exposição pública **não** está autorizada.
+
+### 25.16. Ativação temporária do acesso remoto para a defesa (DEPLOY-03.3-C)
+
+**Escopo.** Exposição **temporária**, autorizada pelo responsável **somente** para a defesa, **somente** do portal cidadão (listener
+`127.0.0.1:8081`) e somente com dados sintéticos. Os demais requisitos da seção 24 continuam pendentes; esta seção não declara a stack
+pronta para acesso externo em geral. A IA externa permanece desabilitada e `/api/v1/transcricoes` continua sem rota no listener.
+
+**Caddy.** `read_body 15s` no bloco `servers :{$DEMO_CIDADAO_HTTP_PORT}` (única alteração no `Caddyfile`). `caddy fmt` sem diferença e
+`caddy adapt` com a imagem aprovada: `read_timeout` de 15 s e `read_header_timeout` de 10 s **somente** no servidor `:8081`; o servidor
+`:8443` segue sem prazos de leitura configurados. Laboratório descartável (Caddy real e *launcher* real, prova e certificados sintéticos,
+*upstream* sintético instrumentado): POST válido `201`; corpo incompleto (100 de 1000 bytes) encerrado em 15,0 s (`504`), com o *upstream*
+observando `aborted` **sem** fim de corpo; gotejamento de 1 byte/s cortado aos 15 s; respostas lentas legítimas do *upstream* (12 s e 17 s)
+entregues (`201`); corpo incompleto no HTTPS local ainda aberto aos 25 s; POST *chunked* `400` (inalterado). Stack definitiva: corpo
+incompleto no listener real encerrado em 15,0 s (`408`), sem ocorrência criada e sem requisição na API.
+
+**Agente.** `cloudflared` 2026.11.2 (binário oficial `cloudflared-linux-amd64`, SHA-256 conferido com o *digest* da API e as notas da
+*release*, instalado em `~/.local/bin`, sem `sudo`), em modo *quick tunnel* (`*.trycloudflare.com`, sem conta), encaminhando **somente** para
+`http://127.0.0.1:8081`, como serviço de usuário (`systemd-run --user`). Através do agente: POSTs com `Content-Length`, *chunked* HTTP/1.1 e
+*stream* HTTP/2 chegaram ao Caddy com `Content-Length` e sem `Transfer-Encoding`; um corpo incompleto não chegou ao Caddy (o *edge* encerrou o
+cliente em ~15 s). O Basic Auth e a conta ngrok previstos em 25.13 **não** foram adotados (o QR Code contém somente a URL); a proteção é a
+lista positiva, a fronteira de cabeçalhos, a validação de origem e os limites do BFF.
+
+**Ativação.** Procedimento de 25.5 (nova prova com `umask 027`, `BFF_CIDADAO_REMOTE_ENABLED=true`, `BFF_CIDADAO_REMOTE_ORIGIN` com a URL
+atribuída pelo provedor, recriação conjunta de `proxy` e `web` por `subir_stack -d --wait --force-recreate --no-deps --no-build --pull never
+proxy web` e conferência de 25.3), automatizado por scripts operacionais **fora do repositório**. Sem reinicializar bancos, reimportar o
+*realm*, alterar volumes ou reconstruir imagens.
+
+**Validação pela URL pública.** Certificado público válido; `http://` redireciona para `https://`; portal, 17 recursos e manifesto `200`;
+registro em navegador com endereço manual: `201`, comprovante com UUID e persistência no banco definitivo; ocorrência visível e aberta no
+painel local após login com senha e TOTP. 43 rotas e variantes fora da lista (área profissional, autenticação, consulta, transcrição,
+Keycloak, *actuator*, `_next/image`, *chunks* não listados, codificações e *queries*) responderam `404`; a 44ª, `/robots.txt`, é respondida
+pelo próprio *edge* (ver limitações). Origem externa, ausente ou `http://`
+`403`; sem `Idempotency-Key` `400`; `text/plain` e `gzip` `415`; 70000 bytes `413`; 12 admissões por 60 s no registro remoto e depois `429`
+com `Retry-After`. Nenhuma senha, segredo do cliente OIDC ou prova apareceu no HTML, *chunks* e manifesto públicos.
+
+**Limitações observadas.** A URL do *quick tunnel* é aleatória, muda a cada início do agente e **não** sobrevive a uma queda de rede longa: numa
+queda de Wi-Fi de ~20 min a Cloudflare descartou o túnel (`Tunnel not found`) e foi preciso abrir outro, reconfigurar a origem (o que recria
+`proxy` e `web` e encerra as sessões profissionais) e gerar outro QR Code. O *edge* responde `/robots.txt` por conta própria (`200`, conteúdo
+da Cloudflare; o listener responde `404`). O limite de 12 registros remotos por minuto é global. O acesso por celular físico depende de teste do
+responsável.
+
+## 26. Transcrição de áudio Groq/Whisper na demonstração (DEPLOY-03.3-D)
+
+**Escopo.** Ativação da transcrição **já implementada** (IA-01, contratos em `docs/contratos/transcricao-audio-*.md`) na stack
+definitiva, pelo ingresso local e pelo ingresso cidadão remoto, somente com dados sintéticos. **Sem** novas imagens: a dupla
+`pre-hospitalar/{api,web}:deploy03.3-b-4d3b0c5` e o modo `definitiva` de `verificar_imagens` foram mantidos. O Gemini e a
+estruturação continuam **desabilitados** (`GEMINI_ESTRUTURACAO_ENABLED: "false"` fixo no Compose).
+
+**Configuração (somente infraestrutura).**
+
+| Item | Onde | Efeito |
+|---|---|---|
+| `DEMO_TRANSCRICAO_ENABLED` (padrão `false`) | `.env` do estado | `true` habilita juntos `BFF_TRANSCRICAO_ENABLED`, `GROQ_TRANSCRICAO_ENABLED` e `TRANSCRICAO_HTTP_ENABLED`; modelo fixo `whisper-large-v3-turbo` |
+| `BFF_TRANSCRICAO_ALLOWED_ORIGINS` | Compose (`web`) | Portal local e, quando definida, `BFF_CIDADAO_REMOTE_ORIGIN` |
+| `secrets/groq-api-key` (`0640`, sem quebra de linha) | estado | Segredo Compose montado por *configtree* como `app.transcricao.groq.api-key`; o arquivo deve **existir** (vazio enquanto desabilitada) |
+| `DEMO_API_TRUSTSTORE` (padrão `truststore.p12`) | `.env` do estado | `truststore-ia.p12` em `ca/`: CAs públicas do próprio JRE da imagem da API (`keytool -importkeystore` do `cacerts`, em contêiner sem rede) mais a CA da demo (118 entradas). O padrão só contém a CA da demo e impede a conexão TLS com a Groq |
+| Rede `egresso_api` (não interna) | Compose | Somente a `api`; sem portas publicadas. As demais redes continuam internas |
+| `secrets/ingresso-cidadao/acesso-remoto.bcrypt` (`0640`) | estado | Hash bcrypt (custo 10) da senha da autenticação básica do ingresso remoto |
+
+**Ingresso remoto.** O *launcher* passou a exigir, além da flag, da origem e da prova, o hash bcrypt válido (60 caracteres,
+prefixo `$2a$`/`$2b$`/`$2y$`, no máximo 61 bytes); qualquer desvio desabilita o modo remoto (proxy e web recebem a mesma decisão) e
+exporta um hash de valor aleatório descartado, apenas para manter o Caddy provisionável (arquivo ausente lido por `{file.*}` impedia a
+inicialização do Caddy, inclusive do ingresso local). O Caddy lê o hash por `{env.BFF_CIDADAO_ACESSO_HASH}` e exige autenticação
+básica (usuário `banca`) em todo o listener cidadão, exceto manifesto e ícones; o `Authorization` não chega ao *upstream*
+(`remoto_base`). `POST /api/v1/transcricoes` entrou na lista positiva **depois** da autenticação, com `Content-Length` obrigatório,
+até 2 MiB (`413` antes de encaminhar e `request_body max_size`), `Origin` e `Content-Type` únicos, sem `Content-Encoding`,
+*trailers* ou `Upgrade`. O BFF e a API mantêm os próprios limites (2 simultâneas, 6/min, 100/dia cada). A senha **não** vai no QR
+Code; fica fora do repositório para o apresentador. Origin isolado não protege a quota: a proteção é a autenticação mais os limites.
+
+**Advisories (2.1.1).** A condição "IA desabilitada" da análise de Jackson 2 e Guava continua válida: ambos entram somente via
+`google-genai`, usado apenas pelo adaptador Gemini, que segue desabilitado. O adaptador Groq usa `java.net.http` e Jackson 3 em árvore
+(`readTree`), sem coerção de *string* para número. Habilitar o Gemini exige reavaliação.
+
+**Validação (2026-12-03).** `caddy fmt` sem diferença e `caddy adapt` com a imagem aprovada; *launcher* nas imagens do proxy e do web
+(hash válido com e sem LF: habilitado; ausente, malformado ou com 62 bytes: desabilitado com hash inutilizável; valor injetado no
+ambiente ignorado). `subir_stack -d --wait --force-recreate --no-deps --no-build --pull never api web proxy`: seis serviços saudáveis,
+volumes e *system identifiers* inalterados, Flyway V4, portas somente em `127.0.0.1`. Pela URL pública: sem credencial `401`
+(`WWW-Authenticate: Basic`), manifesto `200`, senha errada `401`, transcrição sem credencial `401`, sem `Origin` ou com origem externa
+`403`, `text/plain` `415`, 3 MB `413`, assinatura inválida `415 CONTEUDO_INCOMPATIVEL` (sem chamar a Groq); área profissional,
+sessão, Keycloak, *actuator* e `GET` da transcrição `404`. Chamadas reais à Groq (`whisper-large-v3-turbo`): **3**, todas `200`, com
+áudios sintéticos (espeak-ng) dos experimentos; no navegador (microfone sintético) a gravação foi transcrita literalmente, revisada,
+aplicada e registrada (`201`), depois avaliada no painel local após senha e TOTP. Falha do provedor simulada no navegador: mensagem de
+indisponibilidade, formulário preservado e registro manual `201`. Chave, hash e senha ausentes dos logs e dos 571 KB públicos
+inspecionados. Celulares físicos **não** foram testados.
+
+**Desativar somente a transcrição:** `DEMO_TRANSCRICAO_ENABLED=false` no `.env` do estado e
+`subir_stack -d --wait --force-recreate --no-deps --no-build --pull never api web proxy` (a autenticação básica permanece).
+
+### 26.1. Correção da transcrição no celular e orientação universal da PWA (DEPLOY-03.3-D-R1)
+
+**Causa raiz.** No celular físico, todas as `POST /api/v1/transcricoes` receberam `401` do Caddy (autenticação básica, corpo não
+lido), enquanto as `GET` passavam: o cliente da PWA usava `credentials: "omit"`, e com esse modo o navegador não envia a credencial
+HTTP já informada. O `401` caía no caso genérico ("respondeu de forma inesperada"). A validação da 03.3-D não reproduziu o defeito
+porque injetava `Authorization` em todas as requisições (`Network.setExtraHTTPHeaders`). Reproduzido no Chromium com desafio real:
+`omit` → `401`; `same-origin` → requisição chega ao BFF (`415` para corpo sintético inválido, sem chamar a Groq).
+
+**Correção.** `credentials: "same-origin"` no cliente de transcrição (o mesmo do registro e da sugestão de endereço); o BFF continua
+sem copiar `Cookie`/`Authorization` ao backend; Basic Auth, origem, limites e Whisper (`whisper-large-v3-turbo`) inalterados. Texto de
+"Como instalar" substituído por orientação universal, sem citar fabricantes, sistemas ou navegadores (visibilidade do botão inalterada).
+
+**Imagem.** Somente o `web`, construído de cópia `git archive` de `b5ef427` mais os arquivos da correção (sem as alterações locais
+não versionadas do Gemini; nenhum arquivo `estruturacao-relato` na imagem), com permissões `go+rX` no contexto (um primeiro *build*
+com arquivos `0600` falhou com `EACCES` em `next.config.ts` e foi descartado): `pre-hospitalar/web:deploy03.3-d-r1-b5ef427`,
+`sha256:5e1de523f31038c05b81ae7c3b2f54c176eb85030cf867036bba22d57f35fb63`, `linux/amd64`, usuário `node`, revisão OCI/buildId
+`b5ef42783f0d41e609ea9b9648eba66749d721de-d-r1`. O modo `definitiva` de `definir_conjunto` passou a exigir essa referência e esse ID
+para o `web` (API, auxiliares e `BUILD_REVISION` do conjunto inalterados). Na lista positiva do listener cidadão, o *chunk*
+`1o3bobm-zp1-g.js` foi substituído por `3zzs_xbak0ovd.js` (demais nomes iguais). Sem Service Worker; *chunks* imutáveis com nomes
+novos e HTML com o buildId novo. A imagem `web:deploy03.3-b-4d3b0c5` foi preservada para retorno.
+
+**Validação (2026-12-03).** Suíte do frontend no contexto isolado (71 arquivos, 3361 testes), `tsc` e ESLint sem erros; `caddy fmt`
+sem diferença e `caddy adapt` válido; `subir_stack -d --wait --force-recreate --no-deps --no-build --pull never proxy web`, seis serviços
+saudáveis, volumes inalterados. Pela URL pública, com Basic Auth pelo desafio do navegador (sem injeção): gravação sintética
+`audio/webm;codecs=opus` transcrita (`200`), revisada, aplicada e registrada (`201`); `audio/mp4` AAC fragmentado (`ftyp iso5`) transcrito
+(`200`); registro manual `201` sem chamada de transcrição; novo texto exibido. **Duas** chamadas reais à Groq. Celular físico **não**
+retestado nesta etapa.
+
+**Retorno.** Restaurar `DEMO_WEB_IMAGE=pre-hospitalar/web:deploy03.3-b-4d3b0c5`, o `id_web` anterior em `definir_conjunto` e o
+*chunk* anterior no `Caddyfile`, e recriar `proxy` e `web` pelo mesmo comando.
+
+### 26.2. Tema claro padrão do painel profissional (DEPLOY-FINAL-R1)
+
+**Causa.** `area-profissional.module.css` (`.portal`) e `entrada-profissional.module.css` (`.entrada`) redefiniam toda a paleta em
+`@media (prefers-color-scheme: dark)`, e `globals.css` declara `color-scheme: light dark`; com o sistema ou navegador em tema escuro, o
+painel (entrada, lista, detalhe e avaliação) abria escuro. O portal cidadão já fixava `color-scheme: light` (`.publico`).
+
+**Correção.** Removidos os dois blocos escuros e fixado `color-scheme: light` em `.portal` e `.entrada` (controles nativos, campos e
+barras de rolagem claros); `<meta name="color-scheme">` do documento de erro de autenticação passou a `light`. Sem seletor de temas,
+sem alteração de componentes, do portal cidadão, do backend ou de autenticação.
+
+**Imagem.** Somente o `web`, de cópia `git archive` de `b5ef427` mais os arquivos da correção da seção 26.1 e esta (sem os arquivos
+`estruturacao-relato` do Gemini): `pre-hospitalar/web:deploy03.3-e-r1-b5ef427`,
+`sha256:4d3e0dc6db94c5aa5512a464ff1b869d233e6a1f159490ff06487480492593cf`, `linux/amd64`, usuário `node`, revisão OCI/buildId
+`b5ef42783f0d41e609ea9b9648eba66749d721de-e-r1`. Os *chunks* do portal cidadão são idênticos aos da imagem anterior (o `Caddyfile`
+não muda); só o CSS do painel profissional ganhou nome novo. A imagem `deploy03.3-d-r1-b5ef427` foi preservada para retorno.
+
+**Retorno.** Restaurar `DEMO_WEB_IMAGE=pre-hospitalar/web:deploy03.3-d-r1-b5ef427` no `.env`, o `id_web`/`ref_web` anteriores em
+`definir_conjunto` e recriar o `web` com `subir_stack`.
+
+### 26.3. Nitidez da fotografia da entrada profissional (DEPLOY-FINAL-R2)
+
+**Causa.** A fotografia (`public/ambulancia-entrada-profissional.webp`, 1024 × 683 px, com perda) passava pelo otimizador do
+`next/image` (`/_next/image`, qualidade 75). Com `fill`, `sizes="58vw"` e `object-fit: cover` em um quadro alto, o otimizador escolhia
+a variante pela **largura** (`w=750` em 1280 × 900 com DPR 1), reamostrada e recomprimida, e o navegador a ampliava de novo (cerca de
+1,62×, contra 1,19× do arquivo original). O limite residual é a resolução do próprio arquivo, que não foi alterado.
+
+**Correção.** `unoptimized` no `<Image>` da entrada em `area-profissional.tsx` (uma linha; o mesmo padrão já usado em `src/app/page.tsx`):
+o arquivo original é entregue sem reamostragem nem recompressão. Sem alteração de CSS, de outras telas, da PWA, do portal cidadão, do
+backend ou de funcionalidades.
+
+**Imagem.** Somente o `web`, de cópia `git archive` de `b5ef427` mais os arquivos das correções das seções 26.1, 26.2 e esta (sem os
+arquivos `estruturacao-relato`, `cliente-bff.ts` e `producao.ts` do Gemini): `pre-hospitalar/web:deploy03.3-f-r1-b5ef427`,
+`sha256:6a0cf29b865ec01173351e5ce99efe07b8a75407fb3a8415218e9136a89c996c`, `linux/amd64`, usuário `node`, revisão OCI/buildId
+`b5ef42783f0d41e609ea9b9648eba66749d721de-f-r1`. Construída com `docker buildx build --builder desktop-linux --platform linux/amd64
+--load --no-cache`; tag inédita (as anteriores foram preservadas). Suíte do contexto isolado: 71 arquivos, 3361 testes, `tsc` e ESLint
+sem erros. Em relação à imagem `e-r1`, mudam apenas o buildId e **um** *chunk* da rota `/profissional`; os dez *chunks* da lista
+positiva do listener cidadão existem na imagem nova e o `Caddyfile` **não** muda. O SHA-256 da fotografia na imagem é idêntico ao do
+repositório (`b2275077…c699`).
+
+**Retorno.** Restaurar `DEMO_WEB_IMAGE=pre-hospitalar/web:deploy03.3-e-r1-b5ef427` no `.env`, o `id_web`/`ref_web` anteriores em
+`definir_conjunto` e recriar o `web` com `subir_stack`.
