@@ -346,9 +346,9 @@ definir_conjunto() { # anterior|nova|definitiva; FONTE ÚNICA das referências a
     nova)     ref_api="pre-hospitalar/api:deploy03.3-b-4d3b0c5"; ref_web="pre-hospitalar/web:deploy03.3-b-4d3b0c5"; rev="4d3b0c55c4ad2e522fad4549ff793366d3d07eeb"
               id_api="sha256:28b20bf7ed8157d019dfbc97e95771ede2aa93de649f780b06c0b85da937ff69"
               id_web="sha256:ebfbc8912db7e5f691b45755f5aedf323353afaade98f3f2184067b4717e42be" ;;
-    definitiva) ref_api="pre-hospitalar/api:deploy03.3-b-4d3b0c5"; ref_web="pre-hospitalar/web:deploy03.3-f-r1-b5ef427"; rev="4d3b0c55c4ad2e522fad4549ff793366d3d07eeb"
-              id_api="sha256:28b20bf7ed8157d019dfbc97e95771ede2aa93de649f780b06c0b85da937ff69"
-              id_web="sha256:6a0cf29b865ec01173351e5ce99efe07b8a75407fb3a8415218e9136a89c996c"   # web DEPLOY-FINAL-R2 (revisão OCI b5ef427…-f-r1; anteriores: deploy03.3-e-r1-b5ef427, sha256:4d3e0dc6…; deploy03.3-d-r1-b5ef427, sha256:5e1de523…); BUILD_REVISION do conjunto segue a da API
+    definitiva) ref_api="pre-hospitalar/api:central01-d-247f781"; ref_web="pre-hospitalar/web:central01-d-247f781"; rev="247f7812762aadf1248b8dcb2914c57a61208f43"
+              id_api="sha256:ab8aed4913306650fdccd13efc4d44e5ee197ba3e0f56e3ce5f16d09d75209f0"
+              id_web="sha256:b9a967ac878bef3c92d3f376c6f3edd2a54d14e2d415d15480e8ed4a7c27c6b2"
               ref_pg="postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"; man_pg="sha256:e711be2c7ff64c9eb8883fc87571621be6caa2f943d825a49e5d20ac5b0221d7"
               ref_kc="quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3"; man_kc="sha256:75b5c435a83b530caba5923922f93d47b2e3f8b4ad9e79200581122996653e55"
               versao_kc="" ;;   # versão de schema (migration_model) NÃO comprovada: só é observada na implantação autorizada; vazia recusa a compatibilidade de backups
@@ -3434,3 +3434,58 @@ repositório (`b2275077…c699`).
 
 **Retorno.** Restaurar `DEMO_WEB_IMAGE=pre-hospitalar/web:deploy03.3-e-r1-b5ef427` no `.env`, o `id_web`/`ref_web` anteriores em
 `definir_conjunto` e recriar o `web` com `subir_stack`.
+
+### 26.4. Consulta da avaliação pela CENTRAL (CENTRAL-01-D)
+
+**Escopo.** Implantação das alterações já validadas em `cc2fd06` (API: avaliação no detalhe profissional, mediante cabeçalho
+explícito) e `247f781` (painel: seção "Avaliação do médico regulador" com observações e data). Sem novas funcionalidades, sem
+alteração de autenticação, permissões, banco, migrations, volumes, usuários, credenciais, portal cidadão ou `Caddyfile`.
+
+**Imagens.** Construídas de cópia `git archive` de `247f7812762aadf1248b8dcb2914c57a61208f43` (sem o stash Gemini; nenhum arquivo
+`estruturacao-relato` no web), com `docker buildx build --builder desktop-linux --platform linux/amd64 --load --no-cache`, tags
+inéditas e revisão OCI igual ao commit. As imagens anteriores foram preservadas.
+
+| Serviço | Referência | ID | Usuário |
+|---|---|---|---|
+| `api` | `pre-hospitalar/api:central01-d-247f781` | `sha256:ab8aed4913306650fdccd13efc4d44e5ee197ba3e0f56e3ce5f16d09d75209f0` | `10001:10001` |
+| `web` | `pre-hospitalar/web:central01-d-247f781` | `sha256:b9a967ac878bef3c92d3f376c6f3edd2a54d14e2d415d15480e8ed4a7c27c6b2` | `node` |
+
+`definir_conjunto definitiva` passou a exigir essas referências e IDs, com `BUILD_REVISION` `247f7812…c57a61208f43` (a revisão do
+conjunto segue a da API). Conferências da imagem: migrations `V1` a `V4` com SHA-256 idênticos aos da API anterior, os mesmos 119 jars
+em `BOOT-INF/lib` e `application.yaml` idêntico; `BUILD_ID` do web igual à revisão, fotografia profissional com o mesmo SHA-256
+(`b2275077…`), `unoptimized`, `credentials: "same-origin"` e tema claro preservados. Os dez *chunks* da lista positiva do listener
+cidadão mantêm os nomes (conteúdo inalterado) e o HTML do portal referencia exatamente a lista (o *polyfill* `nomodule`
+`0cz1d0mv5g_q7.js` segue fora por decisão, 25.14.3): o `Caddyfile` **não** mudou e o `proxy` não foi recriado.
+
+**DNS no Docker Desktop.** Na rede institucional usada antes da implantação, o servidor DNS da rede recusava consultas com EDNS0 e o
+encaminhador interno do Docker Desktop (`192.168.65.7`) não resolvia nomes externos (builds sem acesso aos repositórios e
+`api.groq.com` sem resolução na API), embora o resolvedor do host funcionasse em modo degradado. Na internet móvel do celular,
+rede prevista para a defesa, a resolução voltou a funcionar sem alteração da configuração do Docker: 8/8 consultas no Docker e na
+API, conexão TCP da API a `api.groq.com:443` e TLS público válido (`401` sem chave, sem consumo de quota). Em outra rede, confira
+`docker exec <api> getent hosts api.groq.com` antes da demonstração.
+
+**Implantação (2026-12-04).** `verificar_imagens definitiva`; `subir_stack -d --wait --force-recreate --no-deps --no-build --pull
+never api` (Flyway: 4 migrations validadas, schema na versão 4, nenhuma migração aplicada); API nova conferida com o web anterior
+(lista, detalhe, status e formulário do REGULADOR); em seguida o mesmo comando para `web`. PostgreSQL, Keycloak e `proxy` não foram
+recriados; volumes, túnel e URL pública preservados.
+
+**Validação.** Brave com sandbox e TLS validado pela CA da demo em NSS dedicado, via CDP (Playwright indisponível no ambiente),
+somente leitura: REGULADOR com senha e TOTP, ocorrência sintética AVALIADA com a seção imediatamente após o cabeçalho, observações e
+instante idênticos aos persistidos, sem controles de avaliação; ocorrência RECEBIDA sem a seção e com o formulário do REGULADOR (não
+enviado); tema claro com preferência escura emulada e fotografia original; nenhuma resposta `>= 400` após o login. CENTRAL com senha
+e TOTP digitado pelo responsável na janela do navegador: a mesma seção, com observações e instante idênticos aos persistidos, e
+nenhum controle de avaliação nas ocorrências AVALIADA e RECEBIDA. Banco (contagens, avaliações, Flyway e `system_identifier`),
+contas, credenciais OTP e volumes inalterados. Portal cidadão pela
+URL pública: desafio Basic Auth real respondido pelo navegador, botão de gravação habilitado, recursos `200`, manifesto e ícones sem
+credencial `200`, rotas profissionais e administrativas `404`; usuário `banca`, hash e QR Code inalterados.
+
+**Sincronização das guardas operacionais.** Os scripts de operação fora do repositório carregam uma cópia das funções deste documento.
+A cópia passou a ser regenerada por `sincronizar-funcoes.sh` depois de qualquer alteração de `definir_conjunto`, e a carga da sessão
+avisa quando a cópia diverge deste documento; os guardas continuam recusando imagens fora do conjunto aprovado.
+
+**Retorno.** Restaurar em `definir_conjunto definitiva` a referência `pre-hospitalar/api:deploy03.3-b-4d3b0c5`
+(`sha256:28b20bf7ed8157d019dfbc97e95771ede2aa93de649f780b06c0b85da937ff69`), a referência `pre-hospitalar/web:deploy03.3-f-r1-b5ef427`
+(`sha256:6a0cf29b865ec01173351e5ce99efe07b8a75407fb3a8415218e9136a89c996c`) e a revisão `4d3b0c55c4ad2e522fad4549ff793366d3d07eeb`;
+regenerar a cópia das funções; restaurar `DEMO_API_IMAGE`, `DEMO_WEB_IMAGE` e `BUILD_REVISION` no `.env`; `verificar_imagens definitiva`
+e `subir_stack -d --wait --force-recreate --no-deps --no-build --pull never api web`. Sem restauração de banco: o schema e os dados
+são compatíveis com as duas versões.
